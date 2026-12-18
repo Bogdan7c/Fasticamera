@@ -1,13 +1,32 @@
 //! Чтение датчиков сцены: проходом и окном по времени, без загрузки файла в память.
 
-use std::marker::PhantomData;
-
-use serde::de::DeserializeOwned;
 use shell_contract::clock::BoottimeNanos;
+use shell_contract::motion::GyroSample;
 
 use super::error::SceneReadError;
 use super::line_file::{LineCursor, LineFile, OptionalFile, RawLine, find_first_at_or_after};
-use super::sensor_line::{SensorLine, SensorLoss, TimedSample};
+use super::sensor::{SensorDescriptor, SensorKind, SensorSample};
+use super::sensor_line::{SensorLine, SensorLoss, SensorTrackSummary};
+use super::sensor_typed::sample_of_gyro;
+
+/// Датчик сцены, как его видит читатель.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneSensor {
+    /// Файл показаний в каталоге сцены.
+    pub file: String,
+    pub kind: SensorKind,
+    /// Описание из платформы; `None` — сцена без итога или серия версии 1: описание пишется в итоговый манифест.
+    pub description: Option<SensorDescriptor>,
+    /// Итог по показаниям; `None` — по той же причине.
+    pub summary: Option<SensorTrackSummary>,
+}
+
+/// Датчик вместе с источником его показаний.
+#[derive(Debug, Clone)]
+pub(super) struct SensorEntry {
+    pub info: SceneSensor,
+    pub source: SensorSource,
+}
 
 /// Как записаны строки датчика.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,29 +52,26 @@ pub(super) enum SensorSource {
     NotRecorded,
     /// Файл был, но пропал: любой запрос — ошибка, а не «показаний нет».
     Missing {
-        file: &'static str,
+        file: String,
     },
 }
 
 impl SensorSource {
     /// Файл датчика сцены (версия 2).
-    pub(super) fn of_scene(lines: OptionalFile, file: &'static str) -> Self {
+    pub(super) fn of_scene(lines: OptionalFile, file: &str) -> Self {
         match lines {
             OptionalFile::Present(lines) => Self::Present(SensorFile::new(lines, SensorLineFormat::Sealed)),
             OptionalFile::NotCreated => Self::NotRecorded,
-            OptionalFile::Missing => Self::Missing { file },
+            OptionalFile::Missing => Self::Missing { file: file.to_owned() },
         }
     }
 
     /// Показания интервала и по соседу с каждой стороны.
-    pub(super) fn window<Sample>(
+    pub(super) fn window(
         &self,
         from: BoottimeNanos,
         to: BoottimeNanos,
-    ) -> Result<SensorWindow<Sample>, SceneReadError>
-    where
-        Sample: TimedSample + DeserializeOwned,
-    {
+    ) -> Result<SensorWindow<SensorSample>, SceneReadError> {
         match self {
             Self::Present(file) => file.window(from, to),
             Self::NotRecorded => Ok(SensorWindow::empty()),
@@ -64,17 +80,16 @@ impl SensorSource {
     }
 
     /// Все строки по порядку. У пропавшего файла единственная «строка» — ошибка.
-    pub(super) fn lines<Sample>(&self) -> SensorLines<Sample> {
+    pub(super) fn lines(&self) -> SensorLines {
         let (cursor, missing) = match self {
             Self::Present(file) => return file.lines(),
             Self::NotRecorded => (None, None),
-            Self::Missing { file } => (None, Some(*file)),
+            Self::Missing { file } => (None, Some(file.clone())),
         };
         SensorLines {
             cursor,
             missing,
             format: SensorLineFormat::Sealed,
-            sample: PhantomData,
         }
     }
 }
@@ -103,6 +118,18 @@ impl<Sample> SensorWindow<Sample> {
             after: None,
         }
     }
+
+    /// То же окно с показаниями другого вида (например, гироскопа вместо общих чисел).
+    pub(super) fn map<Other, Error>(
+        self,
+        mut convert: impl FnMut(Sample) -> Result<Other, Error>,
+    ) -> Result<SensorWindow<Other>, Error> {
+        Ok(SensorWindow {
+            before: self.before.map(&mut convert).transpose()?,
+            inside: self.inside.into_iter().map(&mut convert).collect::<Result<_, _>>()?,
+            after: self.after.map(&mut convert).transpose()?,
+        })
+    }
 }
 
 impl SensorFile {
@@ -111,24 +138,20 @@ impl SensorFile {
     }
 
     /// Все строки по порядку.
-    fn lines<Sample>(&self) -> SensorLines<Sample> {
+    fn lines(&self) -> SensorLines {
         SensorLines {
             cursor: Some(self.lines.lines()),
             missing: None,
             format: self.format,
-            sample: PhantomData,
         }
     }
 
     /// Начало строки, с которой читать окно: последнее ПОКАЗАНИЕ раньше `from`, а если таких нет — первая
     /// строка окна.
-    fn window_start<Sample>(&self, from: BoottimeNanos) -> Result<u64, SceneReadError>
-    where
-        Sample: TimedSample + DeserializeOwned,
-    {
+    fn window_start(&self, from: BoottimeNanos) -> Result<u64, SceneReadError> {
         let find = |time: &BoottimeNanos| {
             find_first_at_or_after(&self.lines, time, |line| {
-                parse_line::<Sample>(line, self.format).map(|line| line.order_key())
+                parse_line(line, self.format).map(|line| line.order_key())
             })
         };
         let hit = find(&from)?;
@@ -136,7 +159,7 @@ impl SensorFile {
             return Ok(hit.first_line);
         };
         let previous = self.lines.lines_from(previous_line).next().transpose()?;
-        let previous = previous.map(|line| parse_line::<Sample>(&line, self.format));
+        let previous = previous.map(|line| parse_line(&line, self.format));
         match previous.transpose()? {
             // Перед окном стоит потеря: показание, за которым она случилась, названо в ней самой.
             Some(SensorLine::Lost(SensorLoss {
@@ -148,19 +171,16 @@ impl SensorFile {
     }
 
     /// Показания интервала и по соседу с каждой стороны.
-    fn window<Sample>(&self, from: BoottimeNanos, to: BoottimeNanos) -> Result<SensorWindow<Sample>, SceneReadError>
-    where
-        Sample: TimedSample + DeserializeOwned,
-    {
+    fn window(&self, from: BoottimeNanos, to: BoottimeNanos) -> Result<SensorWindow<SensorSample>, SceneReadError> {
         let mut window = SensorWindow::empty();
-        for line in self.lines.lines_from(self.window_start::<Sample>(from)?) {
+        for line in self.lines.lines_from(self.window_start(from)?) {
             // Потеря сама по себе не показание: её видно паузой между соседями.
-            let SensorLine::Sample(sample) = parse_line::<Sample>(&line?, self.format)? else {
+            let SensorLine::Sample(sample) = parse_line(&line?, self.format)? else {
                 continue;
             };
-            if sample.time() < from {
+            if sample.time < from {
                 window.before = Some(sample);
-            } else if sample.time() <= to {
+            } else if sample.time <= to {
                 window.inside.push(sample);
             } else {
                 window.after = Some(sample);
@@ -173,38 +193,35 @@ impl SensorFile {
 
 /// Проход по строкам датчика.
 #[derive(Debug)]
-pub struct SensorLines<Sample> {
+pub struct SensorLines {
     /// `None` — читать нечего: датчик не писали или файл пропал.
     cursor: Option<LineCursor>,
     /// Имя пропавшего файла: о нём надо сказать один раз.
-    missing: Option<&'static str>,
+    missing: Option<String>,
     format: SensorLineFormat,
-    sample: PhantomData<fn() -> Sample>,
 }
 
-impl<Sample: DeserializeOwned> Iterator for SensorLines<Sample> {
-    type Item = Result<SensorLine<Sample>, SceneReadError>;
+impl Iterator for SensorLines {
+    type Item = Result<SensorLine, SceneReadError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(file) = self.missing.take() {
-            return Some(Err(file_absent(file)));
+            return Some(Err(file_absent(&file)));
         }
         let line = self.cursor.as_mut()?.next()?;
         Some(line.and_then(|line| parse_line(&line, self.format)))
     }
 }
 
-fn parse_line<Sample: DeserializeOwned>(
-    line: &RawLine,
-    format: SensorLineFormat,
-) -> Result<SensorLine<Sample>, SceneReadError> {
+fn parse_line(line: &RawLine, format: SensorLineFormat) -> Result<SensorLine, SceneReadError> {
     match format {
         SensorLineFormat::Sealed => line.unseal(),
-        SensorLineFormat::BareSample => serde_json::from_slice(&line.text)
-            .map(SensorLine::Sample)
-            .map_err(|error| SceneReadError::Damaged {
+        SensorLineFormat::BareSample => {
+            let gyro: GyroSample = serde_json::from_slice(&line.text).map_err(|error| SceneReadError::Damaged {
                 place: line.place.clone(),
                 message: error.to_string(),
-            }),
+            })?;
+            Ok(SensorLine::Sample(sample_of_gyro(&gyro)))
+        }
     }
 }

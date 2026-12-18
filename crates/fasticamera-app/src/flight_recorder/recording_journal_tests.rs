@@ -106,3 +106,101 @@ fn the_packet_flag_is_fixed_by_the_recording_and_actions_land_in_the_open_file()
         "итог посчитал событие"
     );
 }
+
+// ---- Журнал сцены (sim-04) -----------------------------------------------------------------------------------
+
+fn scene_start_in(directory: &std::path::Path, scene_id: &str) -> frame_journal::SceneJournalStart {
+    frame_journal::SceneJournalStart {
+        app: super::test_support::test_identity().app,
+        device: super::test_support::test_identity().device,
+        settings: frame_journal::SettingsSnapshot::new(),
+        thermal_at_start: None,
+        power_at_start: None,
+        performance_hint: None,
+        scene_id: frame_journal::record::SceneJournalId::new(scene_id).expect("номер сцены годится"),
+        scene_directory: directory.to_path_buf(),
+    }
+}
+
+#[test]
+fn a_journal_that_is_off_opens_no_scene_journal_and_never_builds_the_header() {
+    let directory = TempDirectory::new("scene-off");
+    let recorder = start_recorder(directory.path(), None);
+    let recording = recorder.link().recording_journal();
+
+    let outcome = recording.begin_scene(|_| panic!("заголовок не должен собираться, пока журнал выключен"));
+
+    assert_eq!(outcome, BeginOutcome::Off);
+    assert!(!recording.is_open());
+    assert!(recording.end().is_none(), "закрывать нечего");
+    assert!(
+        recording.identity().is_some(),
+        "идентичность известна и у выключенного журнала"
+    );
+    assert!(
+        RecordingJournal::off().identity().is_none(),
+        "у журнала без службы идентичности нет"
+    );
+}
+
+#[test]
+fn a_scene_journal_lands_in_the_scene_directory_under_the_scene_name_and_closes_with_a_footer() {
+    let journals = TempDirectory::new("scene-journals");
+    let scene_directory = TempDirectory::new("scene-directory");
+    // Журнал включает тумблер «RAW Scene» (а не журнал и не переопределение запуска): сцена открывает его сама.
+    let recorder = start_recorder(journals.path(), None);
+    let link = recorder.link().clone();
+    link.post_debug_settings(DebugSettings {
+        raw_scene: settings_contract::RawSceneSwitch::On,
+        ..DebugSettings::default()
+    });
+    assert!(link.wait_until_idle(IDLE_TIMEOUT));
+    let recording = link.recording_journal();
+
+    let BeginOutcome::Started { path } =
+        recording.begin_scene(|_| scene_start_in(scene_directory.path(), "20261218T101500Z"))
+    else {
+        panic!("журнал сцены открылся");
+    };
+
+    assert_eq!(
+        path.parent(),
+        Some(scene_directory.path()),
+        "файл журнала лежит в каталоге сцены"
+    );
+    assert_eq!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("20261218T101500Z.journal.jsonl")
+    );
+    assert!(recording.is_open());
+    assert!(matches!(recording.end(), Some(EndOutcome::Finished(_))));
+    assert!(is_closed(&path), "журнал сцены закрыт штатно: последняя строка — итог");
+    assert!(
+        journals.path().read_dir().expect("каталог").next().is_none(),
+        "в общем каталоге журналов файла этой сцены нет: он живёт со сценой"
+    );
+}
+
+#[test]
+fn a_second_scene_journal_is_refused_while_the_first_is_open_and_does_not_disturb_it() {
+    let journals = TempDirectory::new("scene-twice-journals");
+    let first_directory = TempDirectory::new("scene-first");
+    let second_directory = TempDirectory::new("scene-second");
+    let recorder = start_recorder(journals.path(), Some("on"));
+    let link = recorder.link().clone();
+    link.post_debug_settings(DebugSettings::default().with_recorder(FlightRecorderSwitch::Off));
+    assert!(link.wait_until_idle(IDLE_TIMEOUT));
+    let first = link.recording_journal();
+    let second = link.recording_journal();
+    let BeginOutcome::Started { path } = first.begin_scene(|_| scene_start_in(first_directory.path(), "first")) else {
+        panic!("первый журнал сцены открылся");
+    };
+
+    assert_eq!(
+        second.begin_scene(|_| scene_start_in(second_directory.path(), "second")),
+        BeginOutcome::AlreadyRecording
+    );
+    assert!(second.end().is_none(), "второй не открывал и не закрывает");
+    assert!(!is_closed(&path), "журнал первой сцены цел");
+    assert!(first.end().is_some());
+}

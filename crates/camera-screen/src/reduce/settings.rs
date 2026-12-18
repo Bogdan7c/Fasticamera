@@ -25,6 +25,7 @@ use crate::facts::CameraPresence;
 use crate::outcome::{ActionOutcome, NoChangeReason, Rejection};
 use crate::settings::{AspectRatio, RawCapture};
 use crate::settings_page::SliderTarget;
+use crate::settings_view::DebugBadgeVisibility;
 use crate::settings_view::memory::{
     aspect_of_remembered, raw_of_remembered, remembered_aspect, remembered_bias, remembered_raw,
 };
@@ -109,6 +110,12 @@ pub(super) fn open_page_from_menu(ctx: &mut Ctx<'_>) {
     shutter::cancel_countdown(ctx.state);
     ctx.state.focus.hide();
     ctx.state.settings_view.open_main_page();
+}
+
+/// Приложение сообщило действующее состояние значка «Debug»: экран его запоминает и рисует.
+pub(super) fn on_debug_badge_changed(ctx: &mut Ctx<'_>, visibility: DebugBadgeVisibility) -> ActionOutcome {
+    ctx.state.settings_view.accept_debug_badge(visibility);
+    ActionOutcome::Applied
 }
 
 pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, snapshot: Arc<SettingsSnapshot>) -> ActionOutcome {

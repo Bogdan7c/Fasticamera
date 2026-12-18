@@ -355,6 +355,12 @@ impl CameraHandle {
         self.send(CameraCommand::EnterForeground)
     }
 
+    /// Пересоздать сессию потока при неизменном желаемом (решение о CPU-чтении кадров принимается при
+    /// создании потока). Во время видеозаписи отклоняется; итог команды — в событии `CommandHandled`.
+    pub fn restart_stream(&self) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::RestartStream)
+    }
+
     /// Последний опубликованный снимок; движок не ждёт.
     ///
     /// Счётчик вытесненных частых событий читается из ящика «вживую»: он растёт даже тогда,

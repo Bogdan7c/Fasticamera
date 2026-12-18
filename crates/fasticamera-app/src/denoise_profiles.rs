@@ -107,6 +107,44 @@ pub fn parse_denoise_runtime(
     }
 }
 
+/// Один вшитый профиль устройства как текст: имя для файла сцены и его JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmbeddedProfileText {
+    /// Имя профиля в сцене (строчные латинские буквы, цифры и дефис).
+    pub name: &'static str,
+    pub json_text: &'static str,
+}
+
+/// Вшитые профили, которые приложение ПРИМЕНЯЕТ на устройстве `device`, — для снимка конфигурации сцены (сцену
+/// воспроизводят с теми же профилями). Устройство чужое — список пуст: ни один профиль к нему не применяется.
+pub fn embedded_profile_texts(device: &DeviceConfig) -> Vec<EmbeddedProfileText> {
+    if !device_matches_cph2447(device) {
+        return Vec::new();
+    }
+    vec![
+        EmbeddedProfileText {
+            name: "denoise-strength-light",
+            json_text: EMBEDDED_LIGHT_PRESET_JSON,
+        },
+        EmbeddedProfileText {
+            name: "denoise-strength-standard",
+            json_text: EMBEDDED_STANDARD_PRESET_JSON,
+        },
+        EmbeddedProfileText {
+            name: "denoise-strength-strong",
+            json_text: EMBEDDED_STRONG_PRESET_JSON,
+        },
+        EmbeddedProfileText {
+            name: "noise-profile",
+            json_text: EMBEDDED_NOISE_TABLE_JSON,
+        },
+        EmbeddedProfileText {
+            name: "camera-motion",
+            json_text: EMBEDDED_MOTION_PROFILE_JSON,
+        },
+    ]
+}
+
 fn device_matches_cph2447(device: &DeviceConfig) -> bool {
     let (Some(make), Some(model)) = (device.make.as_deref(), device.model.as_deref()) else {
         return false;

@@ -132,6 +132,27 @@ pub fn read_rationals(source: &dyn MetadataSource, tag: Tag, min_len: usize) -> 
     })
 }
 
+/// Как [`read_floats`], но значение не-число или бесконечность делает запись непригодной (`OutOfRange`).
+///
+/// Для цветовых подсказок кадра: `NaN` в усилении белого прошёл бы в паспорт как «число», а в файле сцены стал бы
+/// пустым местом, и строка кадра не прочиталась бы. Проверяются все элементы записи, не только нужные.
+pub fn read_finite_floats(source: &dyn MetadataSource, tag: Tag, min_len: usize) -> Read<Vec<f32>> {
+    let values = read_floats(source, tag, min_len)?;
+    match values {
+        Some(values) if values.iter().any(|value| !value.is_finite()) => Err(EntryProblem::OutOfRange),
+        other => Ok(other),
+    }
+}
+
+/// Как [`read_rationals`], но дробь с нулевым знаменателем (не число или бесконечность) делает запись непригодной.
+pub fn read_defined_rationals(source: &dyn MetadataSource, tag: Tag, min_len: usize) -> Read<Vec<Rational>> {
+    let values = read_rationals(source, tag, min_len)?;
+    match values {
+        Some(values) if values.iter().any(|value| value.denominator == 0) => Err(EntryProblem::OutOfRange),
+        other => Ok(other),
+    }
+}
+
 /// Первый элемент байтовой записи (скалярный байт).
 pub fn read_byte(source: &dyn MetadataSource, tag: Tag) -> Read<u8> {
     Ok(read_bytes(source, tag, 1)?.and_then(|values| values.first().copied()))

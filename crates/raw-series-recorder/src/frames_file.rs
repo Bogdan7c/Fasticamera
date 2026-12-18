@@ -1,11 +1,11 @@
-//! Файлы `frames.bin` для [`crate::FileFramesStorage`]: прямая запись (`O_DIRECT`) и запасной
+//! Файлы файл кадров для [`crate::FileFramesStorage`]: прямая запись (`O_DIRECT`) и запасной
 //! вариант через кэш ядра.
 //!
 //! # Зачем `O_DIRECT`
 //! Обычный `write()` 15,7 МБ кадра идёт через страничный кэш ядра: при работающем видоискателе на телефоне
 //! это p50 19 мс и p95 37 мс на кадр при бюджете 16,7 мс (60 к/с). Запись `O_DIRECT` (DMA из буфера во
 //! флеш) держится в 13–20 мс ровно. Цена — требование выравнивания: адрес буфера, длина и смещение
-//! кратны размеру логического блока. Этим занимается писатель серии (`raw-series`), приёмник лишь
+//! кратны размеру логического блока. Этим занимается писатель сцены (`raw-series`), приёмник лишь
 //! сообщает [`DIRECT_IO_BLOCK_BYTES`] через `DurableWrite::alignment`.
 
 use std::fs::{File, OpenOptions};
@@ -24,7 +24,7 @@ pub const DIRECT_IO_BLOCK_BYTES: NonZeroUsize = match NonZeroUsize::new(4096) {
     None => unreachable!(),
 };
 
-/// Открывает `frames.bin` для серии: прямой путь, а если файловая система его не принимает — через кэш.
+/// Открывает файл кадров сегмента сцены: прямой путь, а если файловая система его не принимает — через кэш.
 ///
 /// Отказ именно `EINVAL` на открытии с `O_DIRECT` значит «эта ФС прямую запись не поддерживает»
 /// (так отвечает ядро); любая другая ошибка (нет места, нет прав, файл уже есть) — настоящая и
@@ -41,9 +41,9 @@ fn open_frames_file_with(
     match open_direct_file(path) {
         Ok(file) => Ok(Box::new(DirectFramesFile { file })),
         Err(DirectOpenError::Unsupported(reason)) => {
-            tracing::warn!(%reason, path = %path.display(), "рекордер серий: прямая запись недоступна, frames.bin пишется через кэш ядра");
+            tracing::warn!(%reason, path = %path.display(), "рекордер сцены: прямая запись недоступна, frames.bin пишется через кэш ядра");
             // Ядро могло создать файл до отказа по `O_DIRECT`: создаём/берём тот же путь без `create_new`.
-            // Файл новый и пустой (серия только что создана, `create_new` прямого открытия проверил отсутствие).
+            // Файл новый и пустой (сцена только что создана, `create_new` прямого открытия проверил отсутствие).
             let file = OpenOptions::new().write(true).create(true).truncate(true).open(path)?;
             Ok(Box::new(BufferedFramesFile { file, reason }))
         }
@@ -85,7 +85,7 @@ fn open_direct(_path: &Path) -> Result<File, DirectOpenError> {
     ))
 }
 
-/// `frames.bin`, открытый с `O_DIRECT`: писатель серии обязан присылать записи, кратные блоку.
+/// файл кадров, открытый с `O_DIRECT`: писатель сцены обязан присылать записи, кратные блоку.
 #[derive(Debug)]
 struct DirectFramesFile {
     file: File,
@@ -133,7 +133,7 @@ fn explain_misaligned_write(error: io::Error, bytes: &[u8]) -> io::Error {
         io::ErrorKind::InvalidInput,
         format!(
             "ядро отвергло запись O_DIRECT (EINVAL): нарушено выравнивание — длина {} Б (остаток от блока {block}: {}), \
-             адрес буфера (остаток {}); это дефект писателя серии",
+             адрес буфера (остаток {}); это дефект писателя сцены",
             bytes.len(),
             bytes.len() % block,
             bytes.as_ptr() as usize % block
@@ -167,7 +167,7 @@ impl DurableWrite for DirectFramesFile {
     }
 }
 
-/// Запасной `frames.bin`: обычный файл через кэш ядра, причина отказа от прямого пути — в манифесте.
+/// Запасной файл кадров: обычный файл через кэш ядра, причина отказа от прямого пути — в манифесте.
 #[derive(Debug)]
 struct BufferedFramesFile {
     file: File,

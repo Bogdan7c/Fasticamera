@@ -2,7 +2,6 @@
 //!
 //! Режим явный и виден в диагностике ([`CaptureMode`]):
 //! * [`CaptureMode::Real`] — настоящая служба: кольцо кадров → проявление → файл в MediaStore;
-//! * [`CaptureMode::RawSeries`] — сборка REC: затвор пишет серию RAW (`series_recording`);
 //! * [`CaptureMode::Fake`] — фейк по замыслу (ПК, тесты, сценарии без камеры);
 //! * [`CaptureMode::FakeFallback`] — фейк потому, что настоящее не поднялось (нет рендера, камеры, службы или
 //!   паспорта телефона). Это НЕ молчаливая подмена: причина лежит в диагностике и пишется в лог при сборке.
@@ -40,9 +39,6 @@ pub enum CaptureMode {
     Real,
     /// Фейк по замыслу (ПК, тесты).
     Fake,
-    /// Сборка REC: затвор пишет серию RAW, а не фото (`series_recording`). Для сценариев, жмущих затвор ради
-    /// проверки экрана, на время сценария подставляется фейк так же, как для `Real`: серия не пишется.
-    RawSeries,
     /// Фейк, потому что настоящее не поднялось; `reason` — почему.
     FakeFallback { reason: String },
     /// Настоящее есть, но на время сценария `scenario` вместо него фейк (сценарий жмёт затвор, а запись в галерею
@@ -251,12 +247,7 @@ impl CaptureBackend {
         scenario: &'static str,
         config: &CameraScreenConfig,
     ) -> FakeSubstitution {
-        if self.scenario_fake.is_some()
-            || !matches!(
-                self.monitor.diagnostics().mode,
-                CaptureMode::Real | CaptureMode::RawSeries
-            )
-        {
+        if self.scenario_fake.is_some() || !matches!(self.monitor.diagnostics().mode, CaptureMode::Real) {
             return FakeSubstitution::NotNeeded;
         }
         let capture = Arc::new(FakeCaptureService::new(

@@ -1,26 +1,23 @@
 #!/usr/bin/env bash
 # Smoke-сценарий на телефоне: запуск по intent-параметру и проверка строки результата.
 #
-#   scripts/device-smoke.sh [--variant debug|release|rec] [--no-build] [--timeout SEC] [--artifacts-dir DIR]
+#   scripts/device-smoke.sh [--variant debug|release] [--no-build] [--timeout SEC] [--artifacts-dir DIR]
 #                           [--stages LIST] [--surface PLACE] [--scope-page PAGE] [--ab-window-ms MS] [--ab-pairs N] [--endurance-ms MS]
 #                           [--unchanged-frame skip|always] [--exposure-controller own|vendor] [--metering-period N] [--neutral-card] [--keep-captures] [--stop-app-after]
 #                           [--saturation-workloads LIST] [--saturation-measure-ms MS] [--saturation-warmup-ms MS]
 #                           [--tone-base agx|aces|filmic|legacy] [--mosaic-path fused|cleaned_mosaic]
-#                           [--raw-series-plan JSON] [--video-probe-plan JSON] [--video-budget-plan JSON]
+#                           [--video-probe-plan JSON] [--video-budget-plan JSON]
 #                           [--video-path-ab JSON] [--late-latch disabled|before_camera_poll]
 #                           [--encoder-operating-rate-percent N] [--encoder-max-b-frames N] [--encoder-muxer-write inline|decoupled]
 #                           [--flight-recorder on|off] [--flight-recorder-layers all|none|имя[,имя]]
 #                           [--flight-recorder-grid 4|8|16|32] [--flight-recorder-warp-grid full|summary_only]
+#                           [--raw-scene on|off]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
 # render (120), render-lifecycle (400), ahb-import и gpu-fence (60); камера: camera-catalog (30, сверка с
 # dumpsys), camera-stream (120), camera-evict (debug, 90; сам запускает системную камеру); поток 05:
 # raw-stream (120), raw-stream-endurance (420), raw-stream-cpu-probe (debug, 60).
-# Запись серий RAW (denoise 01, ТОЛЬКО --variant rec): raw-series (180 по умолчанию; снять серию по плану --raw-series-plan JSON,
-# обязателен): {"camera_id":"2","manual":{"iso":100,"exposure_ns":8333333}|null,"target":{"frames":N}|{"duration_ms":N},
-# "regions":"full"|["center","corner_top_left","corner_bottom_right"],"crop_size":[W,H],"settle_ms":N}. Серия лежит на телефоне в
-# Android/data/dev.fasticamera.rec/files/raw-series (забрать: scripts/raw_series_pull.py). JSON без одинарных кавычек.
 # Видеопроба 06a (denoise 06a): video-probe (180 по умолчанию; опциональный --video-probe-plan JSON, без одинарных кавычек):
 # {"mode":"single"|"ab_power"|"endurance","width":3840,"height":2160,"fps":60,"format":"hlg10"|"sdr8","duration_ms":N,"audio":true|false,"keep_file":true|false,...}.
 # Бюджет видеопути 11a: video-budget (длина плана + 90 с запаса; 60 с запись по умолчанию → 150): ОДНА запись через настоящий экран VIDEO
@@ -69,6 +66,13 @@
 # --flight-recorder-warp-grid full|summary_only — подробность сетки искажения стабилизатора на этот запуск: full — полная сетка каждого
 # кадра (около +18 МБ журнала в минуту в 1080p60), summary_only — только сводка в записи кадра. Сильнее тумблера «Full Warp Grid» в
 # настройках; слой сам не включает (нужен --flight-recorder-layers stabilization или all). Без флага — решает настройка (сводка).
+# --raw-scene on|off — тумблер «RAW Scene» (Настройки → Debug, sim-04) на этот запуск: on — кнопка записи в режиме ВИДЕО снимает RAW-сцену
+# вместо видео (каталог: /sdcard/Android/data/<пакет>/files/raw-scenes/, забирать `scripts/raw_series_pull.py`), off — видео как обычно.
+# Сильнее настройки; прогон идёт с -e settings_memory none, и это единственный способ включить сцену без нажатий на экране. В файл
+# настроек не пишется. Включённая сцена сама включает журнал «чёрного ящика», даже если дан --flight-recorder off. Без флага — решает
+# настройка (выключено). Неверное значение (не on и не off, пустое, с большой буквы) отвергается до телефона.
+# RAW-сцена через video-budget (то же нажатие Record; ПК печатает строку RAW_SCENE_ROW и удаляет с телефона только СВОЮ закрытую сцену,
+# --keep-captures её оставляет; still в плане при включённой сцене — ошибка плана): scripts/device-smoke.sh --variant release --raw-scene on --keep-captures --video-budget-plan '{"duration_ms":10000,"stabilization":"standard","actions":["zoom"]}' video-budget
 # Замер слива кодера (ожидание пакета, замок, запись, возврат буфера) пишется всегда одной строкой журнала при остановке записи:
 #   adb logcat -d -s FastiEncoderDrain   (ключ=значение; mode=inline|decoupled)
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —
@@ -245,7 +249,6 @@ mosaic_path=""
 preview_scale=""
 dng_mode=""
 denoise_mode=""
-raw_series_plan=""
 video_probe_plan=""
 video_budget_plan=""
 video_path_ab=""
@@ -260,6 +263,8 @@ flight_recorder_grid=""
 flight_recorder_grid_given=false
 flight_recorder_warp_grid=""
 flight_recorder_warp_grid_given=false
+raw_scene=""
+raw_scene_given=false
 timeout_given=false
 neutral_card=false
 keep_captures=false
@@ -289,7 +294,6 @@ while [[ $# -gt 0 ]]; do
         --preview-scale) preview_scale="${2:-}"; shift 2 ;;
         --dng-mode) dng_mode="${2:-}"; shift 2 ;;
         --denoise-mode) denoise_mode="${2:-}"; shift 2 ;;
-        --raw-series-plan) raw_series_plan="${2:-}"; shift 2 ;;
         --video-probe-plan) video_probe_plan="${2:-}"; shift 2 ;;
         --video-budget-plan) video_budget_plan="${2:-}"; shift 2 ;;
         --video-path-ab) video_path_ab="${2:-}"; shift 2 ;;
@@ -301,6 +305,7 @@ while [[ $# -gt 0 ]]; do
         --flight-recorder-layers) flight_recorder_layers="${2:-}"; flight_recorder_layers_given=true; shift 2 ;;
         --flight-recorder-grid) flight_recorder_grid="${2:-}"; flight_recorder_grid_given=true; shift 2 ;;
         --flight-recorder-warp-grid) flight_recorder_warp_grid="${2:-}"; flight_recorder_warp_grid_given=true; shift 2 ;;
+        --raw-scene) raw_scene="${2:-}"; raw_scene_given=true; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
         --keep-captures) keep_captures=true; shift ;;
         -h|--help) usage; exit "$EXIT_OK" ;;
@@ -320,31 +325,7 @@ if [[ -z "$scenario" ]]; then
     exit "$EXIT_USAGE"
 fi
 if ! package="$(package_for_variant "$variant")"; then
-    log_error "вариант должен быть debug, release или rec, а не '$variant'"
-    exit "$EXIT_USAGE"
-fi
-# Строки таблицы — только имена через запятую (их проверит Rust при initialize); ничего, что сломает adb shell.
-# План серии — строка JSON; на устройстве её разбирает командная оболочка, поэтому уходит в одинарных кавычках,
-# а одинарной кавычки внутри быть не может.
-if [[ "$scenario" == "raw-series" ]]; then
-    if [[ "$variant" != "rec" ]]; then
-        log_error "сценарий raw-series есть только в сборке REC: --variant rec"
-        exit "$EXIT_USAGE"
-    fi
-    if [[ -z "$raw_series_plan" ]]; then
-        log_error "сценарию raw-series нужен план: --raw-series-plan '{\"camera_id\":\"2\",...}'"
-        exit "$EXIT_USAGE"
-    fi
-    if [[ "$timeout_given" == false ]]; then
-        timeout_seconds=180
-    fi
-fi
-if [[ -n "$raw_series_plan" && "$scenario" != "raw-series" ]]; then
-    log_error "--raw-series-plan имеет смысл только для raw-series"
-    exit "$EXIT_USAGE"
-fi
-if [[ "$raw_series_plan" == *"'"* ]]; then
-    log_error "--raw-series-plan не может содержать одинарную кавычку"
+    log_error "вариант должен быть debug или release, а не '$variant'"
     exit "$EXIT_USAGE"
 fi
 if [[ "$scenario" == "video-probe" && "$timeout_given" == false ]]; then
@@ -456,6 +437,11 @@ if [[ "$flight_recorder_grid_given" == true && ! "$flight_recorder_grid" =~ ^(4|
 fi
 if [[ "$flight_recorder_warp_grid_given" == true && ! "$flight_recorder_warp_grid" =~ ^(full|summary_only)$ ]]; then
     log_error "--flight-recorder-warp-grid ждёт full или summary_only, а не '$flight_recorder_warp_grid'"
+    exit "$EXIT_USAGE"
+fi
+# Пустое значение — тоже ошибка (флаг дан, но без значения), как у слоёв и сетки журнала.
+if [[ "$raw_scene_given" == true && ! "$raw_scene" =~ ^(on|off)$ ]]; then
+    log_error "--raw-scene ждёт on или off, а не '$raw_scene'"
     exit "$EXIT_USAGE"
 fi
 if [[ ( -n "$encoder_max_b_frames" || -n "$encoder_muxer_write" ) && ! "$scenario" =~ ^(video|video-.*)$ ]]; then
@@ -667,7 +653,6 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${preview_scale:+-e preview_scale "$preview_scale"} \
     ${dng_mode:+-e dng_mode "$dng_mode"} \
     ${denoise_mode:+-e denoise_mode "$denoise_mode"} \
-    ${raw_series_plan:+-e raw_series_plan "'$raw_series_plan'"} \
     ${video_probe_plan:+-e video_probe_plan "'$video_probe_plan'"} \
     ${video_budget_plan:+-e video_budget_plan "'$video_budget_plan'"} \
     ${video_path_ab:+-e video_path_ab "'$video_path_ab'"} \
@@ -679,6 +664,7 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${flight_recorder_layers:+-e flight_recorder_layers "$flight_recorder_layers"} \
     ${flight_recorder_grid:+-e flight_recorder_grid "$flight_recorder_grid"} \
     ${flight_recorder_warp_grid:+-e flight_recorder_warp_grid "$flight_recorder_warp_grid"} \
+    ${raw_scene:+-e raw_scene "$raw_scene"} \
     -e white_memory none \
     -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"

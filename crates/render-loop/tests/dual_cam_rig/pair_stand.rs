@@ -13,7 +13,7 @@ use render_loop::vulkan_backend::VulkanDisplayBackend;
 use video_contract::{PipGeometry, VideoFps};
 
 use super::DualCamColorImporter;
-use super::offer_dual;
+use super::{offer_dual, offer_dual_with_hints};
 use crate::lens_flip_rig::{
     BACK_SIZE, DISPLAY_SIZE, ENCODER_EXTENT, FRONT_SIZE, passport_for, render_config, timing_at,
 };
@@ -54,6 +54,19 @@ impl DualRig {
 
     /// Стенд с заданной конфигурацией цикла рендера (например, половинное превью прямых шагов).
     pub fn with_config(config: RenderLoopConfig) -> Option<Self> {
+        Self::with_config_and_journal(config, None)
+    }
+
+    /// Стенд с журналом «чёрного ящика»: приёмник подключается ДО присоединения surface (пока статистику не забрала
+    /// сессия показа).
+    pub fn with_journal(sink: frame_journal::JournalSink) -> Option<Self> {
+        Self::with_config_and_journal(render_config(), Some(sink))
+    }
+
+    fn with_config_and_journal(
+        config: RenderLoopConfig,
+        journal_sink: Option<frame_journal::JournalSink>,
+    ) -> Option<Self> {
         let stream_config = RawFrameStreamConfig {
             viewfinder_pacing: ViewfinderPacing::LatestWins,
             snapshot_ring_max_frames: 0,
@@ -68,6 +81,9 @@ impl DualRig {
             held_white(MANUAL_KELVIN),
         )?;
         let mut backend = backend.with_secondary_camera_frames(secondary.viewfinder());
+        if let Some(sink) = journal_sink {
+            backend = backend.with_journal(sink);
+        }
         let journal = Arc::new(Journal::default());
         backend
             .attach(fake_surface(&journal, 30), DISPLAY_SIZE)
@@ -92,14 +108,26 @@ impl DualRig {
 
     /// Один период 30 к/с: кадр фронталки (с опережением фазы), кадр задней, тик рендера. Метка задней — ответ.
     pub fn tick_both_cameras(&mut self) -> i64 {
+        self.tick_both_cameras_shaped(-FRONT_PHASE_LEAD_NS, viewfinder_rig::capture_hints())
+    }
+
+    /// Период обеих камер с заданным сдвигом метки кадра фронталки от метки задней (`front_minus_rear_ns`: меньше
+    /// нуля — фронталка снята раньше, как обычно) и подсказками HAL фронталки. Кадр фронталки подаётся ДО кадра
+    /// задней. Ответ — метка задней.
+    pub fn tick_both_cameras_shaped(
+        &mut self,
+        front_minus_rear_ns: i64,
+        front_hints: camera_contract::frame_passport::CaptureColorHints,
+    ) -> i64 {
         self.now_ns += PERIOD_30_NS;
         let rear_ts = self.now_ns - 10_000_000;
-        offer_dual(
+        offer_dual_with_hints(
             &self.secondary,
             self.secondary_epoch,
-            rear_ts - FRONT_PHASE_LEAD_NS,
+            rear_ts + front_minus_rear_ns,
             self.sequence + FRONT_SEQUENCE_OFFSET,
             &self.secondary_returned,
+            front_hints,
         );
         offer_dual(
             &self.primary,
@@ -154,6 +182,27 @@ pub fn rear_plus_front() -> DualCamArm {
 }
 
 impl DualRig {
+    /// Период, в котором подаётся только кадр задней (второй камеры нет или её поток кончился). Ответ — метка задней.
+    pub fn tick_rear_only(&mut self) -> i64 {
+        self.now_ns += PERIOD_30_NS;
+        let rear_ts = self.now_ns - 10_000_000;
+        offer_dual(
+            &self.primary,
+            self.primary_epoch,
+            rear_ts,
+            self.sequence,
+            &self.primary_returned,
+        );
+        self.sequence += 1;
+        assert_presented_or_skipped(
+            self.backend
+                .render_with_video_steps(timing_at(self.frame_index, self.now_ns)),
+        );
+        viewfinder_rig::flush_encoder_presents(&mut self.backend, self.now_ns);
+        self.frame_index += 1;
+        rear_ts
+    }
+
     /// Период, когда поток задней ушёл (холодная смена объектива): только кадр фронталки. Ответ — его метка.
     pub fn tick_front_only(&mut self) -> i64 {
         self.now_ns += PERIOD_30_NS;

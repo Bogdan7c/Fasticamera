@@ -1,6 +1,6 @@
 [package]
 name = "raw-series-recorder"
-description = "Рекордер серий RAW-кадров: поток записи, очередь «ни одного молча», исход серии, статус для экрана и сценария"
+description = "Рекордер сцены RAW: две стадии (копия + CRC, запись), граница старта, датчики, звук, причина конца, снимок состояния для экрана"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 camera-contract.workspace = true
+frame-journal.workspace = true
 shell-contract.workspace = true
 raw-frame-stream.workspace = true
 raw-series.workspace = true

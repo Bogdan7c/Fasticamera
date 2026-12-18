@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use frame_journal::record::{ActionRecord, BaseRecord, EventRecord, MuxerBackend, ThermalLevel};
 use frame_journal::{
     BeginOutcome, EndOutcome, JournalService, JournalSink, RecordingJournalEnd, RecordingJournalStart,
+    SceneJournalStart,
 };
 
 use super::mux_packets::MuxPacketJournal;
@@ -112,6 +113,49 @@ impl RecordingJournal {
             }
         }
         outcome
+    }
+
+    /// Открывает журнал записи СЦЕНЫ (sim-04): тот же путь, что у видео, но без видеофайла — файл
+    /// `<номер сцены>.journal.jsonl` лежит в каталоге сцены (E85). `make_start` зовётся, только если журнал включён.
+    /// Исход возвращается как есть: `Off`, `Failed` и `AlreadyRecording` не сливаются, но сцена от них не зависит
+    /// (журнал только наблюдает; в итоге сцены будет записано, что журнала нет и почему).
+    pub fn begin_scene(&self, make_start: impl FnOnce(&RecorderIdentity) -> SceneJournalStart) -> BeginOutcome {
+        let Some(target) = &self.target else {
+            return BeginOutcome::Off;
+        };
+        if !target.sink.is_base_active() {
+            return BeginOutcome::Off;
+        }
+        if self.started.swap(false, Ordering::AcqRel) {
+            tracing::warn!(target: LOG_TARGET, "журнал прежней записи не был закрыт: закрываю перед журналом сцены");
+            log_end(target.service.end_recording(RecordingJournalEnd::now()));
+        }
+        let outcome = target.service.begin_scene_recording(make_start(&target.identity));
+        match &outcome {
+            BeginOutcome::Started { path } => {
+                self.started.store(true, Ordering::Release);
+                tracing::info!(target: LOG_TARGET, path = %path.display(), "журнал сцены открыт");
+            }
+            BeginOutcome::Failed(failure) => {
+                tracing::warn!(target: LOG_TARGET, %failure, "журнал сцены не открылся: сцена идёт без него");
+            }
+            BeginOutcome::Off | BeginOutcome::AlreadyRecording => {
+                tracing::info!(target: LOG_TARGET, ?outcome, "журнал сцены не открыт");
+            }
+        }
+        outcome
+    }
+
+    /// Приёмник журнала для рекордера сцены (он пишет в него события сцены). Журнала нет — отключённый приёмник.
+    pub fn sink(&self) -> JournalSink {
+        self.target
+            .as_ref()
+            .map_or_else(JournalSink::disabled, |target| target.sink.clone())
+    }
+
+    /// Кто записывает (сборка и телефон) для манифеста сцены; `None` — журнала нет и идентичность неизвестна.
+    pub fn identity(&self) -> Option<RecorderIdentity> {
+        self.target.as_ref().map(|target| target.identity.clone())
     }
 
     /// Закрывает журнал записи (после того как файл видео закрыт и все пакеты записаны). `None` — этот рекордер

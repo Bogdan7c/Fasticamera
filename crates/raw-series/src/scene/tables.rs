@@ -17,6 +17,7 @@ use super::files::{ScenePlace, frame_index_name, frames_file_name, segment_heade
 use super::frame::{FrameBytes, FramesFile, SceneFrame};
 use super::frame_line::SceneFrameLine;
 use super::line_file::{LineFile, RawLine};
+use super::raw_result::{RawResultBlob, ResultsFile};
 use super::segment::{SceneStream, SegmentFacts, SegmentHeader, SegmentId};
 use crate::manifest::SkipReason;
 use crate::sealed_json::unseal;
@@ -52,6 +53,7 @@ pub(super) struct LoadedSegment {
     pub facts: SegmentFacts,
     pub passport: Arc<StreamPassport>,
     pub frames_file: FramesFile,
+    pub results_file: ResultsFile,
     pub lines: Vec<SceneFrameLine>,
     /// Кадры, о потере которых рекордер сказал сам. Бывает только у серии версии 1.
     pub named_skips: BTreeMap<u64, SkipReason>,
@@ -74,6 +76,9 @@ impl LoadedSegment {
             },
             camera_loss_before: line.camera_loss_before,
             bytes: FrameBytes::new(&self.frames_file, stream, line),
+            raw_result: line
+                .raw_result
+                .map(|reference| RawResultBlob::new(&self.results_file, reference, stream, line.index)),
         })
     }
 }
@@ -156,6 +161,7 @@ impl SceneTables {
             facts: facts.clone(),
             passport,
             frames_file: open_frames_file(&self.directory, &header)?,
+            results_file: ResultsFile::open(&self.directory, header.segment)?,
             lines,
             named_skips: BTreeMap::new(),
         }))

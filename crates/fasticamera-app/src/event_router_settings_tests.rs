@@ -41,6 +41,7 @@ fn pausing_the_app_writes_a_setting_that_still_waits_for_the_write_interval() {
         store: store.clone(),
         still_plan: StillPlanSettingsSource::default(),
         flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable("в тесте журнал не подключён"),
+        scene_stream: None,
     };
     let mut harness = build_harness_with_settings(
         ScenarioConfig::default(),

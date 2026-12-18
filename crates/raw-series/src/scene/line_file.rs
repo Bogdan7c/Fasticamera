@@ -64,6 +64,18 @@ impl LineFileWriter {
         Ok(())
     }
 
+    /// Дописывает готовые байты одной записью с теми же гарантиями, что у [`Self::append`]: после ошибки в файле
+    /// нет обрывка. Так пишется файл полных ответов камеры: у него нет строк, но есть длина и сумма. Возвращает
+    /// смещение, с которого легли байты.
+    pub(crate) fn append_bytes(&mut self, bytes: &[u8]) -> Result<u64, SceneWriteError> {
+        let offset = self.bytes;
+        write_whole_or_nothing(&mut self.file, offset, bytes)
+            .map_err(|source| SceneWriteError::from_io(ScenePlace::offset(&self.name, offset), source))?;
+        self.crc.update(bytes);
+        self.bytes += bytes.len() as u64;
+        Ok(offset)
+    }
+
     pub(crate) fn sync(&mut self) -> io::Result<()> {
         self.file.sync_all()
     }

@@ -10,8 +10,8 @@ use camera_screen::settings::AspectRatio;
 use camera_screen::video::shutter_presets_for_fps;
 use camera_screen::{
     CameraFacts, CheckedStorage, ManualExposureFacts, ManualExposureRanges, ManualExposureSupport, PanelState,
-    ScreenAction, ScreenConfig, ShutterVisibility, VideoCommandId, VideoCommandKind, VideoCommandOutcome,
-    VideoCommandSubmission, VideoFacts, VideoRecorderEvent, VideoRecorderUpdate,
+    RawSceneReadiness, ScreenAction, ScreenConfig, ShutterVisibility, VideoCommandId, VideoCommandKind,
+    VideoCommandOutcome, VideoCommandSubmission, VideoFacts, VideoRecorderEvent, VideoRecorderUpdate,
 };
 use settings_contract::{AppSettings, PersistenceState, SettingsGeneration, SettingsSnapshot};
 use shell_contract::orientation::DeviceOrientation;
@@ -55,7 +55,7 @@ fn iso(value: u32) -> Iso {
     Iso::new(value).expect("ненулевой ISO")
 }
 
-fn video_facts(recording_state: RecordingState, status: SpaceStatus, remaining_seconds: u64) -> VideoFacts {
+pub(crate) fn video_facts(recording_state: RecordingState, status: SpaceStatus, remaining_seconds: u64) -> VideoFacts {
     VideoFacts {
         recording_state,
         recorded_duration_us: 12_000_000,
@@ -79,6 +79,8 @@ fn video_facts(recording_state: RecordingState, status: SpaceStatus, remaining_s
         video_still_in_flight: false,
         assistant_overlays: VideoAssistantFlags::default(),
         active_torch: None,
+        raw_scene: None,
+        raw_scene_readiness: RawSceneReadiness::NotArmed,
     }
 }
 

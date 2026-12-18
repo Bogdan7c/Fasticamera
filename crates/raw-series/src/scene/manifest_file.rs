@@ -10,8 +10,9 @@ use super::files::{ScenePlace, is_plain_file_name};
 use super::manifest::{
     DataSync, FileSeal, JournalLink, SCENE_FORMAT_VERSION, SceneCounters, SceneManifest, SceneOutcome,
 };
+use super::memory::SceneMemory;
 use super::recording::{JournalAtClosing, SceneStart};
-use super::sensor_line::SensorTrackSummary;
+use super::warm_up::{WarmUpEnd, WarmUpRecord};
 use crate::crc32c::Crc32c;
 use crate::durable::replace_file_atomically;
 use crate::format_version::probe_version;
@@ -34,15 +35,19 @@ pub(super) fn initial_manifest(start: SceneStart) -> SceneManifest {
         started: start.started,
         start_facts: start.start_facts,
         limits: start.limits,
-        gpu_memory: start.gpu_memory,
+        warm_up: WarmUpRecord {
+            duration_nanos: start.warm_up.duration_nanos,
+            ends: WarmUpEnd::NotReached,
+        },
+        memory: SceneMemory::NotRecorded,
         outcome: SceneOutcome::InProgress,
         end_facts: None,
         data_sync: DataSync::NotFinished,
         counters: SceneCounters::default(),
         segments: Vec::new(),
-        gyro: SensorTrackSummary::default(),
-        gravity: SensorTrackSummary::default(),
+        sensors: Vec::new(),
         audio: AudioTrackSummary::default(),
+        cameras: Vec::new(),
         config: Vec::new(),
         journal: JournalLink::Missing {
             reason: "сцена не закрыта".to_owned(),

@@ -1,7 +1,9 @@
 //! Каталог журналов: имя файла, создание без гонок, очистка закрытых журналов (FR19).
 //!
-//! Файл: `<каталог>/<имя видеофайла без расширения>.journal.jsonl`. Имя занято — суффикс `-2`, `-3`.
+//! Файл видео: `<каталог>/<имя видеофайла без расширения>.journal.jsonl`. Имя занято — суффикс `-2`, `-3`.
+//! Файл сцены: `<каталог сцены>/<номер сцены>.journal.jsonl`, имя точное, без суффиксов ([`JournalPlacement`]).
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -14,6 +16,16 @@ const JOURNAL_FILE_SUFFIX: &str = ".journal.jsonl";
 const FALLBACK_BASE_NAME: &str = "journal";
 /// Сколько суффиксов перебираем, прежде чем сдаться (защита от бесконечного цикла).
 const MAX_NAME_ATTEMPTS: u32 = 10_000;
+
+/// Где лежит файл журнала этой записи (решается один раз, в запросе начала записи).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JournalPlacement {
+    /// В каталоге журналов службы, имя — от имени видеофайла; занятое имя получает суффикс (как всегда).
+    FlightRecorderDirectory { video_file_name: String },
+    /// В заданном каталоге под точным именем `<file_stem>.journal.jsonl` (сцена, E85). Занятое имя — отказ: суффикс
+    /// сломал бы связь журнала с манифестом сцены. Каталог должен существовать: его создаёт владелец сцены.
+    Directory { directory: PathBuf, file_stem: String },
+}
 
 /// Каталог, где лежат журналы (`flight-recorder/` во внешней папке приложения).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +40,15 @@ impl JournalDirectory {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Занимает файл журнала там, где велит `placement`. Каталог сцены этот вызов не создаёт и очисткой журналов
+    /// ([`Self::clear_closed`]) не видится: очистка смотрит только в каталог службы.
+    pub(crate) fn claim(&self, placement: &JournalPlacement) -> Result<(File, PathBuf), JournalFailure> {
+        match placement {
+            JournalPlacement::FlightRecorderDirectory { video_file_name } => self.claim_journal_file(video_file_name),
+            JournalPlacement::Directory { directory, file_stem } => claim_exact_journal_file(directory, file_stem),
+        }
     }
 
     /// Создаёт каталог (если его нет) и атомарно занимает свободное имя журнала для видеофайла.
@@ -82,6 +103,30 @@ impl JournalDirectory {
         }
         ClearOutcome::Cleared(summary)
     }
+}
+
+/// Атомарно занимает `<directory>/<file_stem>.journal.jsonl`. Основа имени не может быть путём: журнал не выйдет из
+/// своего каталога. Занятое имя и отсутствие каталога — разные отказы (`AlreadyExists` и `NotFound`).
+fn claim_exact_journal_file(directory: &Path, file_stem: &str) -> Result<(File, PathBuf), JournalFailure> {
+    if !is_plain_file_stem(file_stem) {
+        return Err(JournalFailure::Io {
+            stage: IoStage::CreateFile,
+            kind: ErrorKind::InvalidInput,
+        });
+    }
+    let path = directory.join(journal_file_name(file_stem, 1));
+    match OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(file) => Ok((file, path)),
+        Err(error) => Err(io_failure(IoStage::CreateFile, &error)),
+    }
+}
+
+/// Основа имени без каталогов и без `.`/`..`: ровно одно имя файла.
+fn is_plain_file_stem(file_stem: &str) -> bool {
+    !file_stem.is_empty()
+        && file_stem != "."
+        && file_stem != ".."
+        && Path::new(file_stem).file_name() == Some(OsStr::new(file_stem))
 }
 
 fn io_failure(stage: IoStage, error: &io::Error) -> JournalFailure {
@@ -212,5 +257,108 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn exact_placement_takes_the_exact_name_in_the_given_directory() {
+        let temp = TempDir::new("exact");
+        let scene_directory = temp.path().join("scene-1");
+        fs::create_dir(&scene_directory).unwrap();
+        // Каталог службы — другой: файл сцены в него не попадает.
+        let service_directory = JournalDirectory::new(temp.path().join("flight-recorder"));
+        let placement = JournalPlacement::Directory {
+            directory: scene_directory.clone(),
+            file_stem: "scene-1".to_owned(),
+        };
+
+        let (_file, path) = service_directory.claim(&placement).unwrap();
+
+        assert_eq!(path, scene_directory.join("scene-1.journal.jsonl"));
+        assert!(path.exists());
+        assert!(
+            !temp.path().join("flight-recorder").exists(),
+            "каталог службы не создаётся"
+        );
+    }
+
+    #[test]
+    fn exact_placement_refuses_a_taken_name_instead_of_adding_a_suffix() {
+        let temp = TempDir::new("exact-taken");
+        let placement = JournalPlacement::Directory {
+            directory: temp.path().to_path_buf(),
+            file_stem: "scene-1".to_owned(),
+        };
+        let service_directory = JournalDirectory::new(temp.path().join("flight-recorder"));
+        service_directory.claim(&placement).unwrap();
+
+        let failure = service_directory.claim(&placement).unwrap_err();
+
+        assert_eq!(
+            failure,
+            JournalFailure::Io {
+                stage: IoStage::CreateFile,
+                kind: ErrorKind::AlreadyExists
+            }
+        );
+        assert_eq!(
+            fs::read_dir(temp.path()).unwrap().count(),
+            1,
+            "второго файла с суффиксом нет"
+        );
+    }
+
+    #[test]
+    fn exact_placement_does_not_create_a_missing_scene_directory() {
+        let temp = TempDir::new("exact-missing");
+        let missing = temp.path().join("no-such-scene");
+        let placement = JournalPlacement::Directory {
+            directory: missing.clone(),
+            file_stem: "s".to_owned(),
+        };
+
+        let failure = JournalDirectory::new(temp.path()).claim(&placement).unwrap_err();
+
+        assert_eq!(
+            failure,
+            JournalFailure::Io {
+                stage: IoStage::CreateFile,
+                kind: ErrorKind::NotFound
+            }
+        );
+        assert!(!missing.exists(), "каталог сцены создаёт её владелец, не журнал");
+    }
+
+    #[test]
+    fn exact_placement_refuses_a_stem_that_is_a_path() {
+        let temp = TempDir::new("exact-path");
+        for bad_stem in ["", ".", "..", "a/b", "../escape", "/abs"] {
+            let placement = JournalPlacement::Directory {
+                directory: temp.path().to_path_buf(),
+                file_stem: bad_stem.to_owned(),
+            };
+            let failure = JournalDirectory::new(temp.path()).claim(&placement).unwrap_err();
+            assert_eq!(
+                failure,
+                JournalFailure::Io {
+                    stage: IoStage::CreateFile,
+                    kind: ErrorKind::InvalidInput
+                },
+                "{bad_stem:?}"
+            );
+        }
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0, "ничего не создано");
+    }
+
+    #[test]
+    fn video_placement_keeps_the_suffix_rule() {
+        let temp = TempDir::new("video-placement");
+        let directory = JournalDirectory::new(temp.path());
+        let placement = JournalPlacement::FlightRecorderDirectory {
+            video_file_name: "a.mov".to_owned(),
+        };
+        let (_first, first_path) = directory.claim(&placement).unwrap();
+        let (_second, second_path) = directory.claim(&placement).unwrap();
+        assert_eq!(first_path.file_name().unwrap(), "a.journal.jsonl");
+        assert_eq!(second_path.file_name().unwrap(), "a-2.journal.jsonl");
     }
 }

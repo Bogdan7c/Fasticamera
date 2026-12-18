@@ -2,7 +2,7 @@
 
 use serde_json::json;
 use settings_contract::{
-    DebugLayer, FlightRecorderSwitch, LayerSwitch, SettingChange, SummaryGridSetting, WarpGridSetting,
+    DebugLayer, FlightRecorderSwitch, LayerSwitch, RawSceneSwitch, SettingChange, SummaryGridSetting, WarpGridSetting,
 };
 use std::fs;
 
@@ -304,4 +304,50 @@ fn the_denoise_layer_and_the_32_grid_are_applied_persisted_and_seen_after_reopen
     let debug = open(dir.path()).store.snapshot().settings.debug;
     assert!(debug.layers.chosen.contains(DebugLayer::Denoise));
     assert_eq!(debug.summary_grid.side(), 32);
+}
+
+#[test]
+fn raw_scene_switch_is_applied_persisted_and_seen_after_reopen() {
+    let dir = TempDir::new("raw-scene-switch");
+    {
+        let opened = open(dir.path());
+        assert_eq!(
+            opened.store.snapshot().settings.debug.raw_scene,
+            RawSceneSwitch::Off,
+            "по умолчанию видео пишется как обычно"
+        );
+        let after = applied(opened.store.apply(SettingChange::DebugRawScene(RawSceneSwitch::On)));
+        assert_eq!(after.settings.debug.raw_scene, RawSceneSwitch::On);
+        assert_eq!(
+            after.settings.debug.flight_recorder,
+            FlightRecorderSwitch::Off,
+            "тумблер сцены не переключает тумблер журнала: журнал поднимает приложение"
+        );
+    } // закрытие дописывает последнее
+    assert_eq!(read_json(dir.path())["settings"]["debug"]["raw_scene"], json!("on"));
+    let reopened = open(dir.path());
+    assert_eq!(
+        reopened.store.snapshot().settings.debug.raw_scene,
+        RawSceneSwitch::On,
+        "тумблер пережил перезапуск"
+    );
+}
+
+#[test]
+fn file_written_before_the_raw_scene_field_reads_with_it_off_and_keeps_the_journal_switch() {
+    let dir = TempDir::new("raw-scene-old-file");
+    // Схему не повышали: `debug` в файле есть, поля `raw_scene` ещё нет.
+    let old_file = format!(
+        r#"{{"schema_version":{CURRENT_SCHEMA_VERSION},"settings":{{"debug":{{"flight_recorder":"on"}}}},"imported":{{"legacy_white":true}}}}"#
+    );
+    fs::write(dir.path().join(FILE_NAME), old_file).expect("запись");
+    let opened = open(dir.path());
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    let settings = opened.store.snapshot().settings.clone();
+    assert_eq!(settings.debug.raw_scene, RawSceneSwitch::Off);
+    assert_eq!(
+        settings.debug.flight_recorder,
+        FlightRecorderSwitch::On,
+        "остальное прочитано как было"
+    );
 }

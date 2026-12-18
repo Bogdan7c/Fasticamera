@@ -479,7 +479,9 @@ impl DenoiseBench {
         })
     }
 
-    pub fn push_next_frame(&mut self, opts: OfferOptions) {
+    /// Подаёт камере следующий кадр сцены (картинка и результат захвата), но не рисует его: кадр забирает вызывающий
+    /// (показ видоискателя в [`Self::push_next_frame`] или шаг видео в тестах границы сцены).
+    pub fn offer_next_frame(&mut self, opts: OfferOptions) {
         let idx = self.shown_frames;
         let sensor_ts = BASE_TS_NANOS + FRAME_STEP_NANOS * i64::try_from(idx).expect("ts");
         if let Some(m) = self.motion.as_ref() {
@@ -524,6 +526,10 @@ impl DenoiseBench {
             );
         }
         self.shown_frames += 1;
+    }
+
+    pub fn push_next_frame(&mut self, opts: OfferOptions) {
+        self.offer_next_frame(opts);
         let prev_processed = self.diag().counters.frames_processed;
         self.frame_index = present_until_processed(&mut self.backend, self.frame_index, prev_processed + 1);
     }

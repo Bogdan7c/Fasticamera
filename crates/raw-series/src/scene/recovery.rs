@@ -12,6 +12,7 @@ use super::files::{SEGMENT_HEADER_SUFFIX, ScenePlace, frame_index_name, segment_
 use super::frame::FrameBytes;
 use super::frame_line::SceneFrameLine;
 use super::line_file::LineFile;
+use super::raw_result::{RawResultBlob, ResultsFile};
 use super::reader::SceneWarning;
 use super::segment::{FrameSpan, SceneStream, SegmentFacts, SegmentHeader, SegmentId, SegmentOpening};
 use super::tables::{FrameLineChecker, SegmentEntry, StreamTable, open_frames_file, read_segment_header};
@@ -134,6 +135,7 @@ fn recover_whole_frames(
 ) -> Result<(Vec<SceneFrameLine>, Option<SceneWarning>), SceneReadError> {
     let index = LineFile::open(directory, &frame_index_name(header.segment))?;
     let frames_file = open_frames_file(directory, header)?;
+    let results_file = ResultsFile::open(directory, header.segment)?;
     let mut checker = FrameLineChecker::new(header);
     let mut lines = Vec::new();
     let mut dropped = None;
@@ -150,18 +152,30 @@ fn recover_whole_frames(
             }
         }
     }
-    // Строка индекса могла дойти до носителя раньше байтов кадра: с конца отбрасываем кадры, чьи байты не
-    // сходятся. Обычно хватает одной проверки — последний кадр цел.
+    // Строка индекса могла дойти до носителя раньше байтов кадра и его капли ответа камеры: с конца отбрасываем
+    // кадры, чьи байты или капля не сходятся. Обычно хватает одной проверки — последний кадр цел. Хвост файла
+    // ответов за последней целой каплей не мешает: капли читаются по индексу, а не по длине файла.
     let mut scratch = Vec::new();
     while let Some(last) = lines.last() {
         let bytes = FrameBytes::new(&frames_file, header.segment.stream, last);
         scratch.resize(usize::try_from(bytes.length()).unwrap_or(0), 0);
-        match bytes.read_into(&mut scratch) {
+        let blob = last
+            .raw_result
+            .map(|reference| RawResultBlob::new(&results_file, reference, header.segment.stream, last.index));
+        let whole = bytes
+            .read_into(&mut scratch)
+            .map_err(|error| (bytes.place(), error))
+            .and_then(|()| {
+                blob.as_ref().map_or(Ok(()), |blob| {
+                    blob.read().map(|_| ()).map_err(|error| (blob.place(), error))
+                })
+            });
+        match whole {
             Ok(()) => break,
-            Err(SceneReadError::Io { place, source }) => return Err(SceneReadError::Io { place, source }),
-            Err(error) => {
+            Err((_, SceneReadError::Io { place, source })) => return Err(SceneReadError::Io { place, source }),
+            Err((place, error)) => {
                 dropped = Some(SceneWarning::TailDropped {
-                    place: bytes.place(),
+                    place,
                     reason: error.to_string(),
                 });
                 lines.pop();

@@ -199,6 +199,10 @@ pub enum CameraCommand {
     EnterBackground,
     /// Приложение снова на переднем плане: восстановить желаемое, счётчик попыток с нуля.
     EnterForeground,
+    /// Пересоздать сессию потока (и тёплые/вторичную) при **неизменном** желаемом состоянии.
+    /// Нужна, когда решение о потоке (CPU-чтение кадров) меняется, а режим камеры тот же. Запрещена
+    /// во время видеозаписи; закрытая камера — `InvalidState(NothingToRestart)`.
+    RestartStream,
 }
 
 impl CameraCommand {
@@ -240,6 +244,7 @@ impl CameraCommand {
             CameraCommand::Close => "close",
             CameraCommand::EnterBackground => "enter_background",
             CameraCommand::EnterForeground => "enter_foreground",
+            CameraCommand::RestartStream => "restart_stream",
         }
     }
 }
@@ -262,6 +267,10 @@ pub enum InvalidStateReason {
     FlashInProgress,
     /// Задний объектив заблокирован политикой `Lock Camera` на время активной видеозаписи (`VD16`).
     RearLensLockedDuringRecording,
+    /// Перезапускать нечего: сессии нет (камера закрыта, в фоне или режим не задан).
+    NothingToRestart,
+    /// Идёт видеозапись: пересоздание сессии оборвало бы кадры файла.
+    RestartForbiddenDuringRecording,
 }
 
 /// Почему команду нельзя исполнить на этом телефоне.

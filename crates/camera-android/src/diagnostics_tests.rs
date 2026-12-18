@@ -236,3 +236,31 @@ fn ae_range_fallbacks_are_counted_by_kind_and_exact_ranges_are_not() {
     assert_eq!(snapshot.ae_range_enclosing_fallbacks, 2);
     assert_eq!(snapshot.ae_range_hal_defaults, 1);
 }
+
+#[test]
+fn unreadable_color_keys_are_summed_and_do_not_touch_the_three_a_counter() {
+    let diagnostics = BackendDiagnostics::new(4);
+    diagnostics.record_unreadable_color_keys(2);
+    diagnostics.record_unreadable_color_keys(1);
+    let snapshot = diagnostics.snapshot();
+    assert_eq!(snapshot.unreadable_color_keys, 3);
+    assert_eq!(snapshot.unreadable_three_a_keys, 0);
+}
+
+#[test]
+fn full_result_counters_ride_in_the_backend_snapshot() {
+    let diagnostics = BackendDiagnostics::new(4);
+    assert_eq!(
+        diagnostics.snapshot().full_result,
+        crate::full_result::FullResultSnapshot::default()
+    );
+    diagnostics
+        .full_result()
+        .record_copy(std::time::Duration::from_micros(30));
+    diagnostics.full_result().record_copy_failure();
+    let snapshot = diagnostics.snapshot().full_result;
+    assert_eq!(
+        (snapshot.copies, snapshot.copy_failures, snapshot.copy_nanos_max),
+        (1, 1, 30_000)
+    );
+}

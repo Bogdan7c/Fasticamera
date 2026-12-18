@@ -1,13 +1,15 @@
 //! Группа «Debug»: отладочные возможности приложения (план `flight-recorder`, решения FR16–FR19).
 //!
 //! В группе: тумблер «чёрного ящика» (покадровый журнал записи), выбор слоёв журнала (`debug_layers`), сетка зон
-//! сводки шейдера (`debug_grid`) и подробность сетки искажения стабилизатора (`debug_warp_grid`). Слой появляется в настройках вместе со своей сессией (FR17): тумблер не обещает
+//! сводки шейдера (`debug_grid`), подробность сетки искажения стабилизатора (`debug_warp_grid`) и тумблер записи
+//! RAW-сцены (`debug_raw_scene`). Слой появляется в настройках вместе со своей сессией (FR17): тумблер не обещает
 //! того, чего ещё нет.
 
 use serde::{Deserialize, Serialize};
 
 use crate::debug_grid::SummaryGridSetting;
 use crate::debug_layers::DebugLayerSelection;
+use crate::debug_raw_scene::RawSceneSwitch;
 use crate::debug_warp_grid::WarpGridSetting;
 
 /// Включён ли журнал «чёрного ящика» (Flight Recorder). Включённый журнал замедляет приложение (E18), поэтому
@@ -45,14 +47,27 @@ pub struct DebugSettings {
     /// Подробность сетки искажения стабилизатора (FR30): сводка или полная сетка каждого кадра. Действует только
     /// вместе со слоем «Stabilization & Gyro»; умолчание — сводка.
     pub warp_grid: WarpGridSetting,
+    /// Запись RAW-сцены вместо видео (FR70). Файл без поля читается с умолчанием «выключено».
+    pub raw_scene: RawSceneSwitch,
 }
 
 impl DebugSettings {
-    /// Те же настройки с другим положением тумблера журнала; слои, сетки и подробность сетки искажения не трогаются.
+    /// Те же настройки с другим положением тумблера журнала; слои, сетки, подробность сетки искажения и тумблер
+    /// сцены не трогаются.
     pub const fn with_recorder(self, flight_recorder: FlightRecorderSwitch) -> Self {
         Self {
             flight_recorder,
             ..self
         }
+    }
+}
+
+impl DebugSettings {
+    /// Нужен ли значок «Debug» на экране камеры: включён журнал ИЛИ запись RAW-сцены (FR18, FR70).
+    ///
+    /// Сцена включает журнал сама, но значок не зависит от того, успело ли приложение его поднять: забытый тумблер
+    /// сцены так же искажает впечатление от камеры, как забытый журнал.
+    pub const fn shows_debug_badge(self) -> bool {
+        self.flight_recorder.is_on() || self.raw_scene.is_on()
     }
 }

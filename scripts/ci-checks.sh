@@ -82,7 +82,8 @@ stage_clippy_android() {
 # 1) Проверяем сборку всего workspace без dev-фич (`cargo check --lib --bins`), как в release APK.
 # 2) Запускаем один полный прогон `--all-features` (через cargo-nextest + `cargo test --doc` для compile_fail-доктестов;
 #    при отсутствии nextest — fallback на `cargo test`).
-# 3) Прогоняем `fasticamera-app --lib` без фич: это единственный крейт, где есть ветки `#[cfg(not(feature = ...))]`.
+# 3) Прогоняем `fasticamera-app --lib` без фич: это единственный крейт, где есть ветки `#[cfg(not(feature = ...))]`
+#    (после ухода сборки `rec` — только `debug-scenarios`: в release таких сценариев физически нет).
 stage_test() {
     local jobs="${CI_JOBS:-$(compute_ci_jobs)}"
     cargo check --workspace --lib --bins --locked || return $?

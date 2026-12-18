@@ -4,6 +4,7 @@
 
 #![allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
+pub mod sensors;
 pub mod sinks;
 
 use std::collections::BTreeMap;
@@ -17,9 +18,9 @@ use camera_contract::frame_passport::{
 };
 use camera_contract::three_a::{RequestOrigin, ThreeAResultState};
 use raw_series::scene::{
-    CameraLossBefore, GapKind, GpuMemoryAtStart, JournalAtClosing, SceneClosing, SceneEnding, SceneFrameHeader,
-    SceneFrameOutcome, SceneGap, SceneId, SceneItem, SceneLimits, SceneReader, SceneStart, SceneStream, SceneSummary,
-    SceneWriteError, SceneWriter, StreamSource,
+    CameraLossBefore, GapKind, JournalAtClosing, SceneClosing, SceneEnding, SceneFrameHeader, SceneFrameOutcome,
+    SceneGap, SceneId, SceneItem, SceneLimits, SceneReader, SceneStart, SceneStream, SceneSummary, SceneWriteError,
+    SceneWriter, StreamSource, WarmUpPlan,
 };
 use raw_series::{
     DurableWrite, FrameHeader, FrameIndex, RecordingEnvironment, RegionRequest, SeriesOrigin, SeriesStamp,
@@ -64,7 +65,9 @@ pub fn start_with_limits(scene_bytes: u64, segment_bytes: u64) -> SceneStart {
             scene_bytes,
             segment_bytes,
         },
-        gpu_memory: GpuMemoryAtStart::ResetBeforeFirstFrame,
+        warm_up: WarmUpPlan {
+            duration_nanos: 3_000_000_000,
+        },
     }
 }
 

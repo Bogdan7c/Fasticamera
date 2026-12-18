@@ -58,6 +58,9 @@ struct PendingTrajectoryNode<T> {
     payload: T,
     sample: PoseSample,
     angular_speed_rad_s: f64,
+    /// Кадр — первый кадр сцены: перед его сглаживанием прошлые позы забываются
+    /// ([`LookAheadPlanner::start_fresh_window_at_next_frame`]).
+    starts_fresh_window: bool,
 }
 
 /// Факты фильтра траектории на одном кадре: сколько будущего и прошлого было у окна и какой ширины окно
@@ -132,6 +135,8 @@ pub struct LookAheadPlanner<T> {
     pending: VecDeque<PendingTrajectoryNode<T>>,
     current_pose: UnitQuat,
     last_time_ns: Option<i64>,
+    /// Следующий поданный кадр начинает новое окно: его узел получит `starts_fresh_window`.
+    fresh_window_at_next_frame: bool,
 }
 
 impl<T> Default for LookAheadPlanner<T> {
@@ -148,6 +153,7 @@ impl<T> LookAheadPlanner<T> {
             pending: VecDeque::with_capacity(16),
             current_pose: UnitQuat::IDENTITY,
             last_time_ns: None,
+            fresh_window_at_next_frame: false,
         }
     }
 
@@ -157,6 +163,20 @@ impl<T> LookAheadPlanner<T> {
         self.pending.clear();
         self.current_pose = UnitQuat::IDENTITY;
         self.last_time_ns = None;
+        self.fresh_window_at_next_frame = false;
+    }
+
+    /// Следующий поданный кадр начинает сцену: перед его сглаживанием забываются прошлые позы окна, как у свежего
+    /// планировщика на его первом кадре. Очередь `look-ahead` и накопленная поза НЕ трогаются: кадры, уже стоящие в
+    /// очереди, выходят с прежним окном (рывка в выходе поставленных кадров нет), а сырые позы остаются непрерывными
+    /// (фильтр смотрит на разности поз, абсолютная поза значения не имеет).
+    pub fn start_fresh_window_at_next_frame(&mut self) {
+        self.fresh_window_at_next_frame = true;
+    }
+
+    /// Забывает прошлые позы окна фильтра (очередь и накопленная поза остаются).
+    pub fn forget_past(&mut self) {
+        self.past.clear();
     }
 
     /// Число кадров, ожидающих в окне `look-ahead`.
@@ -223,6 +243,7 @@ impl<T> LookAheadPlanner<T> {
                 raw_device_pose: self.current_pose,
             },
             angular_speed_rad_s,
+            starts_fresh_window: std::mem::take(&mut self.fresh_window_at_next_frame),
         });
 
         if self.pending.len() <= window.max_frames && !self.front_has_budgeted_future(window) {
@@ -385,6 +406,10 @@ impl<T> LookAheadPlanner<T> {
         window: LookAheadWindow,
         settings: StabilizationSettings,
     ) -> Option<PlannedFramePose<T>> {
+        // Первый кадр сцены смотрит в прошлое так же, как первый кадр свежего планировщика: прошлого у него нет.
+        if self.pending.front().is_some_and(|front| front.starts_fresh_window) {
+            self.past.clear();
+        }
         let (smoothed, window_facts) = self.smoothed_front(window, settings)?;
         let target = self.pending.pop_front()?;
         // Поправка стабилизатора «реальная поза -> сглаженная виртуальная поза»:

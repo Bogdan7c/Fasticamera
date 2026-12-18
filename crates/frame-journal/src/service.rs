@@ -18,7 +18,7 @@ use crate::directory::JournalDirectory;
 use crate::layer::{JournalDesired, WarpGridDetail};
 use crate::outcome::{BeginOutcome, ClearOutcome, EndOutcome, JournalFailure};
 use crate::record::{JournalOwnEvent, QueuedRecord};
-use crate::recording::{RecordingJournalEnd, RecordingJournalStart};
+use crate::recording::{JournalStartDetails, RecordingJournalEnd, RecordingJournalStart, SceneJournalStart};
 use crate::sink::{JournalSink, SinkLanes, SinkShared};
 use crate::summary::{JournalSummaryGrid, SummaryGridSide};
 use crate::writer::{BeginRequest, Command, EndRequest, QueueSlot, WriterHandle, WriterQueues, spawn_writer};
@@ -84,6 +84,18 @@ impl JournalService {
     /// Начинает журнал записи видео: открывает файл, пишет заголовок и предысторию. Исход возвращается
     /// синхронно; запись видео от него не зависит (сбой журнала не роняет камеру).
     pub fn begin_recording(&self, start: RecordingJournalStart) -> BeginOutcome {
+        self.begin(start.into())
+    }
+
+    /// Начинает журнал записи сцены (sim-04): тот же путь, что у видео (заголовок, предыстория, итог), но без
+    /// видеофайла: файл `<номер сцены>.journal.jsonl` создаётся в каталоге сцены (E85) и очистке журналов не виден.
+    /// Исходы те же; отдельно: каталога сцены нет или файл с таким именем уже есть — `Failed(Io { stage: CreateFile, .. })`.
+    pub fn begin_scene_recording(&self, start: SceneJournalStart) -> BeginOutcome {
+        self.begin(start.into())
+    }
+
+    /// Общий старт записи любого вида. Вид и место файла уже решены в `start`.
+    fn begin(&self, start: JournalStartDetails) -> BeginOutcome {
         let mut state = self.lock_state();
         if state.recording_path.is_some() {
             return BeginOutcome::AlreadyRecording;

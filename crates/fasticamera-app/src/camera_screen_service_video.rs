@@ -13,6 +13,10 @@ use video_contract::{VideoDeviceLimits, VideoStopReason};
 use crate::app_settings::SettingsWiring;
 use crate::camera_screen_service::ScreenEnvironment;
 use crate::camera_screen_video::{RecordedVideoJournal, VideoPortContext, VideoScreenPort};
+use crate::scene_recording::{
+    CameraWhiteSource, NoCameraWhiteSource, RenderStatusLink, SceneCleaner, SceneRecordingService,
+    SceneRecordingWiring, SceneWhiteSource,
+};
 use crate::video_control::{AppPresence, VideoControlService, VideoControlTiming, VideoRecorderDriver};
 use crate::video_recording::{ProductVideoRecorder, SystemBoottimeClock, VideoInterruptSignal};
 
@@ -36,6 +40,8 @@ pub(crate) struct ScreenVideoLink {
     interrupt: VideoInterruptSignal,
     journal: RecordedVideoJournal,
     timing: VideoControlTiming,
+    /// Ручка очистки RAW-сцен: берётся у драйвера при создании службы, переживает переустановку экрана.
+    scene_cleaner: Option<SceneCleaner>,
 }
 
 impl ScreenVideoLink {
@@ -45,7 +51,13 @@ impl ScreenVideoLink {
             interrupt: VideoInterruptSignal::new(),
             journal: RecordedVideoJournal::default(),
             timing: VideoControlTiming::default(),
+            scene_cleaner: None,
         }
+    }
+
+    /// Очистка закрытых RAW-сцен (`None` — служба ещё не создана или сцены в сборке не снимаются).
+    pub(crate) fn scene_cleaner(&self) -> Option<SceneCleaner> {
+        self.scene_cleaner.clone()
     }
 
     pub(crate) fn interrupt(&self) -> VideoInterruptSignal {
@@ -62,6 +74,7 @@ impl ScreenVideoLink {
         env: &ScreenEnvironment<'_>,
         shutter_sound: Arc<dyn ShutterSoundService>,
         settings: Option<&SettingsWiring>,
+        scene_wiring: Option<&SceneRecordingWiring>,
     ) -> Option<Box<dyn VideoScreenPort>> {
         let interrupt = self.interrupt.clone();
         let journal = self.journal.clone();
@@ -70,7 +83,7 @@ impl ScreenVideoLink {
             .map(|wiring| wiring.flight_recorder.recording_journal())
             .unwrap_or_default();
         self.attach_screen_with(
-            || build_driver(env, shutter_sound, interrupt, journal, recording_journal),
+            || build_driver(env, shutter_sound, interrupt, journal, recording_journal, scene_wiring),
             settings,
         )
     }
@@ -82,7 +95,9 @@ impl ScreenVideoLink {
         settings: Option<&SettingsWiring>,
     ) -> Option<Box<dyn VideoScreenPort>> {
         if matches!(self.control, VideoControlSlot::NotStarted) {
-            self.control = self.start_control(build_driver(), initial_context(settings));
+            let driver = build_driver();
+            self.scene_cleaner = driver.as_ref().and_then(VideoRecorderDriver::scene_cleaner);
+            self.control = self.start_control(driver, initial_context(settings));
         }
         match &self.control {
             VideoControlSlot::Running(service) => Some(Box::new(service.attach_screen())),
@@ -155,6 +170,11 @@ fn initial_context(settings: Option<&SettingsWiring>) -> VideoPortContext {
     VideoPortContext {
         settings: snapshot.settings.video.clone(),
         photo_format: snapshot.settings.photo.format,
+        // Действующее значение: закреп запуска (`--raw-scene`) поверх выбора человека, снимок его не содержит.
+        raw_scene: settings
+            .store
+            .launch_pins()
+            .raw_scene_over(snapshot.settings.debug.raw_scene),
         ..VideoPortContext::default()
     }
 }
@@ -166,6 +186,7 @@ fn build_driver(
     interrupt_signal: VideoInterruptSignal,
     journal: RecordedVideoJournal,
     recording_journal: crate::flight_recorder::RecordingJournal,
+    scene_wiring: Option<&SceneRecordingWiring>,
 ) -> Option<VideoRecorderDriver> {
     let recorder_service = env.services.video_recorder.as_ref()?.clone();
     let mut recorder = ProductVideoRecorder::new(
@@ -183,13 +204,17 @@ fn build_driver(
     .with_render_status(Arc::clone(&env.gpu.render))
     .with_interrupt_signal(interrupt_signal)
     // Журнал записи («чёрный ящик»): начало при нажатии «Запись», конец после закрытия файла.
-    .with_recording_journal(recording_journal);
+    .with_recording_journal(recording_journal.clone());
 
     if let Ok(running) = env.camera.running() {
         recorder = recorder.with_camera(running.handle().clone());
     }
     if let Some(audio) = &env.services.audio_capture {
         recorder = recorder.with_audio_capture(Arc::clone(audio));
+    }
+    // Потоки кадров сцены: взвод видео пересобирает поток под тумблер «RAW Scene» (см. `arming_scene`).
+    if let Some(port) = scene_wiring.and_then(|wiring| wiring.stream_port.as_ref()) {
+        recorder = recorder.with_scene_stream(Arc::clone(port));
     }
     if let Some(saf) = &env.services.saf_storage {
         recorder = recorder.with_saf_storage(Arc::clone(saf));
@@ -199,14 +224,30 @@ fn build_driver(
     }
     recorder.set_audio_clock_offsets_ns(OWN_DSP_AUDIO_OFFSET_NS, VENDOR_AUDIO_OFFSET_NS);
 
-    Some(
-        VideoRecorderDriver::new(
-            recorder,
-            Arc::clone(&env.gpu.render),
-            VideoDeviceLimits::oneplus_cph2447(),
-        )
-        .with_journal(journal),
+    let mut driver = VideoRecorderDriver::new(
+        recorder,
+        Arc::clone(&env.gpu.render),
+        VideoDeviceLimits::oneplus_cph2447(),
     )
+    .with_journal(journal);
+    // RAW-сцена (sim-04): служба появляется, только если сборка подключила платформу сцен.
+    if let Some(wiring) = scene_wiring {
+        let render_link = Arc::new(RenderStatusLink::new(
+            env.gpu.render_control(),
+            Arc::clone(&env.gpu.render),
+        ));
+        let white: Arc<dyn SceneWhiteSource> = match env.camera.running() {
+            Ok(running) => Arc::new(CameraWhiteSource::new(running.handle().clone())),
+            Err(_) => Arc::new(NoCameraWhiteSource),
+        };
+        driver = driver.with_scene_recording(SceneRecordingService::new(
+            wiring.clone(),
+            render_link,
+            white,
+            recording_journal,
+        ));
+    }
+    Some(driver)
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use app_config::{LaunchPins, LegacyWhiteChoices, LegacyWhiteSource, LoadOutcome, SettingsStore, StoreConfig};
 use camera_core::white::{NoWhiteMemory, WhiteMemoryLoad};
-use settings_contract::{SettingsSnapshot, SettingsWarning};
+use settings_contract::{DebugSettings, RawSceneSwitch, SettingsSnapshot, SettingsWarning};
 
 use super::translate::{
     denoise_config_of, exposure_controller_of, flicker_policy_of, follow_speed_of, lens_shading_config_of,
@@ -41,6 +41,19 @@ pub struct AppSettingsStartup {
     pub white_memory: WhiteMemoryHandoff,
     /// Конфиг приложения с наложенными настройками: рендер, камера и снимок читают его вместо исходного.
     pub config: RuntimeConfig,
+}
+
+impl AppSettingsStartup {
+    /// Группа «Debug» с ДЕЙСТВУЮЩИМ тумблером «RAW Scene»: закреп запуска поверх выбора человека. Её надо отдавать
+    /// журналу и остальным потребителям на старте вместо `snapshot.settings.debug`: снимок закреп не содержит.
+    pub fn effective_debug(&self) -> DebugSettings {
+        self.store.launch_pins().debug_over(self.snapshot.settings.debug)
+    }
+
+    /// Действующий тумблер «RAW Scene» на старте (закреп запуска сильнее выбора человека).
+    pub fn effective_raw_scene_switch(&self) -> RawSceneSwitch {
+        self.effective_debug().raw_scene
+    }
 }
 
 /// Открывает настройки и собирает стартовые значения получателей (шаги 1, 2 и 4 порядка; шаг 3 — отдельно).

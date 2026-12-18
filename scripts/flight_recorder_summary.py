@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from flight_recorder_log import Journal, int_field, str_field
+from flight_recorder_scene import render_scene_lines, scene_summary
 from flight_recorder_config import Thresholds
 from flight_recorder_denoise_summary import denoise_summary, render_denoise_lines
 from flight_recorder_exposure_summary import render_three_a_lines, three_a_summary
@@ -147,6 +148,7 @@ def build_summary(
         "three_a": three_a_summary(journal, thresholds, three_a_report, compare=compare_three_a),
         "events": _name_counts(journal, "event", "event"),
         "actions": _name_counts(journal, "action", "action"),
+        "scene": scene_summary(journal),  # только у журнала сцены (схема 2); у видео — None
     }
 
 
@@ -173,14 +175,25 @@ def _format_present_timing(timing: dict) -> str:
     )
 
 
+def _recording_line(summary: dict) -> str:
+    """Строка «Запись»: у видео — формат и файл, у сцены видеофайла нет (``mode = scene``), поэтому только вид и слои."""
+    header = summary["header"]
+    layers = ",".join(header["layers"]) or "только основа"
+    if header["mode"] == "scene":
+        return f"Запись: сцена (RAW, без видеофайла), слои {layers}"
+    return (
+        f"Запись: {header['format']} ({header['video_file']}, {header['container']}/{header['muxer_backend']}), "
+        f"стаб {header['stabilization']}, слои {layers}"
+    )
+
+
 def render_summary_text(summary: dict) -> str:
     header = summary["header"]
     duration = summary["duration_s"]
     lost = summary["records_lost"]
     lines = [
         f"Журнал: {summary['file']}",
-        f"Запись: {header['format']} ({header['video_file']}, {header['container']}/{header['muxer_backend']}), "
-        f"стаб {header['stabilization']}, слои {','.join(header['layers']) or 'только основа'}",
+        _recording_line(summary),
         f"Приложение {header['app']}, {header['device']}, начало {header['started_at'] or 'н/д'}",
         f"Длительность: {'н/д' if duration is None else f'{duration:.2f} с'}; "
         f"{'завершён штатно' if summary['complete'] else 'ОБОРВАН'}; записей {summary['records']}"
@@ -199,6 +212,7 @@ def render_summary_text(summary: dict) -> str:
         f"События: {_format_counts(summary['events'])}",
         f"Действия: {_format_counts(summary['actions'])}",
     ]
+    lines.extend(render_scene_lines(summary["scene"]))
     lines.extend(render_speed_power_lines(summary["speed_encoder"]))
     lines.extend(render_stab_lines(summary["stabilization"]))
     lines.extend(render_denoise_lines(summary["denoise"]))

@@ -51,6 +51,7 @@ use crate::camera_white_hold::WhiteHoldLink;
 use crate::look_effects::LookEffects;
 use crate::look_service::LookHandle;
 use crate::saf_picker_broker::SafPickerBroker;
+use crate::scene_recording::SceneCleaner;
 use crate::scope_effects::ScopeEffects;
 use crate::text_effects::TextEffects;
 use crate::text_input_broker::TextInputBroker;
@@ -108,6 +109,8 @@ pub struct EffectExecutor {
     /// Порт видеозаписи (`AbsentVideoPort`, если видеорекордер не подключён).
     video: Box<dyn VideoScreenPort>,
     video_context: VideoPortContext,
+    /// Очистка закрытых RAW-сцен (sim-04); `None` — сцены в этой сборке не снимаются.
+    scene_cleaner: Option<SceneCleaner>,
 }
 
 /// Конец жизни исполнителя = конец жизни экрана: источник кадров снимают сценарий, рендер или переустановка, и
@@ -144,7 +147,15 @@ impl EffectExecutor {
             settings: None,
             video: Box::new(AbsentVideoPort),
             video_context: VideoPortContext::default(),
+            scene_cleaner: None,
         }
+    }
+
+    /// Подключает очистку RAW-сцен для эффекта «Clear Scenes».
+    #[must_use]
+    pub fn with_scene_cleaner(mut self, cleaner: SceneCleaner) -> Self {
+        self.scene_cleaner = Some(cleaner);
+        self
     }
 
     /// Подключает видеопорт (`ProductVideoPort` или тестовый фейк).
@@ -184,6 +195,7 @@ impl EffectExecutor {
         if let Some(settings) = &self.settings {
             self.video_context.settings = settings.video_settings();
             self.video_context.photo_format = settings.photo_format();
+            self.video_context.raw_scene = settings.raw_scene_switch();
         }
         camera_screen_video::poll_video_updates(self.video.as_mut(), &self.video_context, &mut self.counters)
     }
@@ -381,11 +393,18 @@ impl EffectExecutor {
                         )
                     }
                 },
+                // Очистка закрытых RAW-сцен: удаление гигабайтов идёт на своём потоке, не на потоке рендера;
+                // идущую сейчас сцену и оборванные очистка не трогает (решение P9).
+                Effect::ClearRawScenes => match &self.scene_cleaner {
+                    Some(cleaner) => cleaner.clear_in_background(),
+                    None => tracing::warn!("очистка RAW-сцен запрошена, но сцены в этой сборке не снимаются"),
+                },
                 Effect::UpdateDualCamRender(intent) => self.deliver_dual_cam_render(intent),
                 Effect::Video(intent) => {
                     if let Some(settings) = &self.settings {
                         self.video_context.settings = settings.video_settings();
                         self.video_context.photo_format = settings.photo_format();
+                        self.video_context.raw_scene = settings.raw_scene_switch();
                     }
                     // Номер команды (или отказ постановки) — экрану тем же проходом; исход придёт событием.
                     feedback.push(camera_screen_video::submit_video_intent(

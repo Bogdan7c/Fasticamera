@@ -58,6 +58,7 @@ fn ready_storage(is_removable_usb: bool, status: SpaceStatus) -> VideoFacts {
         video_still_in_flight: false,
         assistant_overlays: VideoAssistantFlags::default(),
         active_torch: None,
+        ..VideoFacts::default()
     }
 }
 

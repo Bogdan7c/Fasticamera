@@ -1,7 +1,7 @@
 //! Конфиг хранилища настроек: имя файла, режим, частота записи.
 
 use serde::{Deserialize, Serialize};
-use settings_contract::MeteringPeriod;
+use settings_contract::{DebugSettings, MeteringPeriod, RawSceneSwitch};
 
 /// Самый длинный допустимый интервал между записями: больше — правка успеет потеряться при закрытии.
 const MAX_WRITE_INTERVAL_MS: u64 = 10_000;
@@ -50,19 +50,48 @@ pub enum ConfigError {
 /// Закреплённое значение сильнее того, что лежит в настройках, но в `settings.json` НЕ попадает и снимка не меняет:
 /// после запуска без закрепления действует выбор человека, как раньше. Получатели значения (старт приложения и
 /// исполнитель настроек экрана) спрашивают итог у хранилища ([`crate::SettingsStore::launch_pins`]), а не сравнивают
-/// сами. Сейчас закрепляется только частота замера автоматики (FR39): сценарий на телефоне задаёт её флагом, а
-/// режим `settings_memory none` иначе молча затёр бы флаг умолчанием настроек.
+/// сами. Закрепляются: частота замера автоматики (FR39) и тумблер «RAW Scene» (sim-04): сценарий на телефоне
+/// задаёт их флагами, а режим `settings_memory none` иначе молча затёр бы флаг умолчанием настроек.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LaunchPins {
     /// Частота замера автоматики на этот запуск; `None` — решает настройка.
     pub metering_period: Option<MeteringPeriod>,
+    /// Тумблер записи RAW-сцены на этот запуск; `None` — решает настройка. Закреп `Off` тоже закреп: он прячет
+    /// включённый человеком тумблер (замер без сцены), а не «ничего не задано».
+    #[serde(deserialize_with = "raw_scene_pin_from_launch_config")]
+    pub raw_scene: Option<RawSceneSwitch>,
+}
+
+/// Разбор закрепа `raw_scene` из конфига запуска: serde-ошибка варианта не называет поля, а запуск обязан
+/// отвергаться с ИМЕНЕМ поля (как остальные ошибки конфига), поэтому имя добавляется здесь.
+fn raw_scene_pin_from_launch_config<'de, D>(deserializer: D) -> Result<Option<RawSceneSwitch>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<RawSceneSwitch>::deserialize(deserializer)
+        .map_err(|error| serde::de::Error::custom(format!("launch_pins.raw_scene: {error}")))
 }
 
 impl LaunchPins {
     /// Частота замера, которая действует на самом деле: закреплённая запуском, иначе выбранная человеком.
     pub fn metering_period_over(&self, chosen: MeteringPeriod) -> MeteringPeriod {
         self.metering_period.unwrap_or(chosen)
+    }
+
+    /// Тумблер записи сцены, который действует на самом деле: закреплённый запуском, иначе выбранный человеком.
+    pub fn raw_scene_over(&self, chosen: RawSceneSwitch) -> RawSceneSwitch {
+        self.raw_scene.unwrap_or(chosen)
+    }
+
+    /// Группа «Debug» с действующим тумблером сцены: закреп запуска подменяет только `raw_scene`, остальные поля
+    /// (журнал, слои, сетки) остаются выбором человека. Именно эту группу получают потребители, которым нужен
+    /// итог (журнал «чёрного ящика», экран, исполнитель настроек), а не снимок с диска.
+    pub fn debug_over(&self, chosen: DebugSettings) -> DebugSettings {
+        DebugSettings {
+            raw_scene: self.raw_scene_over(chosen.raw_scene),
+            ..chosen
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-{"text_crc32c":"57918968",
+{"text_crc32c":"1ff67062",
   "format": "fasticamera-raw-series",
   "version": 2,
   "scene_id": "fixture-v2",
@@ -26,7 +26,52 @@
     "scene_bytes": 18446744073709551615,
     "segment_bytes": 1152
   },
-  "gpu_memory": "reset_before_first_frame",
+  "warm_up": {
+    "duration_nanos": 3000000000,
+    "ends": {
+      "state": "reached",
+      "frame": {
+        "stream": "main",
+        "sequence": 107,
+        "sensor_timestamp": 5116666669
+      }
+    }
+  },
+  "memory": {
+    "state": "recorded",
+    "reset": [
+      {
+        "owner": "denoise_history",
+        "frame": {
+          "stream": "main",
+          "sequence": 100,
+          "sensor_timestamp": 5000000000
+        }
+      },
+      {
+        "owner": "stabilizer_memory",
+        "frame": {
+          "stream": "main",
+          "sequence": 100,
+          "sensor_timestamp": 5000000000
+        }
+      },
+      {
+        "owner": "auto_exposure",
+        "frame": {
+          "stream": "main",
+          "sequence": 100,
+          "sensor_timestamp": 5000000000
+        }
+      }
+    ],
+    "kept": [
+      {
+        "owner": "white",
+        "reason": "input"
+      }
+    ]
+  },
   "outcome": {
     "state": "ended",
     "ending": {
@@ -100,6 +145,11 @@
         "kind": "stream_changed",
         "cause": {
           "kind": "camera_switched"
+        },
+        "frames_not_recorded_before": {
+          "count": 2,
+          "first_sequence": 112,
+          "last_sequence": 113
         }
       },
       "first_frame": 12,
@@ -238,26 +288,214 @@
       "camera_lost_frames": 0
     }
   ],
-  "gyro": {
-    "samples": 254,
-    "lost_samples": 13,
-    "first": 4900000000,
-    "last": 5565000000,
-    "largest_gap_nanos": 35000000
-  },
-  "gravity": {
-    "samples": 34,
-    "lost_samples": 0,
-    "first": 4900000000,
-    "last": 5560000000,
-    "largest_gap_nanos": 20000000
-  },
+  "sensors": [
+    {
+      "file": "gyro.jsonl",
+      "description": {
+        "kind": "gyroscope",
+        "name": "Синтетический гироскоп",
+        "vendor": "Synthetic Devices",
+        "platform_type": 4,
+        "platform_string_type": "android.sensor.gyroscope",
+        "version": 1,
+        "resolution": 0.0012207031,
+        "max_range": 1000.0,
+        "min_delay_us": 2500,
+        "requested_rate_hz": 400.0,
+        "value_count": 3,
+        "reporting_mode": {
+          "kind": "continuous"
+        },
+        "is_wake_up": false,
+        "fifo_max_events": 3000,
+        "fifo_reserved_events": 0
+      },
+      "summary": {
+        "samples": 254,
+        "lost_samples": 13,
+        "loss_events": 1,
+        "first": 4900000000,
+        "last": 5565000000,
+        "largest_gap_nanos": 35000000
+      }
+    },
+    {
+      "file": "gravity.jsonl",
+      "description": {
+        "kind": "gravity",
+        "name": "Синтетическая гравитация",
+        "vendor": "Synthetic Devices",
+        "platform_type": 9,
+        "platform_string_type": "android.sensor.gravity",
+        "version": 1,
+        "resolution": null,
+        "max_range": 1000.0,
+        "min_delay_us": 2500,
+        "requested_rate_hz": 50.0,
+        "value_count": 3,
+        "reporting_mode": {
+          "kind": "continuous"
+        },
+        "is_wake_up": false,
+        "fifo_max_events": 3000,
+        "fifo_reserved_events": 0
+      },
+      "summary": {
+        "samples": 34,
+        "lost_samples": 0,
+        "loss_events": 0,
+        "first": 4900000000,
+        "last": 5560000000,
+        "largest_gap_nanos": 20000000
+      }
+    },
+    {
+      "file": "accel.jsonl",
+      "description": {
+        "kind": "accelerometer",
+        "name": "Синтетический акселерометр",
+        "vendor": "Synthetic Devices",
+        "platform_type": 1,
+        "platform_string_type": "android.sensor.accelerometer",
+        "version": 1,
+        "resolution": 0.0012207031,
+        "max_range": 1000.0,
+        "min_delay_us": 2500,
+        "requested_rate_hz": 100.0,
+        "value_count": 3,
+        "reporting_mode": {
+          "kind": "continuous"
+        },
+        "is_wake_up": false,
+        "fifo_max_events": 3000,
+        "fifo_reserved_events": 0
+      },
+      "summary": {
+        "samples": 67,
+        "lost_samples": 0,
+        "loss_events": 0,
+        "first": 4900000000,
+        "last": 5560000000,
+        "largest_gap_nanos": 10000000
+      }
+    },
+    {
+      "file": "gyro-uncal.jsonl",
+      "description": {
+        "kind": "gyroscope_uncalibrated",
+        "name": "Синтетический необработанный гироскоп",
+        "vendor": "Synthetic Devices",
+        "platform_type": 16,
+        "platform_string_type": "android.sensor.gyroscope_uncalibrated",
+        "version": 1,
+        "resolution": 0.0012207031,
+        "max_range": 1000.0,
+        "min_delay_us": 2500,
+        "requested_rate_hz": 100.0,
+        "value_count": 6,
+        "reporting_mode": {
+          "kind": "continuous"
+        },
+        "is_wake_up": false,
+        "fifo_max_events": 3000,
+        "fifo_reserved_events": 0
+      },
+      "summary": {
+        "samples": 67,
+        "lost_samples": 0,
+        "loss_events": 0,
+        "first": 4900000000,
+        "last": 5560000000,
+        "largest_gap_nanos": 10000000
+      }
+    },
+    {
+      "file": "accel-uncal.jsonl",
+      "description": {
+        "kind": "accelerometer_uncalibrated",
+        "name": "Синтетический необработанный акселерометр",
+        "vendor": "Synthetic Devices",
+        "platform_type": 35,
+        "platform_string_type": "android.sensor.accelerometer_uncalibrated",
+        "version": 1,
+        "resolution": 0.0012207031,
+        "max_range": 1000.0,
+        "min_delay_us": 2500,
+        "requested_rate_hz": 100.0,
+        "value_count": 6,
+        "reporting_mode": {
+          "kind": "continuous"
+        },
+        "is_wake_up": false,
+        "fifo_max_events": 3000,
+        "fifo_reserved_events": 0
+      },
+      "summary": {
+        "samples": 67,
+        "lost_samples": 0,
+        "loss_events": 0,
+        "first": 4900000000,
+        "last": 5560000000,
+        "largest_gap_nanos": 10000000
+      }
+    },
+    {
+      "file": "sensor-com-synthetic-sensor-rear-light.jsonl",
+      "description": {
+        "kind": "vendor",
+        "name": "Синтетический свет у задней камеры",
+        "vendor": "Synthetic Devices",
+        "platform_type": 33171100,
+        "platform_string_type": "com.synthetic.sensor.rear_light",
+        "version": null,
+        "resolution": 0.0012207031,
+        "max_range": null,
+        "min_delay_us": 2500,
+        "requested_rate_hz": 10.0,
+        "value_count": 4,
+        "reporting_mode": {
+          "kind": "on_change"
+        },
+        "is_wake_up": false,
+        "fifo_max_events": null,
+        "fifo_reserved_events": 0
+      },
+      "summary": {
+        "samples": 7,
+        "lost_samples": 0,
+        "loss_events": 0,
+        "first": 4900000000,
+        "last": 5500000000,
+        "largest_gap_nanos": 100000000
+      }
+    }
+  ],
   "audio": {
     "openings": 1,
     "blocks": 28,
     "frames": 4480,
     "gaps": 1
   },
+  "cameras": [
+    {
+      "camera": "1",
+      "file": "camera-1.description.bin",
+      "bytes": 227,
+      "crc32c": "12281b2d"
+    },
+    {
+      "camera": "2",
+      "file": "camera-2.description.bin",
+      "bytes": 227,
+      "crc32c": "259c2152"
+    },
+    {
+      "camera": "3",
+      "file": "camera-3.description.bin",
+      "bytes": 227,
+      "crc32c": "347c1128"
+    }
+  ],
   "config": [
     {
       "part": {
@@ -271,6 +509,12 @@
         "name": "noise"
       },
       "file_name": "config-device-profile-noise.json"
+    },
+    {
+      "part": {
+        "part": "white"
+      },
+      "file_name": "config-white.json"
     }
   ],
   "journal": {
@@ -289,8 +533,13 @@
     },
     {
       "name": "main-0000.frames.jsonl",
-      "bytes": 7069,
-      "crc32c": "9f49385b"
+      "bytes": 7426,
+      "crc32c": "ad3a7be8"
+    },
+    {
+      "name": "main-0000.results.bin",
+      "bytes": 540,
+      "crc32c": "92639875"
     },
     {
       "name": "main-0001.segment.json",
@@ -299,18 +548,28 @@
     },
     {
       "name": "main-0001.frames.jsonl",
-      "bytes": 6098,
-      "crc32c": "b6d3ff1f"
+      "bytes": 6395,
+      "crc32c": "f6bc41cb"
+    },
+    {
+      "name": "main-0001.results.bin",
+      "bytes": 450,
+      "crc32c": "a625fdd1"
     },
     {
       "name": "main-0002.segment.json",
-      "bytes": 2000,
-      "crc32c": "503264de"
+      "bytes": 2117,
+      "crc32c": "67aa79db"
     },
     {
       "name": "main-0002.frames.jsonl",
-      "bytes": 7075,
-      "crc32c": "0c4152bb"
+      "bytes": 7432,
+      "crc32c": "38f768bb"
+    },
+    {
+      "name": "main-0002.results.bin",
+      "bytes": 540,
+      "crc32c": "7ad599c2"
     },
     {
       "name": "main-0003.segment.json",
@@ -319,8 +578,13 @@
     },
     {
       "name": "main-0003.frames.jsonl",
-      "bytes": 1177,
-      "crc32c": "706a2120"
+      "bytes": 1235,
+      "crc32c": "0741bb5f"
+    },
+    {
+      "name": "main-0003.results.bin",
+      "bytes": 90,
+      "crc32c": "15882fe2"
     },
     {
       "name": "main-0004.segment.json",
@@ -329,8 +593,13 @@
     },
     {
       "name": "main-0004.frames.jsonl",
-      "bytes": 7072,
-      "crc32c": "2b76d1c6"
+      "bytes": 7429,
+      "crc32c": "9517374b"
+    },
+    {
+      "name": "main-0004.results.bin",
+      "bytes": 540,
+      "crc32c": "e1cfa5aa"
     },
     {
       "name": "main-0005.segment.json",
@@ -339,8 +608,13 @@
     },
     {
       "name": "main-0005.frames.jsonl",
-      "bytes": 1177,
-      "crc32c": "6d7ff78d"
+      "bytes": 1235,
+      "crc32c": "46447e55"
+    },
+    {
+      "name": "main-0005.results.bin",
+      "bytes": 90,
+      "crc32c": "33276f40"
     },
     {
       "name": "secondary-0000.segment.json",
@@ -349,8 +623,13 @@
     },
     {
       "name": "secondary-0000.frames.jsonl",
-      "bytes": 4710,
-      "crc32c": "461c3ae5"
+      "bytes": 4947,
+      "crc32c": "b3bdff33"
+    },
+    {
+      "name": "secondary-0000.results.bin",
+      "bytes": 360,
+      "crc32c": "aaf8f061"
     },
     {
       "name": "secondary-0001.segment.json",
@@ -359,8 +638,13 @@
     },
     {
       "name": "secondary-0001.frames.jsonl",
-      "bytes": 7071,
-      "crc32c": "b7ee421e"
+      "bytes": 7428,
+      "crc32c": "dc9ed9c2"
+    },
+    {
+      "name": "secondary-0001.results.bin",
+      "bytes": 540,
+      "crc32c": "925b29b9"
     },
     {
       "name": "secondary-0002.segment.json",
@@ -369,18 +653,43 @@
     },
     {
       "name": "secondary-0002.frames.jsonl",
-      "bytes": 1178,
-      "crc32c": "d336b0fa"
+      "bytes": 1236,
+      "crc32c": "4d2b47df"
+    },
+    {
+      "name": "secondary-0002.results.bin",
+      "bytes": 90,
+      "crc32c": "7d7ef1be"
     },
     {
       "name": "gyro.jsonl",
-      "bytes": 38868,
-      "crc32c": "07a90fb9"
+      "bytes": 27692,
+      "crc32c": "813b70d3"
     },
     {
       "name": "gravity.jsonl",
-      "bytes": 3551,
-      "crc32c": "03ac9e4a"
+      "bytes": 3143,
+      "crc32c": "1ec2b647"
+    },
+    {
+      "name": "accel.jsonl",
+      "bytes": 7062,
+      "crc32c": "637039c0"
+    },
+    {
+      "name": "gyro-uncal.jsonl",
+      "bytes": 8724,
+      "crc32c": "f9b8672e"
+    },
+    {
+      "name": "accel-uncal.jsonl",
+      "bytes": 8129,
+      "crc32c": "cfeeb9d9"
+    },
+    {
+      "name": "sensor-com-synthetic-sensor-rear-light.jsonl",
+      "bytes": 768,
+      "crc32c": "c547fee8"
     },
     {
       "name": "audio.jsonl",
@@ -396,6 +705,26 @@
       "name": "config-device-profile-noise.json",
       "bytes": 16,
       "crc32c": "91d37d4e"
+    },
+    {
+      "name": "config-white.json",
+      "bytes": 45,
+      "crc32c": "bca3ccd7"
+    },
+    {
+      "name": "camera-1.description.bin",
+      "bytes": 227,
+      "crc32c": "12281b2d"
+    },
+    {
+      "name": "camera-2.description.bin",
+      "bytes": 227,
+      "crc32c": "259c2152"
+    },
+    {
+      "name": "camera-3.description.bin",
+      "bytes": 227,
+      "crc32c": "347c1128"
     },
     {
       "name": "fixture-v2.journal.jsonl",

@@ -642,3 +642,6 @@ mod slider_gesture_tests;
 
 #[path = "screen_debug_tests.rs"]
 mod screen_debug_tests;
+
+#[path = "screen_raw_scene_debug_tests.rs"]
+mod screen_raw_scene_debug_tests;

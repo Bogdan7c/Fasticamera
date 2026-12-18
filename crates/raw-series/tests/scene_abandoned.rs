@@ -19,6 +19,7 @@ use raw_series::scene::{
     SceneVerifyWarning, SceneWarning, SegmentOpening, SensorLine, verify_scene,
 };
 use raw_series::{FrameIndex, InterruptionCause, Location};
+use scene_support::sensors::gyro_as_samples;
 
 /// Основная камера: кадры 0..=15, последний сегмент `main-0004` держит кадры 14 и 15.
 const LAST_MAIN_FRAME: u64 = ABANDONED_MAIN_BEFORE_SWITCH + ABANDONED_MAIN_AFTER_SWITCH - 1;
@@ -96,12 +97,6 @@ fn dropped_writer_leaves_every_frame_readable_with_passports_gaps_and_numbers() 
         .iter()
         .map(|facts| facts.opening.clone())
         .collect();
-    assert_eq!(
-        openings[3],
-        SegmentOpening::StreamChanged {
-            cause: InterruptionCause::CameraSwitched
-        }
-    );
     assert_eq!(openings[1], SegmentOpening::FileSizeLimit);
 
     // Паспорт один на непрерывный поток (через разрезы по размеру) и другой после смены объектива.
@@ -111,6 +106,28 @@ fn dropped_writer_leaves_every_frame_readable_with_passports_gaps_and_numbers() 
     assert!(Arc::ptr_eq(&first.passport.stream, &before_switch.passport.stream));
     assert!(!Arc::ptr_eq(&first.passport.stream, &after_switch.passport.stream));
     assert_eq!(after_switch.passport.stream.camera, camera_id("3"));
+    // Смена объектива назвала кадры, выброшенные из очереди: они идут сразу за последним записанным кадром старой
+    // камеры, а за ними — первый кадр новой. Пропуск явный, номера сходятся без дыр.
+    let last_before = before_switch.passport.sequence.0;
+    let SegmentOpening::StreamChanged {
+        cause,
+        frames_not_recorded_before: Some(unrecorded),
+    } = &openings[3]
+    else {
+        panic!(
+            "четвёртый сегмент открыт сменой потока с названным пропуском: {:?}",
+            openings[3]
+        );
+    };
+    assert_eq!(*cause, InterruptionCause::CameraSwitched);
+    assert_eq!(unrecorded.count.get(), 2);
+    assert_eq!(unrecorded.first_sequence.0, last_before + 1);
+    assert_eq!(unrecorded.last_sequence.0, last_before + 2);
+    assert_eq!(
+        after_switch.passport.sequence.0,
+        last_before + 3,
+        "новая камера продолжает счёт после пропуска"
+    );
 }
 
 #[test]
@@ -169,7 +186,7 @@ fn dropped_writer_keeps_every_gyro_sample_and_verify_names_only_the_missing_outc
             SensorLine::Lost(loss) => panic!("потери нет в записи: {loss:?}"),
         })
         .collect();
-    assert_eq!(read, scene.gyro);
+    assert_eq!(read, gyro_as_samples(&scene.gyro));
     assert_only_abandonment_is_reported(&scene);
     let report = verify_scene(&scene.path).expect("проверка");
     assert_eq!(
@@ -324,7 +341,7 @@ fn torn_last_gyro_line_is_dropped_and_named_and_earlier_samples_are_untouched() 
             SensorLine::Lost(loss) => panic!("{loss:?}"),
         })
         .collect();
-    assert_eq!(kept, scene.gyro[..scene.gyro.len() - 1]);
+    assert_eq!(kept, gyro_as_samples(&scene.gyro[..scene.gyro.len() - 1]));
     assert_eq!(
         reader.warnings(),
         &[SceneWarning::UnfinishedLineDropped {

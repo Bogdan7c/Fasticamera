@@ -80,3 +80,15 @@ fn other_commands_are_still_rejected_in_fatal() {
         CommandOutcome::InvalidState(crate::command::InvalidStateReason::EngineFailed)
     );
 }
+
+#[test]
+fn restart_stream_is_refused_in_fatal_and_does_not_touch_the_backend() {
+    let mut rig = fatal_rig();
+    rig.fake.take_calls();
+    assert_eq!(
+        rig.send(CameraCommand::RestartStream),
+        CommandOutcome::InvalidState(crate::command::InvalidStateReason::EngineFailed)
+    );
+    assert!(rig.fake.take_calls().is_empty());
+    assert_eq!(rig.engine.status().counters.stream_restarts, 0);
+}

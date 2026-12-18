@@ -164,6 +164,11 @@ pub enum CommandRefusal {
     BracketInProgress,
     FlashInProgress,
     RearLensLockedDuringRecording,
+    /// `RestartStream`: камера закрыта, пересобирать нечего (зеркало `NothingToRestart`).
+    NothingToRestart,
+    /// `RestartStream` во время записи: пересборка оборвала бы кадры файла или сцены (зеркало
+    /// `RestartForbiddenDuringRecording`).
+    RestartForbiddenDuringRecording,
 }
 
 /// Переход к новому белому (зеркало `WhiteTransition`).

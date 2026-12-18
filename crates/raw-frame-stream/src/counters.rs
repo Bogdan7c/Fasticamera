@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
+use crate::lock_timing::{HubLockAccounting, HubLockCounters};
+
 /// Снимок счётчиков для диагностики и smoke. Все значения — с создания потока.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct RawStreamCounters {
@@ -202,6 +204,8 @@ pub(crate) struct StreamAccounting {
     /// Потери камеры (см. [`CameraLossCounters`]).
     pub(crate) camera_lost_frames: AtomicU64,
     pub(crate) camera_loss_gaps: AtomicU64,
+    /// Замеры замка хаба (см. `lock_timing.rs`).
+    pub(crate) hub_lock: HubLockAccounting,
 }
 
 /// Счётчики — монотонная статистика, порядок между ними не важен: `Relaxed` достаточно.
@@ -253,6 +257,12 @@ impl StreamAccounting {
     pub(crate) fn note_frame_leaked(&self) {
         Self::bump(&self.frames_leaked);
         self.frames_outstanding.fetch_sub(1, ORDER);
+    }
+
+    /// Снимок замеров замка хаба. Отдельно от [`RawStreamCounters`]: тот сравнивается на равенство, а время —
+    /// не детерминировано.
+    pub(crate) fn hub_lock_snapshot(&self) -> HubLockCounters {
+        self.hub_lock.snapshot()
     }
 
     pub(crate) fn camera_loss_snapshot(&self) -> CameraLossCounters {

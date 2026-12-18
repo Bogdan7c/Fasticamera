@@ -73,6 +73,13 @@ pub(crate) const fn video_alert_text(alert: VideoAlert) -> &'static str {
         VideoAlert::StoppedByError => "STOPPED: RECORDING ERROR",
         VideoAlert::RecordingLost => "CLIP NOT SAVED",
         VideoAlert::HorizonUnavailableUsingStandard => "HORIZON NEEDS 30 FPS: USING STANDARD",
+        VideoAlert::RawSceneSizeLimit => "SCENE LIMIT REACHED",
+        VideoAlert::RawSceneOutOfSpace => "SCENE STOPPED: STORAGE FULL",
+        VideoAlert::RawSceneFramesLost => "SCENE STOPPED: FRAMES LOST",
+        VideoAlert::RawSceneWriteFailed => "SCENE STOPPED: WRITE ERROR",
+        VideoAlert::RawSceneCameraLost => "SCENE STOPPED: CAMERA LOST",
+        VideoAlert::RawSceneAppInBackground => "SCENE STOPPED: APP IN BACKGROUND",
+        VideoAlert::RawSceneNotStarted => "SCENE NOT STARTED",
     }
 }
 

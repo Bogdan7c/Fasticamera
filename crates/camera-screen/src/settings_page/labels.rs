@@ -5,7 +5,7 @@ use settings_contract::{
     AppSettings, AutoDenoisePresetSetting, BuiltinLook, DenoiseModeSetting, DenoisePolicySetting,
     DenoiseStrengthSetting, DngModeSetting, EvRange, EvStep, FlickerProtection, LensShadingSetting,
     LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, MeteringPeriod,
-    PhotoFormat, SeriesLength, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
+    PhotoFormat, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::text::{METERING_COUNT_PLACEHOLDER, SettingsPageText, ValueTexts};
@@ -121,14 +121,6 @@ pub(super) fn metering_period_name(values: &ValueTexts, period: MeteringPeriod) 
         values
             .metering_every_n_frames
             .replace(METERING_COUNT_PLACEHOLDER, &period.every_n_frames().to_string())
-    }
-}
-
-pub(super) fn series_length_name(values: &ValueTexts, length: SeriesLength) -> &str {
-    match length {
-        SeriesLength::OneSecond => &values.series_1,
-        SeriesLength::ThreeSeconds => &values.series_3,
-        SeriesLength::FiveSeconds => &values.series_5,
     }
 }
 

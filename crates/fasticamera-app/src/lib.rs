@@ -111,10 +111,11 @@ pub mod saf_picker_broker;
 pub mod saturation_bench;
 pub mod saturation_scenario_config;
 pub mod scenario;
+pub mod scene_platform;
+pub mod scene_recording;
 pub mod scope_effects;
 pub mod scope_labels;
 pub mod screen_scenario_config;
-pub mod series_recording;
 pub mod stage_budget_scope_page_config;
 pub mod stage_budget_surface_config;
 pub mod still_camera_catalog;
@@ -151,6 +152,8 @@ pub mod zoom_scenario_config;
 
 #[cfg(target_os = "android")]
 mod jni_exports;
+#[cfg(target_os = "android")]
+mod scene_wiring;
 #[cfg(target_os = "android")]
 mod shell_wiring;
 #[cfg(target_os = "android")]

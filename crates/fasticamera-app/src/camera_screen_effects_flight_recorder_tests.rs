@@ -27,6 +27,7 @@ fn executor_over(
         store,
         still_plan: StillPlanSettingsSource::default(),
         flight_recorder: journal.clone(),
+        scene_stream: None,
     };
     let runtime = wiring.runtime_for_screen(
         Box::new(crate::app_settings::engine_port::AbsentEnginePort),

@@ -112,6 +112,44 @@ fn launch_override_beats_the_setting_in_both_directions_and_layers_stay_with_the
 }
 
 #[test]
+fn the_raw_scene_switch_turns_the_journal_on_by_itself_and_beats_a_launch_off() {
+    // Сцена без журнала не сверяется с кадрами (FR43, FR70): включённый тумблер «RAW Scene» включает журнал сам и
+    // сильнее закрепа запуска `off`. Тумблер выключен — решают прежние правила (`off` выключает, `on` включает).
+    let scene_on = DebugSettings {
+        raw_scene: settings_contract::RawSceneSwitch::On,
+        ..DebugSettings::default()
+    };
+    let cases = [
+        (None, DebugSettings::default(), false),
+        (None, scene_on, true),
+        (Some("on"), DebugSettings::default(), true),
+        (Some("on"), scene_on, true),
+        (Some("off"), DebugSettings::default(), false),
+        (Some("off"), scene_on, true),
+        (
+            Some("off"),
+            DebugSettings::default().with_recorder(FlightRecorderSwitch::On),
+            false,
+        ),
+    ];
+    for (launch_override, settings, expected) in cases {
+        let launch = FlightRecorderSection {
+            launch_override: launch_override.map(str::to_owned),
+            ..FlightRecorderSection::default()
+        }
+        .validate()
+        .expect("верна");
+        assert_eq!(
+            launch.desired_for(settings).enabled,
+            expected,
+            "{launch_override:?} / сцена {:?} / журнал {:?}",
+            settings.raw_scene,
+            settings.flight_recorder
+        );
+    }
+}
+
+#[test]
 fn the_error_for_a_wrong_shape_of_layers_names_the_field() {
     // Число вместо слова или списка: форма не подходит, ошибку даёт разбор JSON, и в ней имя поля.
     let error = serde_json::from_str::<FlightRecorderSection>(r#"{"layers":5}"#).expect_err("число вместо списка");

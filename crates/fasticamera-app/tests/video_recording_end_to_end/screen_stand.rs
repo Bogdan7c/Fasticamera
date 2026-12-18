@@ -80,6 +80,8 @@ pub struct StandOptions {
     pub timing: VideoControlTiming,
     /// Свободное место на носителе, байт.
     pub free_bytes: u64,
+    /// Служба RAW-сцены (sim-04): с ней тумблер «RAW Scene» превращает запись в сцену. `None` — сцен нет.
+    pub scene_service: Option<fasticamera::scene_recording::SceneRecordingService>,
 }
 
 impl Default for StandOptions {
@@ -92,6 +94,7 @@ impl Default for StandOptions {
                 ..VideoControlTiming::default()
             },
             free_bytes: 32 * 1024 * 1024 * 1024,
+            scene_service: None,
         }
     }
 }
@@ -170,6 +173,10 @@ impl ScreenStand {
             VideoDeviceLimits::oneplus_cph2447(),
         )
         .with_journal(journal.clone());
+        let driver = match options.scene_service {
+            Some(service) => driver.with_scene_recording(service),
+            None => driver,
+        };
 
         let store = SettingsStore::open(
             std::env::temp_dir().as_path(),
@@ -188,6 +195,7 @@ impl ScreenStand {
             flight_recorder: fasticamera::flight_recorder::FlightRecorderLink::unavailable(
                 "в тесте журнал не подключён",
             ),
+            scene_stream: None,
         };
         let initial = VideoPortContext {
             settings: store.snapshot().settings.video.clone(),

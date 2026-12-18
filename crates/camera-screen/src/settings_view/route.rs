@@ -27,7 +27,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Пункты, у которых есть подстраница вариантов. Остальные — переключатели, ползунки или отдельные страницы.
-    pub const CHOICE_ITEMS: [SettingItem; 41] = [
+    pub const CHOICE_ITEMS: [SettingItem; 40] = [
         SettingItem::PhotoFormat,
         SettingItem::DngMode,
         SettingItem::HeifQuality,
@@ -47,7 +47,6 @@ impl SettingsPage {
         SettingItem::Metering,
         SettingItem::MeteringPeriod,
         SettingItem::MediaFolder,
-        SettingItem::SeriesLength,
         SettingItem::DenoisePolicy,
         SettingItem::DenoiseAutoPreset,
         SettingItem::DenoisePreviewMode,

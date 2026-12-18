@@ -18,6 +18,7 @@ fn runtime_over(store: &app_config::SettingsStore, link: &FlightRecorderLink) ->
         store: store.clone(),
         still_plan: StillPlanSettingsSource::default(),
         flight_recorder: link.clone(),
+        scene_stream: None,
     };
     wiring.runtime_for_screen(
         Box::new(SharedEngine(Arc::new(RecordingEngine::default()))),

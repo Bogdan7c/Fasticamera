@@ -6,8 +6,8 @@ use settings_contract::{
     ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, AutoDenoisePresetSetting, DenoiseModeSetting,
     DenoisePolicySetting, DenoiseStrengthSetting, DngModeSetting, EncoderQuality, EvRange, EvStep, FlickerProtection,
     LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner,
-    PhotoFormat, SeriesLength, SettingChange, SettingItem, ShadingStrength, StartupPreset, ThumbSide, TimerSeconds,
-    TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
+    PhotoFormat, SettingChange, SettingItem, ShadingStrength, StartupPreset, ThumbSide, TimerSeconds, TimerSlotsDraft,
+    UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::content::{GroupContent, RowContent, RowIntent};
@@ -281,19 +281,6 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
             .collect();
             single_group(rows, footnote_of(inputs, item, &footnotes.media_folder))
         }
-        SettingItem::SeriesLength => {
-            let rows = SeriesLength::ALL
-                .into_iter()
-                .map(|length| {
-                    option_row(
-                        labels::series_length_name(values, length),
-                        settings.recorder.series_length == length,
-                        SettingChange::SeriesLength(length),
-                    )
-                })
-                .collect();
-            single_group(rows, footnote_of(inputs, item, &footnotes.series_length))
-        }
         SettingItem::DenoisePolicy => {
             let rows = [DenoisePolicySetting::Auto, DenoisePolicySetting::Manual]
                 .into_iter()
@@ -379,6 +366,7 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::DebugAllLayers
         | SettingItem::DebugLayer
         | SettingItem::DebugWarpGrid
+        | SettingItem::DebugRawScene
         | SettingItem::DenoiseHotPixels
         | SettingItem::DenoiseTemporal
         | SettingItem::DenoiseImageAlignment

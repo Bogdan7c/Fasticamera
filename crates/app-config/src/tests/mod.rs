@@ -13,7 +13,7 @@ use settings_contract::{
 
 mod exposure;
 mod legacy_and_shooting;
-mod recorder;
+mod removed_recorder;
 
 use crate::schema::{Migration, MigrationError, SchemaPlan};
 use crate::test_support::TempDir;
@@ -726,6 +726,7 @@ fn invalid_config_is_rejected_with_field_name() {
 mod debug_tests;
 mod denoise_tests;
 mod metering_period_tests;
+mod raw_scene_pin_tests;
 mod video;
 mod video_quick;
 mod video_stabilization_rule;

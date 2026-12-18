@@ -1,63 +1,83 @@
-//! `raw-series-recorder` — рекордер серий RAW-кадров: владеет серией ВО ВРЕМЕНИ.
+//! `raw-series-recorder` — рекордер сцены RAW: записывает сцену (формат версии 2, `raw_series::scene`) ВО ВРЕМЯ
+//! съёмки на телефоне.
 //!
 //! ```text
-//!  камера ──▶ RawFrameStream ──LosslessFrames──▶ поток `fasticamera-raw-series`
-//!                 │ (очередь «ни одного молча»)       │  порт: байты буфера процессором
-//!                 └──▶ видоискатель (как обычно)      ▼
-//!                                             raw-series::SeriesWriter ──▶ каталог серии
+//!  камера ─▶ RawFrameStream ─LosslessFrames─▶ поток кадров (стадия A, по одному на камеру)
+//!               │ (очередь «ни одного молча»)      │ граница S → копия в ячейку + CRC → кадр сразу камере
+//!               └─▶ видоискатель (как обычно)      ▼
+//!   звук ─▶ AudioSender ───────────────▶ один упорядоченный канал команд
+//!   сброс памяти от рендера ───────────▶            │
+//!                                                   ▼
+//!                      поток записи (стадия B, владелец писателя): кадры, звук, память, датчики по таймеру
+//!                                                   ▼
+//!                                       raw-series::scene::SceneWriter ─▶ каталог сцены
 //! ```
 //!
 //! # Кто чем владеет
-//! * `raw-series` владеет форматом: раскладка файлов, области, CRC. Рекордер ничего не знает про байты файлов.
+//! * `raw-series` владеет форматом: раскладка файлов, области, CRC, правила порядка. Рекордер формата не знает.
 //! * `raw-frame-stream` владеет лизингами и очередью. Рекордер возвращает КАЖДЫЙ вынутый кадр (страж
-//!   [`lease_guard`] делает это и при ошибке, и при панике записи).
-//! * Рекордер владеет: командой «начать», потоком записи, окном серии по меткам сенсора, правилом
-//!   «потеря названа явно», исходом серии, статусом для плашки и сценария.
-//! * Платформа приходит портами ([`ports`]): чтение буфера, место, часы, накопитель. Android-реализации — в приложении.
+//!   `lease_guard` делает это при ошибке и панике).
+//! * Рекордер владеет границей старта, потоками записи, причиной конца сцены, событиями сцены в журнале и
+//!   снимком состояния для экрана.
+//! * Платформа приходит портами ([`ports`]): чтение буфера, место, часы, накопитель.
 //!
-//! # Жизнь серии
-//! 1. `begin` занимает рекордер (`Busy`, если занят), включает приём и ждёт ПЕРВЫЙ кадр: по нему
-//!    известны камера, раскладка буфера, размер кадра и частота. Дальше проверка места
-//!    (`NotEnoughSpace` без каталога) и создание каталога (`Started`).
-//! 2. Цикл (конвейер из двух стадий, скорость = максимум из копии и записи, а не их сумма):
-//!    стадия A (поток `fasticamera-raw-series`): кадр → порт читает байты → копия в выровненную ячейку
-//!    и CRC → кадр СРАЗУ камере → ячейка стадии B; стадия B ([`flash_stage`], поток
-//!    `fasticamera-raw-series-flash`) владеет писателем серии и пишет ячейки по порядку, возвращая
-//!    их в пул (`RecorderConfig::staging_slots`). Все события журнала (пропуски, прерывания,
-//!    гироскоп, итог) идут через один упорядоченный канал стадии B. Ошибка записи останавливает
-//!    стадию B: серия закрывается исходом `OutOfSpace`/`WriteFailed`, а подготовленные, но не
-//!    записанные кадры в журнал не попадают (их число — в логе). Брак очереди → пропуск
-//!    `QueueOverflow`; ошибка чтения → пропуск `BufferReadFailed`; прерывание потока → исход «оборвана».
-//! 3. Закрытие: приём выключен, брак назван, хвост гироскопа дописан, манифест с исходом записан.
+//! # Жизнь сцены
+//! 1. [`prepare()`]: всё дорогое заранее — проверка места, каталог и писатель, части настроек, описания камер,
+//!    датчики; приём кадров включается последним шагом, кадры до границы возвращаются камере сразу.
+//! 2. Граница (E98): приложение выбирает номер S впереди, [`PreparedScene::propose_gate`] придерживает кадры ≥ S
+//!    копиями, [`PreparedScene::confirm_gate`] пускает их в запись, [`PreparedScene::cancel_gate`] отдаёт назад.
+//! 3. Запись: разгон (FR85) отмечается на первом кадре основного потока с меткой ≥ первая + `warm_up`.
+//!    Сцена кончается ОДНОЙ причиной (`end_latch`): первая назначенная побеждает.
+//! 4. Закрытие в два шага (E85): [`PreparedScene::stop`] → [`StoppedScene`]; приложение закрывает журнал и зовёт
+//!    [`StoppedScene::finish`].
 //!
-//! Длина серии считается по меткам СЕНСОРА и номерам потока, а не по стенным часам.
+//! Без рекордера нет ни потоков, ни очереди без потерь, ни ячеек: всё это рождается в `prepare`.
 
-mod begin;
+pub mod capacity;
+mod cells;
 pub mod config;
-mod crops;
+mod end_latch;
 mod environment;
-mod flash_stage;
+mod frame_staging;
 mod frame_timing;
 mod frames_file;
-mod gyro_feed;
-pub mod handle;
+pub mod gate;
 mod lease_guard;
+mod limits;
+pub mod parts;
 pub mod ports;
-pub mod request;
-mod series;
-mod series_name;
+pub mod prepare;
+pub mod refusal;
+pub mod run_report;
+pub mod scene;
+pub mod sensor_feed;
+mod sensor_lane;
+mod shared;
 pub mod status;
-mod window;
-mod worker;
+pub mod stopped;
+mod stream_change;
+mod stream_worker;
+mod timed_sink;
+mod writer_commands;
+mod writer_stage;
 
-pub use config::{RecorderConfig, RecorderConfigError};
+pub use capacity::{NominalStream, nominal_useful_capacity, record_bytes_per_frame};
+pub use config::{SceneRecorderConfig, SceneRecorderConfigError};
 pub use frames_file::DIRECT_IO_BLOCK_BYTES;
-pub use handle::{RecorderHandle, RecorderParts, RecorderStartError, SeriesRecorder};
+pub use gate::{GateError, GateStatus, PauseError};
+pub use parts::{ConfigSnapshot, SceneParts, ScenePorts, StreamInput};
 pub use ports::{
-    FileFramesStorage, FrameBytes, FrameBytesPort, FrameReadFailure, FramesStoragePort, FreeSpaceError, FreeSpacePort,
-    LocalDateTime, StreamLossPort, StreamLossTotals, WallClockPort, WallClockReading,
+    ClockPort, ClockReading, FileFramesStorage, FrameBytes, FrameBytesPort, FrameReadFailure, FramesStoragePort,
+    FreeSpaceError, FreeSpacePort, StreamLossPort, StreamLossTotals,
 };
-pub use request::{
-    BeginOutcome, CropPlacement, CropRequest, CropSize, RegionPlan, SeriesRequest, SeriesTarget, UnavailableReason,
+pub use prepare::prepare;
+pub use refusal::PrepareRefusal;
+pub use run_report::{
+    PhaseSummary, RecorderCosts, RecorderRunReport, SensorCount, SensorOutcome, SensorReading, StageCosts,
+    SubscriptionRejects, WriterCosts,
 };
-pub use status::{GyroTailState, LastSeries, RecorderStatus, RecordingProgress, SeriesResult};
+pub use scene::{PreparedScene, StopError, StopReason};
+pub use sensor_feed::{SensorFeed, SensorFeedError, describe_raw_sensor};
+pub use status::{RecorderCounters, ScenePhase, SceneSnapshot, StreamTotals};
+pub use stopped::StoppedScene;
+pub use writer_commands::{AudioBlockInput, AudioPushOutcome, AudioSender, SceneClosed};

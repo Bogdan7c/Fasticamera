@@ -1,11 +1,12 @@
 //! Раздача готового кадра потребителям: ячейка видоискателя (политика — `viewfinder_cell`), кольцо, очереди «ни одного молча».
 
 use camera_contract::frame_passport::{FrameCaptureMeta, RawFramePassport};
+use camera_contract::raw_metadata::FullCaptureResultHandle;
 
 use super::state::HubState;
 use super::state::PendingFrame;
 use crate::counters::StreamAccounting;
-use crate::lease::{RawFrameLease, SharedFrame};
+use crate::lease::{ArrivedFrame, RawFrameLease, SharedFrame};
 use crate::producer_frame::ProducerFrame;
 
 use super::deferred::Deferred;
@@ -15,7 +16,13 @@ impl HubState {
     ///
     /// Исходный лизинг — временный держатель хаба: он отпускается последним, поэтому буфер
     /// не уйдёт камере, пока хаб раздаёт доли, и уйдёт сразу, если никто долю не взял.
-    pub(super) fn publish(&mut self, pending: PendingFrame, capture: FrameCaptureMeta, deferred: &mut Deferred) {
+    pub(super) fn publish(
+        &mut self,
+        pending: PendingFrame,
+        capture: FrameCaptureMeta,
+        full_result: Option<FullCaptureResultHandle>,
+        deferred: &mut Deferred,
+    ) {
         let (Some(stream), Some(reader_pool)) = (self.passport.clone(), self.reader_pool) else {
             // Недостижимо (активный поток всегда с паспортом и пулом), но кадр не теряем.
             deferred.return_untouched_later(pending.frame);
@@ -32,15 +39,14 @@ impl HubState {
             .journal_mut()
             .note_frame_published(&passport, pending.camera_loss_before);
         let frame: Box<dyn ProducerFrame> = pending.frame;
-        let lease = SharedFrame::lease(
-            passport,
-            frame,
-            pending.acquire_fence,
-            pending.camera_loss_before,
-            reader_pool,
-            pending.arrived_at,
-            self.accounting.clone(),
-        );
+        let arrived = ArrivedFrame {
+            producer: frame,
+            acquire_fence: pending.acquire_fence,
+            camera_loss_before: pending.camera_loss_before,
+            full_capture_result: full_result,
+            arrived_at: pending.arrived_at,
+        };
+        let lease = SharedFrame::lease(passport, arrived, reader_pool, self.accounting.clone());
         StreamAccounting::bump(&self.accounting.frames_published);
 
         self.give_to_viewfinder(&lease, deferred);

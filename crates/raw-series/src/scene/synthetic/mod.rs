@@ -13,6 +13,7 @@
 
 mod content;
 
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use camera_contract::capture_result::SensorTimestamp;
@@ -20,19 +21,24 @@ use camera_contract::frame_passport::{FrameCaptureMeta, FrameSequence, MissingCa
 use camera_contract::three_a::RequestOrigin;
 use shell_contract::clock::BoottimeNanos;
 
-pub use self::content::SyntheticFrameLayout;
 use self::content::{
-    AUDIO_BLOCK_FRAMES, FRAME_RATE, audio_block, audio_format, capture_for, gravity_at, gyro_at, stream_source,
+    AUDIO_BLOCK_FRAMES, FRAME_RATE, accelerometer_at, accelerometer_uncalibrated_at, audio_block, audio_format,
+    capture_for, gravity_at, gyro_at, gyro_uncalibrated_at, rear_light_at, stream_source,
 };
+pub use self::content::{SyntheticFrameLayout, camera_description_blob, raw_result_blob, sensor_descriptor};
 use super::audio_line::{AudioGap, AudioGapCause, AudioTimeSource};
 use super::audio_writer::AudioBlockHeader;
 use super::config_part::{ConfigPart, ProfileName};
 use super::error::SceneWriteError;
 use super::files::ScenePlace;
 use super::frame_line::CameraLossBefore;
-use super::manifest::{GpuMemoryAtStart, SceneEnding, SceneId, SceneLimits};
+use super::manifest::{SceneEnding, SceneId, SceneLimits};
+use super::memory::{KeptReason, MemoryKept, MemoryOwner, MemoryReset, SceneFrameRef};
 use super::recording::{JournalAtClosing, SceneClosing, SceneFrameHeader, SceneFrameOutcome, SceneStart, SceneSummary};
-use super::segment::SceneStream;
+use super::segment::{FramesNotRecorded, SceneStream};
+use super::sensor::{SensorDescriptor, SensorKind, SensorSample, SensorSlug, SensorStreamId};
+use super::sensor_line::SensorLoss;
+use super::warm_up::WarmUpPlan;
 use super::writer::SceneWriter;
 use crate::manifest::{
     EnvironmentFacts, InterruptionCause, RecordingEnvironment, SeriesOrigin, SeriesStamp, ThermalFacts,
@@ -47,6 +53,16 @@ const SENSOR_LEAD_NANOS: i64 = 100_000_000;
 const GYRO_STEP_NANOS: i64 = 2_500_000;
 /// Шаг датчика гравитации: 50 Гц.
 const GRAVITY_STEP_NANOS: i64 = 20_000_000;
+/// Шаг акселерометра и необработанных датчиков: 100 Гц (у телефона 400, но эталон в репозитории должен быть мал).
+const MOTION_STEP_NANOS: i64 = 10_000_000;
+/// Шаг датчика света производителя: 10 Гц.
+const LIGHT_STEP_NANOS: i64 = 100_000_000;
+/// Имена камер, чьи описания кладёт сцена с описаниями.
+const DESCRIBED_CAMERAS: [&str; 3] = ["1", "2", "3"];
+/// Владельцы памяти синтетической описи: сброшены на первом кадре.
+const RESET_OWNERS: [&str; 3] = ["denoise_history", "stabilizer_memory", "auto_exposure"];
+/// Оставленная память синтетической описи: вход, а не память алгоритма.
+const KEPT_OWNER: &str = "white";
 /// На сколько кадры второй камеры позже кадров основной.
 const SECONDARY_LAG_NANOS: i64 = 3_000_000;
 
@@ -61,10 +77,12 @@ pub enum SyntheticAct {
     FrameWithoutCapture,
     /// Основная камера теряет столько кадров: в метках дыра, следующий кадр несёт пометку.
     CameraLoss(std::num::NonZeroU32),
-    /// Основной поток переключается на другую камеру.
+    /// Основной поток переключается на другую камеру. `unrecorded_frames` — сколько кадров старой камеры лежало в
+    /// очереди рекордера и выброшено при смене (0 — очередь была пуста); они названы в заголовке нового сегмента.
     SwitchCamera {
         camera: &'static str,
         cause: InterruptionCause,
+        unrecorded_frames: u32,
     },
     /// Открывается вторая камера.
     OpenSecondary,
@@ -74,6 +92,34 @@ pub enum SyntheticAct {
     GyroLoss { steps: u32 },
     /// Микрофон замолчал на один шаг звука.
     AudioGap,
+    /// Разгон кончился на последнем записанном кадре основной камеры.
+    EndWarmUp,
+    /// Опись памяти: у владельцев `RESET_OWNERS` память сброшена на первом кадре основной камеры, `KEPT_OWNER`
+    /// оставлена.
+    RecordMemory,
+}
+
+/// Что кроме кадров, гироскопа, гравитации и звука кладёт синтетическая сцена. По умолчанию — ничего.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SyntheticContent {
+    /// Акселерометр, необработанные гироскоп и акселерометр и датчик света производителя.
+    pub extra_sensors: bool,
+    /// Полный ответ камеры («капля») у каждого кадра, у которого есть ответ камеры.
+    pub raw_results: bool,
+    /// Описания камер целиком («1», «2», «3»).
+    pub camera_descriptions: bool,
+    /// Часть конфигурации «белое».
+    pub white: bool,
+}
+
+impl SyntheticContent {
+    /// Всё, что умеет формат.
+    pub const ALL: Self = Self {
+        extra_sensors: true,
+        raw_results: true,
+        camera_descriptions: true,
+        white: true,
+    };
 }
 
 /// Сценарий синтетической сцены.
@@ -85,7 +131,11 @@ pub struct SyntheticScenePlan {
     pub acts: Vec<SyntheticAct>,
     /// Писать ли звук.
     pub with_audio: bool,
+    pub content: SyntheticContent,
+    pub warm_up: WarmUpPlan,
     pub ending: SceneEnding,
+    /// Сколько раз приёмник кадров камеры упёрся в предел пула (пишется в итог сцены; у обычной сцены — ноль).
+    pub reader_pool_exhaustions: u64,
 }
 
 impl SyntheticScenePlan {
@@ -100,7 +150,12 @@ impl SyntheticScenePlan {
             },
             acts: vec![SyntheticAct::Frames(frames)],
             with_audio: false,
+            content: SyntheticContent::default(),
+            warm_up: WarmUpPlan {
+                duration_nanos: 3_000_000_000,
+            },
             ending: SceneEnding::Stopped,
+            reader_pool_exhaustions: 0,
         }
     }
 
@@ -117,6 +172,8 @@ impl SyntheticScenePlan {
             },
             acts: vec![
                 SyntheticAct::Frames(8),
+                SyntheticAct::RecordMemory,
+                SyntheticAct::EndWarmUp,
                 SyntheticAct::CameraLoss(std::num::NonZeroU32::MIN),
                 SyntheticAct::Frames(2),
                 SyntheticAct::OneShot(RequestOrigin::FlashStill { shot: FlashShotId(7) }),
@@ -124,6 +181,7 @@ impl SyntheticScenePlan {
                 SyntheticAct::SwitchCamera {
                     camera: "3",
                     cause: InterruptionCause::CameraSwitched,
+                    unrecorded_frames: 2,
                 },
                 SyntheticAct::Frames(3),
                 SyntheticAct::OpenSecondary,
@@ -135,6 +193,7 @@ impl SyntheticScenePlan {
                 SyntheticAct::Frames(2),
             ],
             with_audio: true,
+            content: SyntheticContent::ALL,
             ..Self::plain(scene_id, 0)
         }
     }
@@ -152,9 +211,23 @@ pub struct SyntheticFrame {
 pub struct SyntheticTruth {
     /// Кадры в том порядке, в котором их писали.
     pub frames: Vec<SyntheticFrame>,
+    /// Датчики в порядке открытия с показаниями, которые в них записаны.
+    pub sensors: Vec<SyntheticSensorTruth>,
+    /// Кадр, на котором кончился разгон; `None` — разгон не кончился.
+    pub warm_up_end: Option<SceneFrameRef>,
+    /// Сбросы памяти, записанные в опись.
+    pub memory_resets: Vec<MemoryReset>,
     /// Имя файла журнала-заглушки в каталоге сцены.
     pub journal_file_name: String,
     pub summary: SceneSummary,
+}
+
+/// Что записано в файл одного датчика.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyntheticSensorTruth {
+    pub file: String,
+    pub descriptor: SensorDescriptor,
+    pub samples: Vec<SensorSample>,
 }
 
 impl SyntheticTruth {
@@ -173,6 +246,23 @@ pub fn write_synthetic_scene(directory: &Path, plan: &SyntheticScenePlan) -> Res
     recording.finish(directory, plan)
 }
 
+/// Датчик, который ведёт генератор: номер в сцене, шаг, следующий момент и что уже записано.
+struct SyntheticSensor {
+    id: SensorStreamId,
+    descriptor: SensorDescriptor,
+    step_nanos: i64,
+    next_nanos: i64,
+    sample_at: fn(i64) -> SensorSample,
+    written: Vec<SensorSample>,
+}
+
+impl SyntheticSensor {
+    /// Время последнего записанного показания: потеря называет его в `after`.
+    fn last_written(&self) -> Option<BoottimeNanos> {
+        self.written.last().map(|sample| sample.time)
+    }
+}
+
 /// Ход записи: часы, открытые потоки и то, что уже записано.
 struct SyntheticRecording {
     writer: SceneWriter,
@@ -185,10 +275,13 @@ struct SyntheticRecording {
     /// Сколько кадров основная камера потеряла перед следующим.
     pending_loss: CameraLossBefore,
     with_audio: bool,
-    next_gyro_nanos: i64,
-    next_gravity_nanos: i64,
+    with_raw_results: bool,
+    /// Датчики; гироскоп всегда первый, гравитация второй.
+    sensors: Vec<SyntheticSensor>,
     next_audio_frame: u64,
     frames: Vec<SyntheticFrame>,
+    warm_up_end: Option<SceneFrameRef>,
+    memory_resets: Vec<MemoryReset>,
 }
 
 impl SyntheticRecording {
@@ -198,9 +291,52 @@ impl SyntheticRecording {
         if let Ok(name) = ProfileName::new("noise") {
             writer.store_config(ConfigPart::DeviceProfile { name }, "{\"scale\":1.5e-4}")?;
         }
+        if plan.content.white {
+            writer.store_config(
+                ConfigPart::White,
+                "{\"kelvin\":5200,\"origin\":\"phone\",\"auto\":false}",
+            )?;
+        }
+        if plan.content.camera_descriptions {
+            for camera in DESCRIBED_CAMERAS {
+                writer.store_camera_description(camera, &camera_description_blob(camera))?;
+            }
+        }
         writer.open_stream(SceneStream::Main, stream_source(plan.layout, "2"))?;
         if plan.with_audio {
             writer.open_audio(audio_format())?;
+        }
+        let first = FIRST_FRAME_NANOS - SENSOR_LEAD_NANOS;
+        let mut sensors = Vec::new();
+        let mut open = |kind, rate_hz, step_nanos, sample_at: fn(i64) -> SensorSample| -> Result<(), SceneWriteError> {
+            let descriptor = sensor_descriptor(kind, Some(rate_hz));
+            sensors.push(SyntheticSensor {
+                id: writer.open_sensor(descriptor.clone())?,
+                descriptor,
+                step_nanos,
+                next_nanos: first,
+                sample_at,
+                written: Vec::new(),
+            });
+            Ok(())
+        };
+        open(SensorKind::Gyroscope, 400.0, GYRO_STEP_NANOS, gyro_at)?;
+        open(SensorKind::Gravity, 50.0, GRAVITY_STEP_NANOS, gravity_at)?;
+        if plan.content.extra_sensors {
+            open(SensorKind::Accelerometer, 100.0, MOTION_STEP_NANOS, accelerometer_at)?;
+            open(
+                SensorKind::GyroscopeUncalibrated,
+                100.0,
+                MOTION_STEP_NANOS,
+                gyro_uncalibrated_at,
+            )?;
+            open(
+                SensorKind::AccelerometerUncalibrated,
+                100.0,
+                MOTION_STEP_NANOS,
+                accelerometer_uncalibrated_at,
+            )?;
+            open(SensorKind::Vendor, 10.0, LIGHT_STEP_NANOS, rear_light_at)?;
         }
         Ok(Self {
             writer,
@@ -210,10 +346,12 @@ impl SyntheticRecording {
             secondary_is_open: false,
             pending_loss: CameraLossBefore::NotJudged,
             with_audio: plan.with_audio,
-            next_gyro_nanos: FIRST_FRAME_NANOS - SENSOR_LEAD_NANOS,
-            next_gravity_nanos: FIRST_FRAME_NANOS - SENSOR_LEAD_NANOS,
+            with_raw_results: plan.content.raw_results,
+            sensors,
             next_audio_frame: 0,
             frames: Vec::new(),
+            warm_up_end: None,
+            memory_resets: Vec::new(),
         })
     }
 
@@ -233,14 +371,11 @@ impl SyntheticRecording {
                     frames: (*frames).into(),
                 };
             }
-            SyntheticAct::SwitchCamera { camera, cause } => {
-                // Кадры, снятые во время смены, до записи не дошли: номер камеры уходит вперёд.
-                self.next_sequence[0] += 2;
-                self.now_nanos += step * 2;
-                self.pending_loss = CameraLossBefore::NotJudged;
-                self.writer
-                    .change_stream(SceneStream::Main, stream_source(self.layout, camera), cause.clone())?;
-            }
+            SyntheticAct::SwitchCamera {
+                camera,
+                cause,
+                unrecorded_frames,
+            } => self.switch_camera(camera, cause, *unrecorded_frames)?,
             SyntheticAct::OpenSecondary => {
                 self.writer
                     .open_stream(SceneStream::Secondary, stream_source(self.layout, "1"))?;
@@ -256,10 +391,16 @@ impl SyntheticRecording {
             }
             SyntheticAct::GyroLoss { steps } => {
                 let lost_until = self.now_nanos + step * i64::from(*steps);
-                let lost = (lost_until - self.next_gyro_nanos) / GYRO_STEP_NANOS + 1;
-                self.next_gyro_nanos += lost * GYRO_STEP_NANOS;
-                self.writer
-                    .record_gyro_loss(BoottimeNanos::from_nanos(self.next_gyro_nanos), lost.unsigned_abs())?;
+                let gyro = &mut self.sensors[0];
+                let lost = (lost_until - gyro.next_nanos) / gyro.step_nanos + 1;
+                gyro.next_nanos += lost * gyro.step_nanos;
+                let loss = SensorLoss {
+                    after: gyro.last_written(),
+                    before: BoottimeNanos::from_nanos(gyro.next_nanos),
+                    samples: Some(lost.unsigned_abs()),
+                };
+                let id = gyro.id;
+                self.writer.record_sensor_loss(id, loss)?;
                 for _ in 0..*steps {
                     self.step(Some(RequestOrigin::Repeating))?;
                 }
@@ -275,12 +416,79 @@ impl SyntheticRecording {
                     })?;
                 }
             }
+            SyntheticAct::EndWarmUp => {
+                let frame = self.last_frame_ref(SceneStream::Main)?;
+                self.writer.mark_warm_up_end(frame)?;
+                self.warm_up_end = Some(frame);
+            }
+            SyntheticAct::RecordMemory => self.record_memory()?,
         }
         Ok(())
     }
 
+    /// Ссылка на последний записанный кадр потока.
+    fn last_frame_ref(&self, stream: SceneStream) -> Result<SceneFrameRef, SceneWriteError> {
+        let last = self
+            .frames
+            .iter()
+            .rev()
+            .find(|frame| frame.stream == stream)
+            .ok_or(SceneWriteError::StreamNotOpened { stream })?;
+        Ok(frame_ref(last))
+    }
+
+    /// Сбросы памяти на первом кадре основной камеры и вход, который не сбрасывали.
+    fn record_memory(&mut self) -> Result<(), SceneWriteError> {
+        let first = self
+            .frames
+            .iter()
+            .find(|frame| frame.stream == SceneStream::Main)
+            .map(frame_ref)
+            .ok_or(SceneWriteError::StreamNotOpened {
+                stream: SceneStream::Main,
+            })?;
+        for owner in RESET_OWNERS {
+            let reset = MemoryReset {
+                owner: memory_owner(owner),
+                frame: first,
+            };
+            self.writer.record_memory_reset(reset.clone())?;
+            self.memory_resets.push(reset);
+        }
+        self.writer.record_memory_kept(MemoryKept {
+            owner: memory_owner(KEPT_OWNER),
+            reason: KeptReason::Input,
+        })
+    }
+
     /// Один шаг: кадр каждого открытого потока и всё, что за это время пришло с датчиков и микрофона.
     /// `origin` — чем снят кадр основной камеры; `None` — ответа камеры у него нет.
+    /// Смена объектива: кадры, лежавшие в очереди рекордера, выброшены и названы в заголовке нового сегмента.
+    fn switch_camera(
+        &mut self,
+        camera: &'static str,
+        cause: &InterruptionCause,
+        unrecorded_frames: u32,
+    ) -> Result<(), SceneWriteError> {
+        let step = FRAME_RATE.frame_interval_nanos;
+        let first_unrecorded = self.next_sequence[0];
+        // Выброшенные кадры были приняты камерой, поэтому тратят номера и время.
+        self.next_sequence[0] += u64::from(unrecorded_frames);
+        self.now_nanos += step * i64::from(unrecorded_frames);
+        self.pending_loss = CameraLossBefore::NotJudged;
+        let source = stream_source(self.layout, camera);
+        match NonZeroU64::new(u64::from(unrecorded_frames)) {
+            Some(count) => {
+                let last_unrecorded = first_unrecorded + count.get() - 1;
+                let unrecorded =
+                    FramesNotRecorded::new(count, FrameSequence(first_unrecorded), FrameSequence(last_unrecorded))?;
+                self.writer
+                    .change_stream_after_unrecorded_frames(SceneStream::Main, source, cause.clone(), unrecorded)
+            }
+            None => self.writer.change_stream(SceneStream::Main, source, cause.clone()),
+        }
+    }
+
     fn step(&mut self, origin: Option<RequestOrigin>) -> Result<(), SceneWriteError> {
         let loss = std::mem::replace(&mut self.pending_loss, CameraLossBefore::OnPace);
         self.write_frame(SceneStream::Main, self.now_nanos, origin, loss)?;
@@ -324,7 +532,16 @@ impl SyntheticRecording {
             camera_loss_before,
         };
         let bytes = self.layout.frame_bytes(stream, sequence);
-        match self.writer.write_frame(stream, header, &bytes)? {
+        // Капля ответа камеры есть у кадра, у которого есть сам ответ.
+        let has_raw_result = self.with_raw_results && matches!(capture, FrameCaptureMeta::Paired(_));
+        let outcome = if has_raw_result {
+            let raw_result = raw_result_blob(stream, sequence);
+            self.writer
+                .write_frame_with_raw_result(stream, header, &bytes, &raw_result)?
+        } else {
+            self.writer.write_frame(stream, header, &bytes)?
+        };
+        match outcome {
             SceneFrameOutcome::Written(_) => self.frames.push(SyntheticFrame { stream, header }),
             // Предел объёма из сценария: дальше сцена просто не растёт, как у настоящего рекордера.
             SceneFrameOutcome::SceneFull => {}
@@ -333,18 +550,16 @@ impl SyntheticRecording {
     }
 
     fn write_sensors(&mut self) -> Result<(), SceneWriteError> {
-        let mut gyro = Vec::new();
-        while self.next_gyro_nanos <= self.now_nanos {
-            gyro.push(gyro_at(self.next_gyro_nanos));
-            self.next_gyro_nanos += GYRO_STEP_NANOS;
+        for sensor in &mut self.sensors {
+            let mut batch = Vec::new();
+            while sensor.next_nanos <= self.now_nanos {
+                batch.push((sensor.sample_at)(sensor.next_nanos));
+                sensor.next_nanos += sensor.step_nanos;
+            }
+            self.writer.append_sensor(sensor.id, &batch)?;
+            sensor.written.extend(batch);
         }
-        self.writer.append_gyro(&gyro)?;
-        let mut gravity = Vec::new();
-        while self.next_gravity_nanos <= self.now_nanos {
-            gravity.push(gravity_at(self.next_gravity_nanos));
-            self.next_gravity_nanos += GRAVITY_STEP_NANOS;
-        }
-        self.writer.append_gravity(&gravity)
+        Ok(())
     }
 
     fn write_audio(&mut self) -> Result<(), SceneWriteError> {
@@ -380,10 +595,22 @@ impl SyntheticRecording {
             journal: JournalAtClosing::InSceneDirectory {
                 file_name: journal_file_name.clone(),
             },
-            reader_pool_exhaustions: 0,
+            reader_pool_exhaustions: plan.reader_pool_exhaustions,
         })?;
+        let sensors = self
+            .sensors
+            .into_iter()
+            .map(|sensor| SyntheticSensorTruth {
+                file: sensor_file_name(&sensor.descriptor),
+                descriptor: sensor.descriptor,
+                samples: sensor.written,
+            })
+            .collect();
         Ok(SyntheticTruth {
             frames: self.frames,
+            sensors,
+            warm_up_end: self.warm_up_end,
+            memory_resets: self.memory_resets,
             journal_file_name,
             summary,
         })
@@ -407,7 +634,7 @@ fn scene_start(plan: &SyntheticScenePlan) -> SceneStart {
         },
         start_facts: environment_facts("none", 0.5),
         limits: plan.limits,
-        gpu_memory: GpuMemoryAtStart::ResetBeforeFirstFrame,
+        warm_up: plan.warm_up,
     }
 }
 
@@ -419,4 +646,33 @@ fn environment_facts(thermal_status: &str, headroom: f32) -> EnvironmentFacts {
         }),
         free_space_bytes: Some(100_000_000_000),
     }
+}
+
+fn frame_ref(frame: &SyntheticFrame) -> SceneFrameRef {
+    SceneFrameRef {
+        stream: frame.stream,
+        sequence: frame.header.frame.sequence,
+        sensor_timestamp: frame.header.frame.sensor_timestamp,
+    }
+}
+
+/// Владелец памяти из литерала генератора.
+#[expect(
+    clippy::expect_used,
+    reason = "литералы генератора: неверный идентификатор — ошибка самого генератора"
+)]
+fn memory_owner(owner: &str) -> MemoryOwner {
+    MemoryOwner::new(owner).expect("идентификатор владельца памяти из литерала годится")
+}
+
+/// Имя файла датчика, под которым его запишет писатель (первый датчик такого типа).
+fn sensor_file_name(descriptor: &SensorDescriptor) -> String {
+    descriptor.kind.fixed_file_name().map_or_else(
+        || {
+            SensorSlug::from_platform_type(&descriptor.platform_string_type)
+                .map(|slug| slug.file_name(1))
+                .unwrap_or_default()
+        },
+        str::to_owned,
+    )
 }

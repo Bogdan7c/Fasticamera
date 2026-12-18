@@ -47,6 +47,7 @@ pub mod modes;
 pub mod orientation;
 pub mod outcome;
 pub mod pip;
+mod raw_scene_state;
 mod reduce;
 mod saving;
 pub mod screen;
@@ -110,18 +111,19 @@ pub use screen::{
 };
 pub use settings_page::{
     ClampEdge, DebugSettingsText, HeifQualityRow, KeyboardEntry, NumericNotice, NumericNoticeKind, PageContent,
-    RecorderRows, SafNotice, SafPickerTarget, SettingsPageConfig, SettingsPageText, SliderTarget, SliderValue,
+    SafNotice, SafPickerTarget, SettingsPageConfig, SettingsPageText, SliderTarget, SliderValue,
 };
 pub use settings_view::{
-    BackOutcome, CameraActivityWish, ClearJournalsConfirmation, SettingsPage, SettingsRoute, SettingsView,
+    BackOutcome, CameraActivityWish, ClearConfirmation, ClearTarget, DebugBadgeVisibility, SettingsPage, SettingsRoute,
+    SettingsView,
 };
 pub use state::{PanelState, ScreenState, ShutterVisibility, ViewfinderUnavailable};
 pub use video::{
-    CheckedStorage, QuickTakePhase, RecordingEndCause, RecordingEndResult, ShutterPreset, StorageBadge, VideoAlert,
-    VideoCommandId, VideoCommandKind, VideoCommandOutcome, VideoCommandProblem, VideoCommandSubmission,
-    VideoCommandWatermark, VideoFacts, VideoFactsSnapshot, VideoRecorderEvent, VideoRecorderUpdate, VideoScreenState,
-    VideoSnapshotSequence, VideoStartReadiness, VideoSubmitRejection, VideoTopSummary, VideoUiLayout,
-    VideoUiLayoutError,
+    CheckedStorage, QuickTakePhase, RawSceneBarText, RawSceneEndReason, RawSceneFacts, RawScenePhase,
+    RawSceneReadiness, RecordingEndCause, RecordingEndResult, ShutterPreset, StorageBadge, VideoAlert, VideoCommandId,
+    VideoCommandKind, VideoCommandOutcome, VideoCommandProblem, VideoCommandSubmission, VideoCommandWatermark,
+    VideoFacts, VideoFactsSnapshot, VideoRecorderEvent, VideoRecorderUpdate, VideoScreenState, VideoSnapshotSequence,
+    VideoStartReadiness, VideoSubmitRejection, VideoTopSummary, VideoUiLayout, VideoUiLayoutError,
 };
 pub use white::{WhiteAxis, WhiteScreenState};
 pub use white_button_layout::{WhiteButtonLayout, WhiteButtonLayoutError};

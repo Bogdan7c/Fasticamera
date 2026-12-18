@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use super::command::BeginRequest;
 use super::counters::RecordingCounters;
-use super::header::{Header, SCHEMA_VERSION};
+use super::header::{Header, HeaderMode, SCHEMA_VERSION, SceneHeader};
 use super::line_sink::{AppendOutcome, FlushFailure, LineSink};
 use crate::config::JournalConfig;
 use crate::layer::JournalLayer;
 use crate::outcome::{IoStage, JournalFailure, RecordingSummary};
 use crate::record::{JournalOwnEvent, LossLane, QueuedRecord, StampedRecord, append_json_line};
+use crate::recording::RecordingSubject;
 
 pub(crate) struct RecordingSession<W: Write> {
     sink: LineSink<W>,
@@ -35,13 +36,24 @@ impl<W: Write> RecordingSession<W> {
         let mut counters = RecordingCounters::default();
         let (prehistory_lines, prehistory_records) = serialize_prehistory(prehistory, &mut counters);
 
+        let (mode, video, scene) = match &request.start.subject {
+            RecordingSubject::Video(video) => (HeaderMode::Video, Some(video), None),
+            RecordingSubject::Scene(scene_id) => (
+                HeaderMode::Scene,
+                None,
+                Some(SceneHeader {
+                    scene_id: scene_id.as_str(),
+                }),
+            ),
+        };
         let header = Header {
             k: "header",
             schema: SCHEMA_VERSION,
             app: &request.start.app,
             device: &request.start.device,
-            mode: request.start.mode,
-            video: &request.start.video,
+            mode,
+            video,
+            scene,
             layers: request.layers.names(),
             summary_grid: request.summary_grid,
             stab_full_grid: request.warp_grid.is_full() && request.layers.contains(JournalLayer::Stabilization),
@@ -180,7 +192,9 @@ mod tests {
     use super::*;
     use crate::layer::{LayerSet, WarpGridDetail};
     use crate::record::{ActionRecord, BaseRecord};
-    use crate::recording::{AppInfo, DeviceInfo, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo};
+    use crate::recording::{
+        AppInfo, DeviceInfo, JournalStartDetails, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
+    };
     use crate::summary::JournalSummaryGrid;
 
     /// Писатель, который складывает байты в общий буфер и по сигналу начинает падать.
@@ -215,7 +229,7 @@ mod tests {
     fn request() -> BeginRequest {
         let (reply, _answer) = mpsc::sync_channel(1);
         BeginRequest {
-            start: RecordingJournalStart {
+            start: JournalStartDetails::from(RecordingJournalStart {
                 app: AppInfo {
                     version: "1".to_owned(),
                     build_type: "debug".to_owned(),
@@ -237,7 +251,7 @@ mod tests {
                 thermal_at_start: None,
                 power_at_start: None,
                 performance_hint: None,
-            },
+            }),
             layers: LayerSet::empty(),
             summary_grid: JournalSummaryGrid::DEFAULT,
             warp_grid: WarpGridDetail::SummaryOnly,

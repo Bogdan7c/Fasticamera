@@ -7,6 +7,7 @@ use std::fmt;
 
 use serde::Serialize;
 
+use super::camera_description::CameraName;
 use super::config_part::ConfigPart;
 use super::segment::SegmentId;
 use crate::place::{Location, write_place};
@@ -15,6 +16,12 @@ use crate::place::{Location, write_place};
 pub const GYRO_FILE_NAME: &str = "gyro.jsonl";
 /// Показания датчика гравитации.
 pub const GRAVITY_FILE_NAME: &str = "gravity.jsonl";
+/// Показания акселерометра.
+pub const ACCEL_FILE_NAME: &str = "accel.jsonl";
+/// Необработанный гироскоп: показания и оценка смещения нуля.
+pub const GYRO_UNCAL_FILE_NAME: &str = "gyro-uncal.jsonl";
+/// Необработанный акселерометр: показания и оценка смещения нуля.
+pub const ACCEL_UNCAL_FILE_NAME: &str = "accel-uncal.jsonl";
 /// Индекс звука: формат, блоки, дыры.
 pub const AUDIO_INDEX_FILE_NAME: &str = "audio.jsonl";
 /// Байты звука подряд, как их отдал микрофон.
@@ -36,6 +43,19 @@ pub(crate) fn frames_file_name(segment: SegmentId) -> String {
 /// Индекс кадров сегмента, например `main-0000.frames.jsonl`.
 pub(crate) fn frame_index_name(segment: SegmentId) -> String {
     format!("{segment}.frames.jsonl")
+}
+
+/// Полные ответы камеры на кадры сегмента подряд, например `main-0000.results.bin`.
+pub(crate) fn results_file_name(segment: SegmentId) -> String {
+    format!("{segment}.results.bin")
+}
+
+/// Хвост имени описания камеры.
+pub(crate) const CAMERA_DESCRIPTION_SUFFIX: &str = ".description.bin";
+
+/// Описание камеры целиком, например `camera-2.description.bin`.
+pub(crate) fn camera_description_file_name(camera: &CameraName) -> String {
+    format!("camera-{}{CAMERA_DESCRIPTION_SUFFIX}", camera.as_str())
 }
 
 /// Снимок части конфигурации, например `config-app-settings.json`.

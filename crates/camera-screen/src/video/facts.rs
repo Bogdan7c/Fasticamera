@@ -10,6 +10,7 @@ use video_contract::{
 
 use super::contract::VideoAlert;
 use super::display::{color_badge_label, format_remaining_time, fps_label, resolution_short_label};
+use super::raw_scene::{RawSceneFacts, RawSceneReadiness};
 
 /// Снимок состояния видеоподсистемы и хранилища для экрана.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -32,6 +33,11 @@ pub struct VideoFacts {
     pub assistant_overlays: VideoAssistantFlags,
     /// Фактический режим фонарика видео (если сообщён).
     pub active_torch: Option<TorchVideoMode>,
+    /// Что снимет кнопка записи, пока запись не идёт: обычное видео или RAW-сцену (`sim-04`). Заполняет драйвер
+    /// записи; умолчание — обычное видео, старое поведение экрана не меняется.
+    pub raw_scene_readiness: RawSceneReadiness,
+    /// Факты идущей RAW-сцены: `Some`, пока сцена идёт (разгон или полезная часть), иначе `None`.
+    pub raw_scene: Option<RawSceneFacts>,
 }
 
 /// Итог проверки носителя и место записи, для которого он получен.

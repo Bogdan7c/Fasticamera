@@ -319,6 +319,56 @@ class VideoBudgetScriptTests(unittest.TestCase):
                 self.assertIn(f"-e flight_recorder_warp_grid {detail}", start)
                 self.assertNotIn("-e flight_recorder on", start, "подробность сетки сама журнал не включает")
 
+    # ---- тумблер «RAW Scene» (sim-04) ----
+
+    def test_raw_scene_reaches_the_phone_as_given_and_only_when_asked(self) -> None:
+        for value in ("on", "off"):
+            with self.subTest(value):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                self.run_script("--raw-scene", value, "video-budget")
+
+                start = self.start_call()
+                self.assertIn(f"-e raw_scene {value}", start)
+                self.assertIn("-e settings_memory none", start, "закреп идёт при памяти настроек none")
+                self.assertNotIn("-e flight_recorder", start, "сцена сама журнал флагом не включает")
+        self.adb_log.write_text("", encoding="utf-8")
+
+        self.run_script("video-budget")
+
+        self.assertNotIn("raw_scene", self.start_call(), "без флага extra нет вообще: решает настройка")
+
+    def test_raw_scene_is_not_tied_to_the_video_budget_scenario(self) -> None:
+        self.run_script("--raw-scene", "on", "hello")
+
+        self.assertIn("-e raw_scene on", self.start_call())
+
+    def test_bad_raw_scene_values_are_refused_before_the_phone(self) -> None:
+        cases = {
+            "слово не из набора": "yes",
+            "с большой буквы": "On",
+            "число": "1",
+            "пустое значение": "",
+            "с пробелом": "on ",
+        }
+        for label, value in cases.items():
+            with self.subTest(label):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                completed = self.run_script("--raw-scene", value, "video-budget")
+
+                self.assert_refused_before_the_phone(completed)
+                self.assertIn("--raw-scene ждёт on или off", completed.stderr + completed.stdout)
+
+    def test_the_header_describes_the_raw_scene_flag_and_the_script_still_parses(self) -> None:
+        script = SCRIPTS_DIR / "device-smoke.sh"
+        text = script.read_text(encoding="utf-8")
+
+        self.assertIn("[--raw-scene on|off]", text, "флаг есть в строке использования")
+        self.assertIn("# --raw-scene on|off —", text, "и описан в шапке")
+        syntax = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
     def test_the_stabilization_layer_name_reaches_the_phone_as_given(self) -> None:
         self.adb_log.write_text("", encoding="utf-8")
 

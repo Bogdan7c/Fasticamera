@@ -2,20 +2,22 @@
 //!
 //! Гироскоп пишется в [`MotionRing`] — кольцо последних секунд в шкале `CLOCK_BOOTTIME`
 //! (та же, что у `SENSOR_TIMESTAMP` камеры, V2). Будущая стабилизация и совмещение серии
-//! кадров берут из него выборку за интервал экспозиции ([`MotionRing::samples_between`]).
+//! кадров берут из него выборку за интервал экспозиции ([`MotionRing::samples_between`]); запись сцены
+//! читает кольцо курсором «всё после» с отчётом о потере ([`crate::sensor_ring`]).
 //! Ориентация приходит событиями `ShellEvent::DeviceOrientation` только при смене.
 //! Гравитация (наклон для блика) — отдельная подписка, см. [`crate::gravity`].
 
-use std::collections::VecDeque;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::clock::BoottimeNanos;
 use crate::gravity::GravitySubscription;
+pub use crate::sensor_ring::RingPushOutcome;
+use crate::sensor_ring::{RingSample, RingStats, SampleRing};
 
 /// Угловая скорость в радианах в секунду по осям устройства Android
 /// (x — вправо по экрану, y — вверх по экрану, z — из экрана к пользователю).
@@ -34,7 +36,7 @@ pub struct GyroSample {
 }
 
 /// Частота опроса датчика в герцах (не ноль).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SensorRate(NonZeroU32);
 
@@ -51,6 +53,20 @@ impl SensorRate {
     pub fn sampling_period(self) -> Duration {
         Duration::from_secs(1) / self.0.get()
     }
+
+    /// Ёмкость кольца под `retained` секунд истории: частота × окно, с запасом 10 % на дрожание
+    /// частоты датчика (BMI26x отдаёт 402 Гц при запросе 400, сессия 00) — не меньше одного отсчёта.
+    pub fn ring_capacity(self, retained: Duration) -> NonZeroUsize {
+        // Целочисленно: частота × окно в нс × 11/10, деление с округлением вверх. В f64 выражение
+        // 400 × 1 с × 1,1 даёт 440.00000000000006 и ceil превращал бы его в 441.
+        const NANOS_PER_SECOND: u128 = 1_000_000_000;
+        const MARGIN_NUMERATOR: u128 = 11;
+        const MARGIN_DENOMINATOR: u128 = 10;
+        let scaled = u128::from(self.hertz()) * retained.as_nanos() * MARGIN_NUMERATOR;
+        let capacity = scaled.div_ceil(NANOS_PER_SECOND * MARGIN_DENOMINATOR);
+        let capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
+        NonZeroUsize::new(capacity).unwrap_or(NonZeroUsize::MIN)
+    }
 }
 
 /// Что делать с кольцом гироскопа: частота и сколько секунд истории держать (V9: память —
@@ -62,124 +78,30 @@ pub struct GyroRequest {
 }
 
 impl GyroRequest {
-    /// Ёмкость кольца: частота × окно истории, с запасом 10 % на дрожание частоты датчика
-    /// (BMI26x отдаёт 402 Гц при запросе 400, сессия 00) — не меньше одного показания.
+    /// Ёмкость кольца: частота × окно истории с запасом на дрожание частоты датчика
+    /// (см. [`SensorRate::ring_capacity`]) — не меньше одного показания.
     pub fn ring_capacity(self) -> NonZeroUsize {
-        // Целочисленно: частота × окно в нс × 11/10, деление с округлением вверх. В f64 выражение
-        // 400 × 1 с × 1,1 даёт 440.00000000000006 и ceil превращал бы его в 441.
-        const NANOS_PER_SECOND: u128 = 1_000_000_000;
-        const MARGIN_NUMERATOR: u128 = 11;
-        const MARGIN_DENOMINATOR: u128 = 10;
-        let scaled = u128::from(self.rate.hertz()) * self.retained.as_nanos() * MARGIN_NUMERATOR;
-        let capacity = scaled.div_ceil(NANOS_PER_SECOND * MARGIN_DENOMINATOR);
-        let capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
-        NonZeroUsize::new(capacity).unwrap_or(NonZeroUsize::MIN)
+        self.rate.ring_capacity(self.retained)
     }
 }
 
-/// Что стало с показанием при записи в кольцо.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RingPushOutcome {
-    Stored,
-    /// Записано, самое старое вытеснено (кольцо полно — штатный режим).
-    StoredEvictingOldest,
-    /// Отвергнуто: метка не позже последней. Кольцо держит строгий порядок времени,
-    /// иначе выборка по интервалу была бы неверной.
-    RejectedOutOfOrder,
-}
+/// Кольцо последних показаний гироскопа: один писатель (поток датчика), много читателей.
+/// Читатели с курсором и отчётом о потере — [`SampleRing::reader_from_oldest`] и родственные
+/// (сцена RAW забирает каждое показание ровно один раз). Показание с не-числом в кольцо не попадает.
+pub type MotionRing = SampleRing<GyroSample>;
 
-/// Счётчики кольца с начала его жизни.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct MotionRingStats {
-    pub stored: u64,
-    pub evicted: u64,
-    pub rejected_out_of_order: u64,
-}
+/// Счётчики кольца гироскопа с начала его жизни (включая вытеснение и отброшенные не-числа).
+pub type MotionRingStats = RingStats;
 
-#[derive(Debug)]
-struct RingState {
-    samples: VecDeque<GyroSample>,
-    capacity: NonZeroUsize,
-    stats: MotionRingStats,
-}
-
-/// Кольцо последних показаний гироскопа. Один писатель (поток датчика), много читателей.
-/// Замок держится только на время копирования, поэтому 400 записей в секунду дёшевы.
-#[derive(Debug)]
-pub struct MotionRing {
-    state: Mutex<RingState>,
-}
-
-impl MotionRing {
-    pub fn new(capacity: NonZeroUsize) -> Self {
-        Self {
-            state: Mutex::new(RingState {
-                samples: VecDeque::with_capacity(capacity.get()),
-                capacity,
-                stats: MotionRingStats::default(),
-            }),
-        }
+impl RingSample for GyroSample {
+    fn time(&self) -> BoottimeNanos {
+        self.time
     }
 
-    /// Записывает показание (вызывает поток датчика).
-    pub fn push(&self, sample: GyroSample) -> RingPushOutcome {
-        let mut state = self.lock_state();
-        if state.samples.back().is_some_and(|last| sample.time <= last.time) {
-            state.stats.rejected_out_of_order += 1;
-            return RingPushOutcome::RejectedOutOfOrder;
-        }
-        let evicting = state.samples.len() == state.capacity.get();
-        if evicting {
-            state.samples.pop_front();
-            state.stats.evicted += 1;
-        }
-        state.samples.push_back(sample);
-        state.stats.stored += 1;
-        if evicting {
-            RingPushOutcome::StoredEvictingOldest
-        } else {
-            RingPushOutcome::Stored
-        }
-    }
-
-    /// Показания с меткой в `[from, to]` (включительно), по возрастанию времени.
-    pub fn samples_between(&self, from: BoottimeNanos, to: BoottimeNanos) -> Vec<GyroSample> {
-        let state = self.lock_state();
-        // Кольцо отсортировано по времени (push отвергает непорядок), поэтому границы — бинарный поиск.
-        let start = state.samples.partition_point(|sample| sample.time < from);
-        let end = state.samples.partition_point(|sample| sample.time <= to);
-        if start >= end {
-            return Vec::new();
-        }
-        state.samples.range(start..end).copied().collect()
-    }
-
-    /// Самое свежее показание.
-    pub fn latest(&self) -> Option<GyroSample> {
-        self.lock_state().samples.back().copied()
-    }
-
-    /// Сколько показаний сейчас в кольце.
-    pub fn len(&self) -> usize {
-        self.lock_state().samples.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    pub fn capacity(&self) -> NonZeroUsize {
-        self.lock_state().capacity
-    }
-
-    pub fn stats(&self) -> MotionRingStats {
-        self.lock_state().stats
-    }
-
-    fn lock_state(&self) -> MutexGuard<'_, RingState> {
-        // Под замком нет кода, способного запаниковать посреди изменения (только операции
-        // VecDeque и счётчики), поэтому после чужой паники состояние согласовано.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn is_finite(&self) -> bool {
+        self.velocity.x_rad_per_s.is_finite()
+            && self.velocity.y_rad_per_s.is_finite()
+            && self.velocity.z_rad_per_s.is_finite()
     }
 }
 
@@ -314,7 +236,8 @@ mod tests {
             MotionRingStats {
                 stored: 5,
                 evicted: 2,
-                rejected_out_of_order: 0
+                rejected_out_of_order: 0,
+                rejected_non_finite: 0
             }
         );
         assert_eq!(ring.push(sample(6)), RingPushOutcome::StoredEvictingOldest);
@@ -371,5 +294,78 @@ mod tests {
         let line = serde_json::to_string(&original).expect("запись");
         let restored: GyroSample = serde_json::from_str(&line).expect("чтение");
         assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn gyro_sample_with_non_finite_axis_is_dropped_and_counted_not_stored() {
+        let ring = ring_of(10);
+        let broken = GyroSample {
+            time: BoottimeNanos::from_nanos(5),
+            velocity: AngularVelocity {
+                x_rad_per_s: 0.0,
+                y_rad_per_s: f32::NAN,
+                z_rad_per_s: 0.0,
+            },
+        };
+        assert_eq!(ring.push(broken), RingPushOutcome::RejectedNonFinite);
+        let infinite = GyroSample {
+            time: BoottimeNanos::from_nanos(6),
+            velocity: AngularVelocity {
+                x_rad_per_s: f32::NEG_INFINITY,
+                y_rad_per_s: 0.0,
+                z_rad_per_s: 0.0,
+            },
+        };
+        assert_eq!(ring.push(infinite), RingPushOutcome::RejectedNonFinite);
+        assert!(ring.is_empty());
+        assert_eq!(ring.stats().rejected_non_finite, 2);
+        // Исправный отсчёт после сбоя проходит: сбой не «портит» кольцо.
+        assert_eq!(ring.push(sample(7)), RingPushOutcome::Stored);
+    }
+
+    #[test]
+    fn gyro_reader_gets_each_sample_once_and_loss_names_the_eviction_gap() {
+        let ring = Arc::new(ring_of(3));
+        let mut reader = ring.reader_from_oldest();
+        for time in 1..=3 {
+            ring.push(sample(time));
+        }
+        let first = reader.read_available();
+        assert_eq!(
+            first
+                .samples
+                .iter()
+                .map(|sample| sample.time.as_nanos())
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        // Читатель замешкался: пришло ещё четыре, кольцо держит три последних → пропал отсчёт 4.
+        for time in 4..=7 {
+            ring.push(sample(time));
+        }
+        let second = reader.read_available();
+        let loss = second.loss.expect("кольцо обогнало читателя");
+        assert_eq!(loss.lost_samples, 1);
+        assert_eq!(loss.after, Some(BoottimeNanos::from_nanos(3)));
+        assert_eq!(loss.before, BoottimeNanos::from_nanos(5));
+        assert_eq!(
+            second
+                .samples
+                .iter()
+                .map(|sample| sample.time.as_nanos())
+                .collect::<Vec<_>>(),
+            vec![5, 6, 7]
+        );
+        // Старые читатели кольца (выборка по интервалу) работают как раньше и ничего не сдвигают.
+        let window = ring.samples_between(BoottimeNanos::from_nanos(0), BoottimeNanos::from_nanos(10));
+        assert_eq!(window.len(), 3);
+    }
+
+    #[test]
+    fn ring_capacity_from_rate_matches_the_gyro_request_formula() {
+        let rate = SensorRate::new(NonZeroU32::new(50).expect("частота"));
+        // 50 Гц × 10 с = 500, +10 % = 550.
+        assert_eq!(rate.ring_capacity(Duration::from_secs(10)).get(), 550);
+        assert_eq!(rate.ring_capacity(Duration::ZERO).get(), 1);
     }
 }

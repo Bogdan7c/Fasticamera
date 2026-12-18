@@ -1,6 +1,7 @@
-//! Значок «Debug» над кадром (план `flight-recorder`, FR18): виден, пока журнал «чёрного ящика» включён.
+//! Значок «Debug» над кадром (план `flight-recorder`, FR18, FR70): виден, пока включён журнал «чёрного ящика» ИЛИ
+//! запись RAW-сцены.
 //!
-//! Виджет без состояния и без касаний: каждый кадр спрашивает снимок настроек (`SettingsView::flight_recorder_is_on`),
+//! Виджет без состояния и без касаний: каждый кадр спрашивает снимок настроек (`SettingsView::debug_badge_is_wanted`),
 //! экран значения не хранит (правило 14b). Пилюля стоит по центру верхней служебной зоны, сразу под безопасной зоной
 //! сверху; цвета и шрифт — токены `ui-kit` (как у плашек экрана), числа и подпись — в `DebugBadgeLayout`.
 
@@ -33,9 +34,9 @@ pub(crate) fn badge_rect(ctx: &Ctx<'_>, text_width_pt: f64) -> Rect {
 pub(crate) struct DebugBadgeWidget;
 
 impl DebugBadgeWidget {
-    /// Рисует пилюлю, если журнал включён; иначе не делает ничего.
+    /// Рисует пилюлю, если включён журнал или запись сцены; иначе не делает ничего.
     pub(crate) fn draw(ctx: &Ctx<'_>, layers: &mut DrawLayers, texts: &mut TextRuns) -> Result<(), WidgetError> {
-        if !ctx.state.settings_view().flight_recorder_is_on() {
+        if !ctx.state.settings_view().debug_badge_is_wanted() {
             return Ok(());
         }
         let colors = &ctx.tokens.colors;

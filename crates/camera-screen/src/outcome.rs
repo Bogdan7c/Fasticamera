@@ -125,11 +125,14 @@ pub enum Rejection {
     /// Режим стабилизации недоступен на выбранном формате записи (`Horizon` в `4K` на `50/60 к/с`, решение
     /// 10.12.2026): пункт неактивен, тап по нему (в обход экрана) получает отказ.
     StabilizationUnavailableForFormat,
+    /// Действие недоступно, пока идёт RAW-сцена: фото во время записи (снимок нагрузил бы процессор и накопитель и
+    /// мог бы оборвать сцену, FR90) и пауза (на паузе обработка идёт на кадрах, которых нет в сцене, FR92).
+    NotAvailableDuringRawScene,
 }
 
 impl Rejection {
     /// Число причин (размер таблицы счётчиков). Сверяется с [`Rejection::ALL`] на этапе компиляции.
-    const COUNT: usize = 35;
+    const COUNT: usize = 36;
 
     /// Номер ячейки счётчика. `match` без `_`: новый вариант `Rejection` не скомпилируется, пока ему
     /// не дали номер, — забытая ячейка невозможна. Согласованность номеров с `ALL` проверяет тест.
@@ -170,6 +173,7 @@ impl Rejection {
             Rejection::NotRecording => 32,
             Rejection::VideoStillBusy => 33,
             Rejection::StabilizationUnavailableForFormat => 34,
+            Rejection::NotAvailableDuringRawScene => 35,
         }
     }
 
@@ -210,6 +214,7 @@ impl Rejection {
         Rejection::NotRecording,
         Rejection::VideoStillBusy,
         Rejection::StabilizationUnavailableForFormat,
+        Rejection::NotAvailableDuringRawScene,
     ];
 }
 

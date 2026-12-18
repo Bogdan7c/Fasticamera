@@ -32,6 +32,7 @@ pub mod fence_poll;
 pub mod flash_still_plan;
 pub mod frame_numbers;
 pub mod frame_rate_plan;
+pub mod full_result;
 pub mod metering_region;
 pub mod outstanding_frames;
 pub mod reader_counters;
@@ -61,10 +62,11 @@ mod android;
 
 #[cfg(target_os = "android")]
 pub use android::{
-    AndroidBackendParts, CpuFrameMapping, CpuFrameRead, backend_factory, backend_factory_with_secondary,
+    AndroidBackendParts, AndroidCameraDescriptionSource, CpuFrameMapping, CpuFrameRead, backend_factory,
+    backend_factory_with_secondary,
 };
 pub use config::{AndroidCameraConfig, ConfigError};
 pub use cpu_access_probe::{CpuAccessProbe, CpuProbeMode};
 pub use cpu_frame_layout::{CpuFrameLayout, CpuFrameReadError};
 pub use diagnostics::{BackendDiagnostics, DiagnosticsSnapshot};
-pub use reader_cpu_access::RawReaderCpuAccess;
+pub use full_result::{FullResultCopyMode, FullResultCopySwitch, FullResultSnapshot};

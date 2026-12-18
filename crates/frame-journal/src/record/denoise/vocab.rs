@@ -118,8 +118,9 @@ pub enum DenoiseRestartReason {
 
 /// Причина внешнего сброса памяти шумодава (`restart.cause`, `denoise_reset.cause`).
 ///
-/// Первые девять значений — `MemoryResetCause` продюсера; два последних — журнальные: память сбросило пересоздание
-/// самого шумодава (оно не просит сброс, а рождает пустую память).
+/// Первые девять значений — `MemoryResetCause` продюсера; `recreated_*` — журнальные: память сбросило пересоздание
+/// самого шумодава (оно не просит сброс, а рождает пустую память); `scene_start` — граница начала сцены (E99), её
+/// соответствие в `denoise-model` добавляет владелец обработки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DenoiseResetCause {
@@ -136,6 +137,8 @@ pub enum DenoiseResetCause {
     RecreatedNewExtent,
     /// Шумодав пересоздан после снятия видеопамяти.
     RecreatedAfterVramRelease,
+    /// Граница начала сцены (E98, E99): память сброшена перед первым кадром сцены.
+    SceneStart,
 }
 
 /// Почему у кадра нет опорного кадра для совмещения (`restart.anchor_missing`): факт, который знает только журнал.

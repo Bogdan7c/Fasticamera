@@ -58,6 +58,7 @@ use raw_frame_stream::{RawFrameProducer, StreamEpoch};
 
 use crate::diagnostics::BackendDiagnostics;
 use crate::frame_numbers::{FrameNumberMatcher, FrameNumberSource};
+use crate::full_result::FullResultCopySwitch;
 use crate::request_origin::RequestEcho;
 use crate::request_origin::{OriginTableCapacity, RepeatingResultAge, RequestOriginTable};
 use crate::result_meta::{RequestIdentity, parse_capture_result, read_sensor_timestamp};
@@ -65,6 +66,7 @@ use crate::result_routing::{CaptureRole, CompletedRoute, FailedRoute, ResultRout
 use crate::status_mapping::{capture_failure_reason, device_error_kind};
 use crate::tags;
 
+use super::full_result_copy::copy_full_result_if_enabled;
 use super::manager::MetadataView;
 
 const LOG_TARGET: &str = "fasticamera::camera::callbacks";
@@ -265,6 +267,8 @@ pub(super) struct CaptureContext {
     /// Происхождения разовых запросов сессии (триггер фокуса, кадры серии). Живёт столько же,
     /// сколько контекст: до `ACameraDevice_close`, когда колбэки запросов уже не придут.
     origins: RequestOriginTable,
+    /// Копировать ли полный ответ каждого кадра (сцена, E97): общий с приложением переключатель.
+    full_result_copy: FullResultCopySwitch,
 }
 
 /// Из чего собирается контекст результатов сессии.
@@ -279,6 +283,7 @@ pub(super) struct CaptureContextSpec {
     pub frame_number_window: usize,
     /// Сколько разовых запросов могут ждать результата и сколько повторяющихся помнят свою метку.
     pub origin_capacity: OriginTableCapacity,
+    pub full_result_copy: FullResultCopySwitch,
 }
 
 impl CaptureContext {
@@ -293,6 +298,7 @@ impl CaptureContext {
             routing: ResultRouting::new(spec.role),
             matcher: Mutex::new(FrameNumberMatcher::new(spec.frame_number_window)),
             origins: RequestOriginTable::new(spec.origin_capacity),
+            full_result_copy: spec.full_result_copy,
         }
     }
 
@@ -383,6 +389,11 @@ pub(super) unsafe extern "C" fn capture_on_completed(
                 .diagnostics
                 .record_unreadable_three_a_keys(parsed.unreadable_three_a_keys.len());
         }
+        if !parsed.unreadable_color_keys.is_empty() {
+            context
+                .diagnostics
+                .record_unreadable_color_keys(parsed.unreadable_color_keys.len());
+        }
         // Куда результат: основная — движку, тёплая — только потоку кадров (13b).
         let route = context.routing.route_completed();
         if route == CompletedRoute::Engine {
@@ -396,12 +407,16 @@ pub(super) unsafe extern "C" fn capture_on_completed(
         // Тот же результат с цветовыми подсказками — потоку кадров: он спарит его с буфером по
         // `SENSOR_TIMESTAMP`. Исход (спарен / ждёт / без метки / прошлая эпоха) поток считает сам.
         // У тёплой эпохи результат ждёт в буфере хаба до обмена ролей.
-        let _outcome = context.producer.offer_capture_result(
+        // Полный ответ целиком (сцена, E97): одна копия метаданных на этом потоке, если приложение её включило;
+        // обход и запись капли — потом, на потоке рекордера. Выключено — ни одной лишней операции, кроме чтения флага.
+        let full_result = copy_full_result_if_enabled(&context.full_result_copy, result, &context.diagnostics);
+        let _outcome = context.producer.offer_capture_result_with_full_result(
             context.epoch,
             FrameCaptureDetails {
                 result: parsed.meta,
                 color: parsed.color,
             },
+            full_result,
             Instant::now(),
         );
         match route {

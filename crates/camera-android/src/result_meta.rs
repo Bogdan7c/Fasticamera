@@ -15,7 +15,7 @@ use camera_contract::request_ticket::RequestTicket;
 use camera_contract::three_a::RequestOrigin;
 use serde::Serialize;
 
-use crate::entry::{MetadataSource, Read, read_floats, read_int32, read_int64, read_rationals};
+use crate::entry::{MetadataSource, Read, read_defined_rationals, read_finite_floats, read_int32, read_int64};
 use crate::request_origin::RequestEcho;
 use crate::tags;
 use crate::three_a_result::{ThreeAResultKey, parse_three_a_result};
@@ -160,13 +160,15 @@ fn take_color_hint<T>(unreadable: &mut Vec<ColorHintKey>, key: ColorHintKey, rea
 }
 
 /// Разбирает цветовые подсказки. Отсутствующий ключ — `None` без заметки; ключ неверного типа,
-/// короткий или с недопустимым числом — `None` **и** запись в списке непригодных.
+/// короткий или с недопустимым числом (не число, бесконечность, дробь с нулевым знаменателем, отрицательный
+/// белый уровень) — `None` **и** запись в списке непригодных. Динамический белый уровень — `int32`, не-числом
+/// быть не может: ему остаётся проверка на отрицательное значение.
 fn parse_color_hints(source: &dyn MetadataSource) -> (CaptureColorHints, Vec<ColorHintKey>) {
     let mut unreadable = Vec::new();
     let dynamic_black_level = take_color_hint(
         &mut unreadable,
         ColorHintKey::DynamicBlackLevel,
-        read_floats(source, tags::DYNAMIC_BLACK_LEVEL, 4),
+        read_finite_floats(source, tags::DYNAMIC_BLACK_LEVEL, 4),
     )
     .and_then(|values| <[f32; 4]>::try_from(&values[..4]).ok());
     let dynamic_white_level = take_color_hint(
@@ -177,14 +179,14 @@ fn parse_color_hints(source: &dyn MetadataSource) -> (CaptureColorHints, Vec<Col
     let color_gains = take_color_hint(
         &mut unreadable,
         ColorHintKey::ColorCorrectionGains,
-        read_floats(source, tags::COLOR_CORRECTION_GAINS, 4),
+        read_finite_floats(source, tags::COLOR_CORRECTION_GAINS, 4),
     )
     .and_then(|values| <[f32; 4]>::try_from(&values[..4]).ok())
     .map(ColorCorrectionGains);
     let neutral_color_point = take_color_hint(
         &mut unreadable,
         ColorHintKey::NeutralColorPoint,
-        read_rationals(source, tags::NEUTRAL_COLOR_POINT, 3),
+        read_defined_rationals(source, tags::NEUTRAL_COLOR_POINT, 3),
     )
     .and_then(|values| <[_; 3]>::try_from(&values[..3]).ok());
 

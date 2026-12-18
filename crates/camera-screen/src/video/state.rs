@@ -6,6 +6,7 @@ use video_contract::{RecordingState, VideoAssistantFlags};
 use super::arming::PreviewArmingLedger;
 use super::facts::VideoFacts;
 use super::ledger::VideoCommandLedger;
+use super::raw_scene::{RawSceneFacts, RawScenePhase};
 use crate::level_horizon::HorizonLevelTracker;
 
 /// Текущая фаза жеста `QuickTake` из режима `PHOTO` (`A4`).
@@ -53,6 +54,9 @@ pub struct VideoScreenState {
     pub(crate) preview_arming: PreviewArmingLedger,
     /// Дебаунс индикатора уровня в VIDEO Horizon и последние факты стабилизатора (владелец — `level_horizon`).
     pub(crate) horizon_level: HorizonLevelTracker,
+    /// Когда принят последний снимок фактов: от этой метки экран досчитывает остаток разгона и полезной части сцены
+    /// между снимками (десятые доли секунды разгона не должны зависеть от частоты снимков службы).
+    pub(crate) facts_accepted_at: Option<MonotonicNanos>,
 }
 
 impl Default for VideoScreenState {
@@ -74,7 +78,46 @@ impl VideoScreenState {
             commands: VideoCommandLedger::default(),
             preview_arming: PreviewArmingLedger::default(),
             horizon_level: HorizonLevelTracker::new(),
+            facts_accepted_at: None,
         }
+    }
+
+    /// Принимает снимок фактов целиком и запоминает момент приёма (для досчёта времени сцены между снимками).
+    pub(crate) fn accept_facts(&mut self, facts: VideoFacts, at: MonotonicNanos) {
+        self.facts = facts;
+        self.facts_accepted_at = Some(at);
+    }
+
+    /// Несут ли факты сцену: служба прислала факты идущей сцены ИЛИ кнопка записи взведена на сцену. Затвор здесь не
+    /// виден, поэтому «идёт ли сцена сейчас» отвечает `ScreenState::raw_scene_in_progress`, а не этот метод.
+    pub(crate) fn facts_describe_a_scene(&self) -> bool {
+        self.facts.raw_scene.is_some() || self.facts.raw_scene_readiness.is_armed()
+    }
+
+    /// Факты идущей сцены на момент `now`: последний снимок службы, досчитанный от его приёма. `None` — сцена не идёт
+    /// (или старт ещё не подтверждён фактами). На паузе время стоит; сам этап (разгон → полезная часть) меняет только
+    /// служба новым снимком: досчёт не опускает остаток ниже нуля и этап не переключает.
+    pub fn raw_scene_at(&self, now: MonotonicNanos) -> Option<RawSceneFacts> {
+        let facts = self.facts.raw_scene?;
+        let time_stands = matches!(self.facts.recording_state, RecordingState::Paused);
+        let accepted_at = match self.facts_accepted_at {
+            Some(at) if !time_stands => at,
+            _ => return Some(facts),
+        };
+        // Часы не идут назад: кадр «из прошлого» не должен превратить остаток в огромное число.
+        let elapsed_us = (now.as_nanos().saturating_sub(accepted_at.as_nanos()).max(0) / 1_000) as u64;
+        Some(match facts.phase {
+            RawScenePhase::WarmingUp { remaining_us } => RawSceneFacts {
+                phase: RawScenePhase::WarmingUp {
+                    remaining_us: remaining_us.saturating_sub(elapsed_us),
+                },
+                ..facts
+            },
+            RawScenePhase::Recording => RawSceneFacts {
+                useful_remaining_us: facts.useful_remaining_us.saturating_sub(elapsed_us),
+                ..facts
+            },
+        })
     }
 
     pub fn facts(&self) -> &VideoFacts {

@@ -218,12 +218,9 @@ impl WriterThread {
         request: &BeginRequest,
         records: Vec<StampedRecord>,
     ) -> Result<RecordingSession<File>, JournalFailure> {
-        let (file, path) = self
-            .directory
-            .claim_journal_file(&request.start.video.file_name)
-            .inspect_err(|failure| {
-                tracing::warn!(?failure, "frame-journal: cannot create journal file");
-            })?;
+        let (file, path) = self.directory.claim(&request.start.placement).inspect_err(|failure| {
+            tracing::warn!(?failure, "frame-journal: cannot create journal file");
+        })?;
         RecordingSession::start(file, path.clone(), request, &self.config, records)
             .inspect_err(|_| remove_file_logged(&path))
     }
@@ -264,7 +261,9 @@ mod tests {
 
     use super::*;
     use crate::layer::{LayerSet, WarpGridDetail};
-    use crate::recording::{AppInfo, DeviceInfo, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo};
+    use crate::recording::{
+        AppInfo, DeviceInfo, JournalStartDetails, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
+    };
     use crate::summary::JournalSummaryGrid;
     use crate::test_support::TempDir;
 
@@ -302,7 +301,7 @@ mod tests {
         let (reply, answer) = mpsc::sync_channel(1);
         drop(answer);
         let request = BeginRequest {
-            start: RecordingJournalStart {
+            start: JournalStartDetails::from(RecordingJournalStart {
                 app: AppInfo {
                     version: "1".to_owned(),
                     build_type: "debug".to_owned(),
@@ -324,7 +323,7 @@ mod tests {
                 thermal_at_start: None,
                 power_at_start: None,
                 performance_hint: None,
-            },
+            }),
             layers: LayerSet::empty(),
             summary_grid: JournalSummaryGrid::DEFAULT,
             warp_grid: WarpGridDetail::SummaryOnly,

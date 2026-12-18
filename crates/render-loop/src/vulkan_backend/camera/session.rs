@@ -37,6 +37,8 @@ mod prepare;
 mod processing_journal;
 mod record;
 mod release;
+mod scene;
+mod scene_secondary;
 mod shutdown;
 mod slot;
 mod step_cpu_stages;
@@ -261,6 +263,9 @@ pub struct CameraSession {
     unchanged: UnchangedFrameGate,
     /// Видеопуть D1: снят с взвода / взведён / запись (владелец — `video_path::state`).
     video_path: VideoPathController,
+    /// Граница RAW-сцены (sim-04): когда рендер начинает память алгоритмов заново. Живёт в сессии, а не в видеопути:
+    /// сцена переживает перевзвод пути не должна (снятие взвода во время сцены её обрывает).
+    scene: super::scene_boundary::SceneBoundaryTracker,
     /// Уход потока, замеченный шагом видео, ждёт ближайшего тика показа (там начинается удержание).
     video_stream_went_inactive: bool,
     /// Пространство цвета и логический размер экрана для шагов видео (последний тик показа).
@@ -410,6 +415,7 @@ impl CameraSession {
             stream_generation: StreamGeneration(0),
             unchanged: UnchangedFrameGate::new(unchanged_frame),
             video_path: VideoPathController::with_switches(video_path_switches),
+            scene: super::scene_boundary::SceneBoundaryTracker::default(),
             video_stream_went_inactive: false,
             step_display: display_facts,
             dual_cam,

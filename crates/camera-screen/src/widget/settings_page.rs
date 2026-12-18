@@ -574,10 +574,17 @@ impl BuiltPage {
             (RowIntent::ClearJournals, RowEvent::Activated) => {
                 out.actions.push(ScreenAction::ClearJournalsTapped);
             }
+            (RowIntent::ClearScenes, RowEvent::Activated) => {
+                out.actions.push(ScreenAction::ClearScenesTapped);
+            }
             // Строка-уведомление не нажимается; остальные сочетания несовместимы с видом аксессуара.
             (RowIntent::Inert, _)
             | (
-                RowIntent::Open(_) | RowIntent::Choose(_) | RowIntent::RequestSafPicker(_) | RowIntent::ClearJournals,
+                RowIntent::Open(_)
+                | RowIntent::Choose(_)
+                | RowIntent::RequestSafPicker(_)
+                | RowIntent::ClearJournals
+                | RowIntent::ClearScenes,
                 RowEvent::SwitchToggled { .. } | RowEvent::SliderValueTapped | RowEvent::SliderChanged { .. },
             )
             | (

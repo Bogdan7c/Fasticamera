@@ -300,6 +300,7 @@ impl Stand {
             store: store.clone(),
             still_plan: still_plan.clone(),
             flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable("в тесте журнал не подключён"),
+            scene_stream: None,
         };
         let runtime = wiring.runtime_for_screen(Box::new(SharedEngine(Arc::clone(&engine))), render.clone());
         let (sender, receiver) = screen_input_channel(16);

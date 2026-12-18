@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use camera_contract::flash::VideoTorchMode;
 use camera_screen::effect::VideoRecordingKind;
 use camera_screen::{
-    CheckedStorage, RecordingEndCause, RecordingEndResult, VideoCommandId, VideoCommandKind, VideoCommandOutcome,
-    VideoCommandProblem, VideoFacts, VideoRecorderEvent, VideoScreenIntent,
+    CheckedStorage, RawSceneReadiness, RecordingEndCause, RecordingEndResult, VideoCommandId, VideoCommandKind,
+    VideoCommandOutcome, VideoCommandProblem, VideoFacts, VideoRecorderEvent, VideoScreenIntent,
 };
 use settings_contract::{LockCameraSetting, PhotoFormat, VideoRecordSoundSetting};
 use shell_contract::thermal::ThermalStatus;
@@ -32,10 +32,14 @@ use super::screen_link::ScreenLink;
 use super::storage_watch::{SpaceBudgetKey, StorageAction, StorageWatch, WatchConditions};
 use crate::camera_screen_video::{RecordedVideoJournal, VideoPortContext};
 use crate::gpu_services::{RenderObservation, RenderStatusSource};
+use crate::scene_recording::SceneRecordingService;
 use crate::video_recording::{
     DisarmOutcome, PreviewArmError, ProductVideoRecorder, RecordingStartParams, VideoStartFailure,
     VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStopOutcome,
 };
+use raw_series_recorder::StopReason;
+
+mod scene_route;
 
 const LOG_TARGET: &str = "fasticamera::video_control";
 
@@ -67,6 +71,10 @@ pub struct VideoRecorderDriver {
     /// Связь с экраном (сценарий снимает экран и приносит свой рекордер — взвод службы ему мешал бы). Короткое
     /// снятие при переустановке за уход не считается, см. [`ScreenLink`].
     screen_link: ScreenLink,
+    /// Служба RAW-сцены (sim-04); `None` — платформа сцен не подключена. Маршрут — в `scene_route`.
+    scene: Option<SceneRecordingService>,
+    /// Готовность кнопки записи снимать сцену (обновляется в тике службы и при смене контекста).
+    scene_readiness: RawSceneReadiness,
 }
 
 impl VideoRecorderDriver {
@@ -92,6 +100,8 @@ impl VideoRecorderDriver {
             stop_finalize_timeout: timing.stop_finalize_timeout,
             preview: PreviewArmingControl::new(timing.preview_arm_settle, timing.preview_arm_retry()),
             screen_link: ScreenLink::attached(timing.screen_detach_grace),
+            scene: None,
+            scene_readiness: RawSceneReadiness::NotArmed,
         }
     }
 
@@ -113,16 +123,18 @@ impl VideoRecorderDriver {
 
     /// Идёт ли запись (или пауза) — от этого зависит ритм опроса.
     pub(super) fn is_recording_active(&self) -> bool {
-        matches!(
-            self.recorder.recording_state(),
-            RecordingState::Recording | RecordingState::Paused | RecordingState::Stopping
-        )
+        self.scene_active()
+            || matches!(
+                self.recorder.recording_state(),
+                RecordingState::Recording | RecordingState::Paused | RecordingState::Stopping
+            )
     }
 
     /// Применяет новый контекст экрана: живые настройки рекордера и условия опроса носителя.
     pub(super) fn apply_context(&mut self, context: VideoPortContext) {
         self.sync_live_settings(&context);
         self.context = context;
+        self.refresh_scene_readiness(Instant::now());
         // Поворот телефона — не взвод: рендеру уходит только «верх» (во время записи он отложит его до стопа).
         forward_context_orientation(&mut self.recorder, &self.context);
         self.storage.observe(&self.watch_conditions());
@@ -155,6 +167,13 @@ impl VideoRecorderDriver {
             let flush = self.preview.flush_before_other_command();
             events.extend(self.run_preview_step(flush));
         }
+        // Нажатие записи при включённом «RAW Scene» снимает сцену: свой путь и свои события.
+        if let VideoScreenIntent::StartRecording(start_kind) = &intent
+            && Self::scene_chosen_for(*start_kind, context)
+        {
+            events.extend(self.execute_scene_start(id, context));
+            return events;
+        }
         let outcome = match intent {
             // Взвод превью отвечает сам (возможно позже — склейка пачки правок), см. `preview.rs`.
             VideoScreenIntent::ArmPreview(cause) => {
@@ -173,7 +192,10 @@ impl VideoRecorderDriver {
             VideoScreenIntent::PauseRecording => self.pause_or_resume(PauseDirection::Pause),
             VideoScreenIntent::ResumeRecording => self.pause_or_resume(PauseDirection::Resume),
             VideoScreenIntent::StopRecording(reason) => {
-                if self.is_recording_active() {
+                if self.scene_active() {
+                    events.extend(self.stop_scene(StopReason::ByUser));
+                    VideoCommandOutcome::Accepted
+                } else if self.is_recording_active() {
                     let cause = end_cause_for(&reason);
                     events.push(self.finish_recording(reason, cause));
                     VideoCommandOutcome::Accepted
@@ -204,6 +226,9 @@ impl VideoRecorderDriver {
     /// Периодический тик: фото в видео, автостоп (USB, место, перегрев, фон, кодер).
     pub(super) fn poll_recording(&mut self) -> Option<VideoRecorderEvent> {
         self.drain_still_completion();
+        if self.scene_active() {
+            return self.poll_scene();
+        }
         if !matches!(
             self.recorder.recording_state(),
             RecordingState::Recording | RecordingState::Paused
@@ -228,13 +253,17 @@ impl VideoRecorderDriver {
     /// Выключение службы: активная запись финализируется штатным путём остановки (камера, объектив, 3A
     /// возвращаются), файл сохраняется.
     pub(super) fn finalize_for_shutdown(&mut self) -> Option<VideoRecorderEvent> {
+        if self.scene_active() {
+            return self.stop_scene(StopReason::AppBackgrounded);
+        }
         self.is_recording_active()
             .then(|| self.finish_recording(VideoStopReason::LifecycleInterrupted, RecordingEndCause::AppShutdown))
     }
 
     /// Обновляет знание о носителе в простое, если пора (см. [`StorageWatch`]).
     pub(super) fn refresh_storage_if_due(&mut self, now: Instant) {
-        if !matches!(self.recorder.recording_state(), RecordingState::Idle) {
+        self.refresh_scene_readiness(now);
+        if self.scene_active() || !matches!(self.recorder.recording_state(), RecordingState::Idle) {
             return;
         }
         let profile = self.resolve_profile(&self.context);
@@ -297,7 +326,7 @@ impl VideoRecorderDriver {
         );
         let idle_snapshot = self.storage.snapshot_for(&self.context.settings.storage);
         let idle_estimate = idle_snapshot.and_then(|snapshot| snapshot.space_estimate);
-        VideoFacts {
+        let mut facts = VideoFacts {
             recording_state: state,
             recorded_duration_us: self.recorder.telemetry().recorded_duration_us,
             // Проверка носителя вместе с местом записи, которое проверяли: экран не подпишет ею другое место,
@@ -316,7 +345,12 @@ impl VideoRecorderDriver {
             video_still_in_flight: self.still_rx.is_some(),
             assistant_overlays: self.assistant_overlays,
             active_torch: self.active_torch,
-        }
+            raw_scene: None,
+            raw_scene_readiness: RawSceneReadiness::NotArmed,
+        };
+        // Сцена (если идёт) и готовность к ней подменяют то, что знает видео.
+        self.overlay_scene_facts(&mut facts);
+        facts
     }
 
     // ---- Команды ----------------------------------------------------------------------------------------------
@@ -454,6 +488,9 @@ impl VideoRecorderDriver {
     }
 
     fn pause_or_resume(&mut self, direction: PauseDirection) -> VideoCommandOutcome {
+        if self.scene_active() {
+            return Self::refuse_pause_or_resume_during_scene(direction);
+        }
         let expected = match direction {
             PauseDirection::Pause => RecordingState::Recording,
             PauseDirection::Resume => RecordingState::Paused,
@@ -472,6 +509,9 @@ impl VideoRecorderDriver {
     }
 
     fn capture_still(&mut self, photo_format: PhotoFormat) -> VideoCommandOutcome {
+        if self.scene_active() {
+            return Self::refuse_still_during_scene();
+        }
         if !self.is_recording_active() {
             return VideoCommandOutcome::Refused(VideoCommandProblem::NotRecording);
         }

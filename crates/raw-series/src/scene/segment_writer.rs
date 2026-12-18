@@ -5,8 +5,8 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use super::error::SceneWriteError;
-use super::files::{ScenePlace, frame_index_name, frames_file_name, segment_header_name};
-use super::frame_line::{CameraLossBefore, SceneFrameLine};
+use super::files::{ScenePlace, frame_index_name, frames_file_name, results_file_name, segment_header_name};
+use super::frame_line::{CameraLossBefore, RawResultRef, SceneFrameLine};
 use super::line_file::{LineFileWriter, create_new_file};
 use super::manifest::{FileSeal, SceneId};
 use super::segment::{FrameEncoding, FrameSpan, SegmentFacts, SegmentHeader, SegmentId, SegmentOpening};
@@ -74,6 +74,8 @@ pub(super) struct SegmentWriter<Sink: DurableWrite> {
     header_file: WholeFile,
     frames: FrameBytesWriter<Sink>,
     index: LineFileWriter,
+    /// Полные ответы камеры подряд. Создаётся вместе с индексом и пуст, пока у кадров нет капель.
+    results: LineFileWriter,
     alignment: WriteAlignment,
     facts: SegmentFacts,
 }
@@ -114,11 +116,13 @@ impl<Sink: DurableWrite> SegmentWriter<Sink> {
         // Индекс создаётся раньше заголовка: по заголовку читатель оборванной сцены узнаёт о сегменте, и к
         // этому моменту индекс уже обязан существовать.
         let index = LineFileWriter::create(directory, &frame_index_name(start.segment))?;
+        let results = LineFileWriter::create(directory, &results_file_name(start.segment))?;
         let header_file = WholeFile::create(directory, &header_name, &header_text)?;
         Ok(Self {
             header_file,
             frames,
             index,
+            results,
             alignment,
             facts: SegmentFacts {
                 segment: start.segment,
@@ -167,6 +171,17 @@ impl<Sink: DurableWrite> SegmentWriter<Sink> {
         })
     }
 
+    /// Кладёт каплю ответа камеры в файл ответов. Зовётся после байтов кадра и до [`Self::commit_frame`]: строка
+    /// индекса не должна называть каплю, которой ещё нет в файле.
+    pub(super) fn write_raw_result(&mut self, bytes: &[u8]) -> Result<RawResultRef, SceneWriteError> {
+        let offset = self.results.append_bytes(bytes)?;
+        Ok(RawResultRef {
+            offset,
+            length: bytes.len() as u64,
+            crc32c: Checksum::of(bytes),
+        })
+    }
+
     /// Дописывает кадр в индекс и только потом считает его записанным. `counted_loss` — сколько потерянных
     /// камерой кадров относится к сегменту (дыра до начала записи к сцене не относится).
     pub(super) fn commit_frame(
@@ -175,6 +190,7 @@ impl<Sink: DurableWrite> SegmentWriter<Sink> {
         camera_loss_before: CameraLossBefore,
         counted_loss: u64,
         recorded: RecordedFrameBytes,
+        raw_result: Option<RawResultRef>,
     ) -> Result<FrameIndex, SceneWriteError> {
         let index = FrameIndex(self.facts.end_frame());
         self.index.append(&[SceneFrameLine {
@@ -186,6 +202,7 @@ impl<Sink: DurableWrite> SegmentWriter<Sink> {
             crc32c: Checksum(recorded.crc32c),
             camera_loss_before,
             capture: header.capture,
+            raw_result,
         }])?;
         self.frames.commit_record();
         self.facts.frames += 1;
@@ -199,17 +216,24 @@ impl<Sink: DurableWrite> SegmentWriter<Sink> {
         Ok(index)
     }
 
-    /// Сбрасывает на носитель все три файла; пытается все, при нескольких ошибках возвращает первую.
+    /// Сбрасывает на носитель все четыре файла; пытается все, при нескольких ошибках возвращает первую.
     pub(super) fn sync(&mut self) -> io::Result<()> {
         let frames = self.frames.sync();
         let index = self.index.sync();
+        let results = self.results.sync();
         let header = self.header_file.sync();
-        frames.and(index).and(header)
+        frames.and(index).and(results).and(header)
     }
 
-    /// Печати текстовых файлов сегмента (файл кадров проверяется суммами кадров).
-    pub(super) fn file_seals(&self) -> [FileSeal; 2] {
-        [self.header_file.seal.clone(), self.index.file_seal()]
+    /// Печати файлов сегмента, кроме файла кадров: у него суммы стоят на каждом кадре. Файл ответов камеры
+    /// запечатан целиком: его хвост без капли в индексе — порча, а не «обрывок после отказа» (запись, не
+    /// удавшаяся до конца, обрезается).
+    pub(super) fn file_seals(&self) -> [FileSeal; 3] {
+        [
+            self.header_file.seal.clone(),
+            self.index.file_seal(),
+            self.results.file_seal(),
+        ]
     }
 }
 

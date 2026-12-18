@@ -17,6 +17,7 @@ use super::journal::{JournalAttachment, JournalPort};
 use super::state::HubState;
 use crate::config::RawFrameStreamConfig;
 use crate::counters::StreamAccounting;
+use crate::lock_timing::LockRole;
 
 pub(super) struct StreamHub {
     state: Mutex<HubState>,
@@ -55,18 +56,38 @@ impl StreamHub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Выполняет `operation` под замком, а накопленные возвраты — уже без него.
+    /// Выполняет `operation` под замком, а накопленные возвраты — уже без него. Проход считается замером роли
+    /// [`LockRole::Consumers`] (рендер, рекордер, управление); путь потока камеры — [`Self::with_camera_state`].
     pub(super) fn with_state<R>(&self, operation: impl FnOnce(&mut HubState, &mut Deferred) -> R) -> R {
+        self.run_locked(LockRole::Consumers, operation)
+    }
+
+    /// То же, что [`Self::with_state`], но для горячего пути потока камеры (`offer_frame`, `offer_capture_result`):
+    /// ожидание и удержание замка пишутся в отдельный замер, чтобы по нему было видно цену рекордера для камеры.
+    pub(super) fn with_camera_state<R>(&self, operation: impl FnOnce(&mut HubState, &mut Deferred) -> R) -> R {
+        self.run_locked(LockRole::CameraFrames, operation)
+    }
+
+    fn run_locked<R>(&self, role: LockRole, operation: impl FnOnce(&mut HubState, &mut Deferred) -> R) -> R {
         let mut deferred = Deferred::collecting_journal(self.journal.collection());
-        let (outcome, wake_waiters, frame_arrived) = {
+        let wait_started = Instant::now();
+        let (outcome, wake_waiters, frame_arrived, wait, hold) = {
             let mut state = self.lock();
+            let lock_acquired = Instant::now();
             let outcome = operation(&mut state, &mut deferred);
+            let wake_waiters = state.lossless.take_wakeup_request();
+            let frame_arrived = state.viewfinder.take_arrival_notice();
+            // Удержание считается до отпускания замка, а запись счётчика — уже после него: замер не удлиняет замок.
+            let hold = lock_acquired.elapsed();
             (
                 outcome,
-                state.lossless.take_wakeup_request(),
-                state.viewfinder.take_arrival_notice(),
+                wake_waiters,
+                frame_arrived,
+                lock_acquired.saturating_duration_since(wait_started),
+                hold,
             )
         };
+        self.accounting.hub_lock.record(role, wait, hold);
         // Журнал — до возвратов камере: метка времени записи ближе к моменту публикации. Замок хаба уже отпущен.
         if let Some(sink) = self.journal.sink() {
             deferred.emit_journal(sink);
@@ -120,11 +141,21 @@ impl StreamHub {
     ) -> Option<R> {
         // Слишком большой `timeout` не помещается в `Instant`: тогда ждём без срока.
         let deadline = Instant::now().checked_add(timeout);
+        let wait_started = Instant::now();
         let mut state = self.lock();
+        // Замеряется только первый захват и первая попытка — это проход роли `Consumers`. Повторные круги цикла
+        // спят на `Condvar` с отпущенным замком: сон «ожиданием замка» и «удержанием» считать нельзя.
+        let lock_acquired = Instant::now();
+        let first_attempt = attempt(&mut state);
+        self.accounting.hub_lock.record(
+            LockRole::Consumers,
+            lock_acquired.saturating_duration_since(wait_started),
+            lock_acquired.elapsed(),
+        );
+        if let Some(found) = first_attempt {
+            return Some(found);
+        }
         loop {
-            if let Some(found) = attempt(&mut state) {
-                return Some(found);
-            }
             let remaining = match deadline {
                 Some(deadline) => deadline.saturating_duration_since(Instant::now()),
                 None => Duration::from_secs(3600),
@@ -138,6 +169,9 @@ impl StreamHub {
                 .wait_timeout(state, remaining)
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
+            if let Some(found) = attempt(&mut state) {
+                return Some(found);
+            }
         }
     }
 }

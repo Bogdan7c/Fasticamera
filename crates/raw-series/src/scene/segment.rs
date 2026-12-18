@@ -15,6 +15,7 @@
 //! прочитать по одним заголовкам и индексам.
 
 use std::fmt;
+use std::num::NonZeroU64;
 
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::frame_passport::FrameSequence;
@@ -88,7 +89,14 @@ pub enum SegmentOpening {
     /// Первый сегмент потока в сцене.
     StreamOpened,
     /// Поток камеры сменился: дальше другой паспорт и память алгоритмов начинается так же, как на телефоне.
-    StreamChanged { cause: InterruptionCause },
+    /// `frames_not_recorded_before` — кадры, которые рекордер уже принял от камеры, но при смене выбросил: «явный
+    /// пропуск» вместо молчаливой дыры в номерах. `None` — таких кадров не было. Поле есть только у смены потока:
+    /// другой сегмент по своей природе ничего не выбрасывает.
+    StreamChanged {
+        cause: InterruptionCause,
+        #[serde(default)]
+        frames_not_recorded_before: Option<FramesNotRecorded>,
+    },
     /// Запись сняли с паузы. Поток камеры при этом не прерывался, паспорт прежний.
     Resumed {
         paused_at: BoottimeNanos,
@@ -96,6 +104,104 @@ pub enum SegmentOpening {
     },
     /// Прошлый файл кадров дорос до предела размера. Для камеры и алгоритмов этой границы нет (E68).
     FileSizeLimit,
+}
+
+/// Кадры, принятые от камеры и выброшенные рекордером при смене потока (объектива, перезапуске сессии).
+///
+/// Это НЕ конец сцены: смена потока — нормальная часть сцены, а память алгоритмов на ней и так начинается заново.
+/// Но пропуск должен быть назван: журнал телефона по этим кадрам запись вёл, а в сцене их нет. Слово причины в
+/// журнале — `stream_changed`, в сцене ту же причину несёт `opening.kind = stream_changed` сегмента.
+///
+/// Номера камеры у принятых кадров идут подряд (камера не тратит номер на кадр, который не отдала), поэтому
+/// `count` обычно равен размаху `first_sequence..=last_sequence`. Больше размаха он быть не может: такое описание
+/// отвергается ([`InvalidFramesNotRecorded::CountExceedsSpan`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FramesNotRecorded {
+    /// Сколько кадров выброшено.
+    pub count: NonZeroU64,
+    /// Номер первого выброшенного кадра камеры.
+    pub first_sequence: FrameSequence,
+    /// Номер последнего выброшенного кадра камеры.
+    pub last_sequence: FrameSequence,
+}
+
+/// Описание выброшенных кадров противоречит само себе.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidFramesNotRecorded {
+    #[error("первый выброшенный кадр {first:?} позже последнего {last:?}")]
+    FirstAfterLast { first: FrameSequence, last: FrameSequence },
+    #[error("выброшено {count} кадров, а в номерах {first:?}..={last:?} их помещается {span}")]
+    CountExceedsSpan {
+        count: u64,
+        first: FrameSequence,
+        last: FrameSequence,
+        span: u64,
+    },
+}
+
+impl FramesNotRecorded {
+    /// Собирает описание и проверяет его: номера по порядку и кадров не больше, чем номеров между ними.
+    pub fn new(
+        count: NonZeroU64,
+        first_sequence: FrameSequence,
+        last_sequence: FrameSequence,
+    ) -> Result<Self, InvalidFramesNotRecorded> {
+        let frames = Self {
+            count,
+            first_sequence,
+            last_sequence,
+        };
+        frames.check()?;
+        Ok(frames)
+    }
+
+    /// Проверка описания, прочитанного из файла: десериализация конструктор обходит.
+    pub fn check(&self) -> Result<(), InvalidFramesNotRecorded> {
+        let (first, last) = (self.first_sequence, self.last_sequence);
+        if first > last {
+            return Err(InvalidFramesNotRecorded::FirstAfterLast { first, last });
+        }
+        // `last >= first`, поэтому разность не отрицательна; размах «включительно» на единицу больше.
+        let span = (last.0 - first.0).saturating_add(1);
+        if self.count.get() > span {
+            return Err(InvalidFramesNotRecorded::CountExceedsSpan {
+                count: self.count.get(),
+                first,
+                last,
+                span,
+            });
+        }
+        Ok(())
+    }
+
+    /// Часть пропуска, которая не раньше кадра `from`; `None` — весь пропуск раньше. Нужна, когда сцена началась на
+    /// кадре `from`: выброшенные до него кадры к сцене не относятся. Номера подряд, поэтому остаток — кадры от
+    /// `max(first, from)` до `last`, но не больше исходного числа.
+    pub fn clipped_from(self, from: FrameSequence) -> Option<Self> {
+        if self.last_sequence < from {
+            return None;
+        }
+        let first_sequence = self.first_sequence.max(from);
+        let span = (self.last_sequence.0 - first_sequence.0).saturating_add(1);
+        let count = NonZeroU64::new(span.min(self.count.get()))?;
+        Some(Self {
+            count,
+            first_sequence,
+            last_sequence: self.last_sequence,
+        })
+    }
+
+    /// Складывает с пропуском, случившимся позже, но до первого кадра нового потока (два прерывания подряд).
+    /// Номера камеры растут, поэтому границы берутся крайние; число кадров — сумма.
+    pub fn followed_by(self, later: Self) -> Self {
+        let count = self.count.get().saturating_add(later.count.get());
+        Self {
+            // Сумма двух ненулевых не ноль; запасное значение лишь избавляет от `unwrap`.
+            count: NonZeroU64::new(count).unwrap_or(NonZeroU64::MAX),
+            first_sequence: self.first_sequence.min(later.first_sequence),
+            last_sequence: self.last_sequence.max(later.last_sequence),
+        }
+    }
 }
 
 /// Как кадр лежит в файле. Новый способ (например, сжатие) добавится вариантом, а не новым форматом;

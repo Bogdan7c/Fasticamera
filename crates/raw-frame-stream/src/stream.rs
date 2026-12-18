@@ -24,6 +24,7 @@ use std::time::Instant;
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::flash::FlashShotId;
 use camera_contract::frame_passport::{FrameCaptureDetails, FrameSequence, StreamPassport};
+use camera_contract::raw_metadata::FullCaptureResultHandle;
 use frame_journal::JournalSink;
 use serde::Serialize;
 use shell_contract::sync_fence::GpuWaitFence;
@@ -31,7 +32,9 @@ use shell_contract::sync_fence::GpuWaitFence;
 use crate::config::{RawFrameStreamConfig, RawFrameStreamConfigError};
 use crate::counters::StreamAccounting;
 use crate::counters::{CameraLossBeforeFrame, CameraLossCounters, RawStreamCounters};
+use crate::cpu_read::{CpuRead, CpuReadWanted};
 use crate::lease::RawFrameLease;
+use crate::lock_timing::HubLockCounters;
 use crate::pool::{PoolPlan, VideoPoolDemand};
 use crate::producer_frame::ProducerFrame;
 use crate::ring_pick::{FlashRingPick, RingPick, RingPickRequest};
@@ -51,11 +54,16 @@ pub use standby::{StandbyBegin, StandbyPromotion};
 #[serde(transparent)]
 pub struct StreamEpoch(pub u64);
 
-/// Итог [`RawFrameProducer::begin_stream`]: эпоха и сколько буферов нужно reader-у.
+/// Итог [`RawFrameProducer::begin_stream`]: эпоха, сколько буферов нужно reader-у и читать ли его процессором.
+///
+/// План пула и флаг чтения процессором — ОДНО решение потока на это создание reader-а (E100): камера
+/// создаёт reader строго по ним обоим.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamStart {
     pub epoch: StreamEpoch,
     pub pool: PoolPlan,
+    /// Решение о чтении кадров процессором для reader-а этой эпохи (из [`RawFrameStream::set_cpu_read_wanted`]).
+    pub cpu_read: CpuRead,
 }
 
 /// Буфер, который производитель отдаёт в лизинг.
@@ -182,6 +190,12 @@ impl RawFrameStream {
         self.hub.accounting.snapshot()
     }
 
+    /// Замеры замка хаба (ожидание и удержание потоком камеры и остальными, E101). Отдельно от
+    /// [`Self::counters`]: там счёт событий, сравнимый на равенство, а здесь время.
+    pub fn hub_lock_counters(&self) -> HubLockCounters {
+        self.hub.accounting.hub_lock_snapshot()
+    }
+
     /// Потери камеры с создания потока: дыры в метках сенсора показываемой эпохи (не исчерпания пула).
     pub fn camera_losses(&self) -> CameraLossCounters {
         self.hub.accounting.camera_loss_snapshot()
@@ -236,6 +250,38 @@ impl RawFrameStream {
         })
     }
 
+    /// Желание «читать кадры процессором» (сцена «RAW Scene»). Вступает в силу со следующего `begin_stream`
+    /// (основной, вторичный и тёплый потоки решают каждый при своём начале): идущий поток не пересобирается,
+    /// поэтому после смены желания владелец просит движок камеры перезапустить поток.
+    pub fn set_cpu_read_wanted(&self, wanted: CpuReadWanted) {
+        self.hub.with_state(|state, _| state.cpu_read_wanted = wanted);
+    }
+
+    /// Действующее желание чтения процессором (то, что получит следующий `begin_stream`).
+    pub fn cpu_read_wanted(&self) -> CpuReadWanted {
+        self.hub.with_state(|state, _| state.cpu_read_wanted)
+    }
+
+    /// С каким решением о чтении процессором собран ПОКАЗЫВАЕМЫЙ поток; `None` — потока нет (не начат или
+    /// закончен). В отличие от [`Self::cpu_read_wanted`] (желание на следующий поток) говорит о том, что идёт
+    /// сейчас: расхождение двух значений означает, что потоку нужен перезапуск (E100).
+    pub fn shown_cpu_read(&self) -> Option<CpuRead> {
+        self.hub
+            .with_state(|state, _| state.active.then_some(state.shown_cpu_read))
+    }
+
+    /// Паспорт показываемого потока (размер буфера, формат, частота); `None` — потока нет.
+    pub fn shown_stream_passport(&self) -> Option<Arc<StreamPassport>> {
+        self.hub
+            .with_state(|state, _| state.active.then(|| state.passport.clone()).flatten())
+    }
+
+    /// Номер, который получит следующий опубликованный кадр (счёт идёт через всю жизнь хаба, смена потока его не
+    /// обнуляет). Всё, что уже опубликовано, имеет номер строго меньше. Граница сцены выбирается впереди него.
+    pub fn next_frame_sequence(&self) -> FrameSequence {
+        self.hub.with_state(|state, _| FrameSequence(state.next_sequence))
+    }
+
     /// Текущий запас кадров look-ahead для видеостабилизации.
     pub fn video_look_ahead_frames(&self) -> u32 {
         self.hub.with_state(|state, _| state.config.video_look_ahead_frames)
@@ -277,7 +323,7 @@ impl RawFrameProducer {
 
     pub fn offer_frame(&self, epoch: StreamEpoch, frame: OfferedFrame, now: Instant) -> OfferOutcome {
         self.hub
-            .with_state(|state, deferred| state.offer_frame(epoch, frame, now, deferred))
+            .with_camera_state(|state, deferred| state.offer_frame(epoch, frame, now, deferred))
     }
 
     pub fn offer_capture_result(
@@ -286,8 +332,21 @@ impl RawFrameProducer {
         details: FrameCaptureDetails,
         now: Instant,
     ) -> ResultOutcome {
+        self.offer_capture_result_with_full_result(epoch, details, None, now)
+    }
+
+    /// То же, что [`Self::offer_capture_result`], но вместе с ручкой ПОЛНОГО ответа камеры (сцена, E97).
+    /// Ручка спаривается с кадром по тому же `SENSOR_TIMESTAMP`, что и `details`, и доступна у лизинга через
+    /// `RawFrameLease::full_capture_result`; поток её не разбирает и не копирует. `None` — копия выключена.
+    pub fn offer_capture_result_with_full_result(
+        &self,
+        epoch: StreamEpoch,
+        details: FrameCaptureDetails,
+        full_result: Option<FullCaptureResultHandle>,
+        now: Instant,
+    ) -> ResultOutcome {
         self.hub
-            .with_state(|state, deferred| state.offer_capture_result(epoch, details, now, deferred))
+            .with_camera_state(|state, deferred| state.offer_capture_result(epoch, details, full_result, now, deferred))
     }
 
     /// Reader ответил «все буферы на руках» — посчитать (`dropped_pool_exhausted`). Это не потеря кадра:

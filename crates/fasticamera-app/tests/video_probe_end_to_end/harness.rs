@@ -86,6 +86,10 @@ impl RawStreamCounterSource for ZeroStreamCounters {
     fn counters(&self) -> RawStreamCounters {
         RawStreamCounters::default()
     }
+
+    fn hub_lock_counters(&self) -> raw_frame_stream::HubLockCounters {
+        raw_frame_stream::HubLockCounters::default()
+    }
 }
 
 pub(crate) struct NullGpuDiag;
@@ -398,6 +402,10 @@ impl RenderControl for FakeRender {
             }
             // `CaptureVideoStill` обработан выше: ответчик потребляется по значению.
             VideoProbeCommand::CaptureVideoStill(_) => VideoProbeCommandKind::CaptureVideoStill,
+            // Границы RAW-сцены этот стенд не проверяет (их гоняет `scene_recording_end_to_end` на настоящем
+            // рендере): подделка принимает команду и ничего не меняет.
+            VideoProbeCommand::SceneBoundary { .. } => VideoProbeCommandKind::SceneBoundary,
+            VideoProbeCommand::SceneFinished { .. } => VideoProbeCommandKind::SceneFinished,
         };
         status.video_probe_commands.last = Some(VideoProbeCommandRecord {
             kind,
@@ -580,6 +588,7 @@ pub(crate) fn build_router(
         capture: CaptureWiring::Fake,
         look: None,
         settings: None,
+        scene_recording: None,
     });
     let video_probe = Scenario::parse("video-probe").expect("video-probe scenario");
     starter

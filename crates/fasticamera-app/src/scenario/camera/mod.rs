@@ -75,6 +75,17 @@ mod look_report;
 mod operator_prompt_log;
 mod pipeline_variants_report;
 mod progress;
+mod raw_scene;
+mod raw_scene_cost;
+mod raw_scene_findings;
+mod raw_scene_plan;
+mod raw_scene_record;
+mod raw_scene_recorder_cost;
+mod raw_scene_report;
+#[cfg(test)]
+mod raw_scene_test_support;
+mod raw_scene_verdict;
+mod raw_scene_watch;
 mod raw_stream;
 mod raw_stream_deltas;
 mod raw_stream_report;
@@ -300,9 +311,6 @@ pub enum CameraScenario {
     /// Только отладочная сборка: запускает системную камеру и отнимает у нас камеру.
     #[cfg(feature = "debug-scenarios")]
     Evict,
-    /// `raw-series` (только фича `raw-series`): серия RAW по плану из экстры `raw_series_plan` (denoise 01).
-    #[cfg(feature = "raw-series")]
-    RawSeries,
 }
 
 impl CameraScenario {
@@ -344,8 +352,6 @@ impl CameraScenario {
             CameraScenario::Zoom,
             CameraScenario::Capture,
             CameraScenario::Standby,
-            #[cfg(feature = "raw-series")]
-            CameraScenario::RawSeries,
         ]
     }
 
@@ -392,8 +398,6 @@ impl CameraScenario {
             CameraScenario::Zoom => "zoom",
             CameraScenario::Capture => "capture",
             CameraScenario::Standby => "standby",
-            #[cfg(feature = "raw-series")]
-            CameraScenario::RawSeries => "raw-series",
         }
     }
 
@@ -443,8 +447,6 @@ impl CameraScenario {
             CameraScenario::Zoom => Box::new(ZoomScenario::new()),
             CameraScenario::Capture => Box::new(CaptureScenario::new()),
             CameraScenario::Standby => Box::new(StandbyScenario::new()),
-            #[cfg(feature = "raw-series")]
-            CameraScenario::RawSeries => Box::new(crate::series_recording::scenario::RawSeriesScenario::new()),
         }
     }
 }

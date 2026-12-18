@@ -17,6 +17,14 @@ pub struct DebugSettingsText {
     /// Настройка применяется сразу (`ApplyMoment::Immediately`), поэтому про «со следующей записи» говорит
     /// этот текст, а не общая сноска момента вступления в силу.
     pub flight_recorder_footnote: String,
+    /// Подпись группы с тумблером записи RAW-сцены.
+    pub raw_scene_group: String,
+    /// Название тумблера записи RAW-сцены.
+    pub raw_scene: String,
+    /// Пояснение под тумблером: что снимает кнопка записи, цена, зависимость от журнала и момент действия. Тумблер
+    /// применяется сразу (`ApplyMoment::Immediately`), а поток камеры пересобирается позже (E100), поэтому про
+    /// «когда вступит» говорит этот текст.
+    pub raw_scene_footnote: String,
     /// Подпись группы со слоями журнала.
     pub layers_group: String,
     /// Название общего тумблера слоёв.
@@ -53,14 +61,20 @@ pub struct DebugSettingsText {
     pub summary_grid_separator: String,
     /// Пояснение под строкой и на подстранице сетки (E18: точнее место, но дороже видеокарта и больше журнал).
     pub summary_grid_footnote: String,
-    /// Подпись группы с очисткой.
+    /// Подпись группы с очисткой журналов.
     pub journals_group: String,
     /// Строка очистки в покое.
     pub clear_journals: String,
-    /// Строка очистки после первого касания: ждёт второго.
-    pub clear_journals_confirm: String,
-    /// Пояснение под строкой очистки.
+    /// Строка очистки (журналов или сцен) после первого касания: ждёт второго.
+    pub clear_confirm: String,
+    /// Пояснение под строкой очистки журналов.
     pub clear_journals_footnote: String,
+    /// Подпись группы с очисткой сцен.
+    pub scenes_group: String,
+    /// Строка очистки сцен в покое.
+    pub clear_scenes: String,
+    /// Пояснение под строкой очистки сцен.
+    pub clear_scenes_footnote: String,
 }
 
 impl Default for DebugSettingsText {
@@ -71,6 +85,12 @@ impl Default for DebugSettingsText {
             flight_recorder: "Flight Recorder".to_owned(),
             flight_recorder_footnote: "Records per-frame camera state while a video is recording. Journals are saved \
                                        in the app folder. Applies from the next recording."
+                .to_owned(),
+            raw_scene_group: "Scene".to_owned(),
+            raw_scene: "RAW Scene".to_owned(),
+            raw_scene_footnote: "While on, the record button in Video mode captures a RAW scene instead of a video: \
+                                 uncompressed sensor frames with sensors and sound, about 16 s at 60 fps after a \
+                                 short warm-up. The journal is switched on with it. Applies when you close Settings."
                 .to_owned(),
             layers_group: "Layers".to_owned(),
             all_layers: "All Layers".to_owned(),
@@ -100,9 +120,12 @@ impl Default for DebugSettingsText {
                 .to_owned(),
             journals_group: "Journals".to_owned(),
             clear_journals: "Clear Journals".to_owned(),
-            clear_journals_confirm: "Tap Again to Clear".to_owned(),
+            clear_confirm: "Tap Again to Clear".to_owned(),
             clear_journals_footnote: "Deletes saved journals. A journal that is recording right now is kept."
                 .to_owned(),
+            scenes_group: "Scenes".to_owned(),
+            clear_scenes: "Clear Scenes".to_owned(),
+            clear_scenes_footnote: "Deletes saved RAW scenes. A scene that is recording right now is kept.".to_owned(),
         }
     }
 }

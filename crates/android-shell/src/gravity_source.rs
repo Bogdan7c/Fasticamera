@@ -9,7 +9,7 @@
 //! Android-часть (поток датчика, `ASensorEvent`) в `android::services`; здесь только то, что не
 //! зависит от NDK: перевод показания в [`GravitySample`], фильтр и правило отката.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -31,6 +31,11 @@ pub struct GravityConfig {
     /// отстаёт от наклона не заметнее, чем у сглаживания потребителя. Подгонка, не Apple.
     /// На датчик гравитации платформы не влияет.
     pub accelerometer_time_constant_ms: u64,
+    /// Сколько миллисекунд истории показаний держит ящик для записи сцены. По умолчанию 10 000
+    /// `[estimate]`: писатель сцены забирает показания по ходу, запас нужен на случай, если накопитель на
+    /// секунду-две задумается (иначе кольцо вытеснит показания, и сцена получит явную потерю). 50 Гц × 10 с —
+    /// около 550 показаний по 24 байта. Блику стекла история не нужна, он читает последнее значение.
+    pub history_ms: u64,
 }
 
 impl Default for GravityConfig {
@@ -38,6 +43,7 @@ impl Default for GravityConfig {
         Self {
             rate_hz: 50,
             accelerometer_time_constant_ms: 200,
+            history_ms: 10_000,
         }
     }
 }
@@ -47,6 +53,8 @@ impl Default for GravityConfig {
 pub enum GravityConfigError {
     #[error("gravity.rate_hz должно быть больше нуля")]
     ZeroRate,
+    #[error("gravity.history_ms должно быть больше нуля")]
+    ZeroHistory,
 }
 
 /// Проверенные настройки гравитации.
@@ -54,14 +62,21 @@ pub enum GravityConfigError {
 pub struct GravitySettings {
     pub rate: SensorRate,
     pub accelerometer_time_constant: Duration,
+    /// Ёмкость истории ящика гравитации (показаний) под `history_ms` на частоте датчика.
+    pub history_capacity: NonZeroUsize,
 }
 
 impl GravityConfig {
     pub fn validate(&self) -> Result<GravitySettings, GravityConfigError> {
         let hertz = NonZeroU32::new(self.rate_hz).ok_or(GravityConfigError::ZeroRate)?;
+        if self.history_ms == 0 {
+            return Err(GravityConfigError::ZeroHistory);
+        }
+        let rate = SensorRate::new(hertz);
         Ok(GravitySettings {
-            rate: SensorRate::new(hertz),
+            rate,
             accelerometer_time_constant: Duration::from_millis(self.accelerometer_time_constant_ms),
+            history_capacity: rate.ring_capacity(Duration::from_millis(self.history_ms)),
         })
     }
 }
@@ -201,6 +216,8 @@ pub fn start_with_fallback<Started>(
 /// останавливая поток при уничтожении последней подписки.
 pub struct SharedGravityHub<T: Send + 'static> {
     active: Arc<Mutex<Option<ActiveSharedGravity<T>>>>,
+    /// Ёмкость истории ящика, который узел создаёт при первой подписке (`None` — по умолчанию ящика).
+    history_capacity: Option<NonZeroUsize>,
 }
 
 struct ActiveSharedGravity<T> {
@@ -240,10 +257,19 @@ impl<T: Send + 'static> Default for SharedGravityHub<T> {
 }
 
 impl<T: Send + 'static> SharedGravityHub<T> {
-    /// Создаёт пустой узел без активного потока датчика.
+    /// Создаёт пустой узел без активного потока датчика; ящик получит историю по умолчанию.
     pub fn new() -> Self {
         Self {
             active: Arc::new(Mutex::new(None)),
+            history_capacity: None,
+        }
+    }
+
+    /// Пустой узел, чей ящик хранит историю `history_capacity` показаний (из конфига).
+    pub fn with_history_capacity(history_capacity: NonZeroUsize) -> Self {
+        Self {
+            active: Arc::new(Mutex::new(None)),
+            history_capacity: Some(history_capacity),
         }
     }
 
@@ -258,7 +284,10 @@ impl<T: Send + 'static> SharedGravityHub<T> {
                 entry.subscribers = entry.subscribers.saturating_add(1);
                 (Arc::clone(&entry.slot), entry.source)
             } else {
-                let slot = Arc::new(GravitySlot::new());
+                let slot = Arc::new(match self.history_capacity {
+                    Some(capacity) => GravitySlot::with_history_capacity(capacity),
+                    None => GravitySlot::new(),
+                });
                 let (worker, source) = start_worker(Arc::clone(&slot))?;
                 *guard = Some(ActiveSharedGravity {
                     slot: Arc::clone(&slot),
@@ -411,11 +440,18 @@ mod tests {
         let settings = GravityConfig::default().validate().unwrap();
         assert_eq!(settings.rate.hertz(), 50);
         assert_eq!(settings.accelerometer_time_constant, Duration::from_millis(200));
+        // 50 Гц × 10 с = 500, +10 % на дрожание частоты датчика.
+        assert_eq!(settings.history_capacity.get(), 550);
         let zero = GravityConfig {
             rate_hz: 0,
             ..GravityConfig::default()
         };
         assert_eq!(zero.validate(), Err(GravityConfigError::ZeroRate));
+        let no_history = GravityConfig {
+            history_ms: 0,
+            ..GravityConfig::default()
+        };
+        assert_eq!(no_history.validate(), Err(GravityConfigError::ZeroHistory));
         assert!(serde_json::from_str::<GravityConfig>(r#"{"rate": 10}"#).is_err());
     }
 
@@ -503,5 +539,32 @@ mod tests {
         assert_eq!(sub3.source(), GravitySource::FilteredAccelerometer);
         drop(sub3);
         assert!(stopped2.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn the_hub_creates_the_slot_with_the_configured_history_capacity_shared_by_all_subscribers() {
+        let hub = SharedGravityHub::with_history_capacity(NonZeroUsize::new(2).expect("ёмкость"));
+        let sub1 = hub
+            .acquire(|_| Ok(((), GravitySource::DedicatedSensor)))
+            .expect("первая подписка");
+        let sub2 = hub
+            .acquire(|_| panic!("второй поток не нужен"))
+            .expect("вторая подписка");
+        let mut reader = sub1.slot().history_reader_from_oldest();
+        for time in 1..=5 {
+            sub1.slot().publish(GravitySample {
+                time: at(time),
+                vector: GravityVector {
+                    x: 0.0,
+                    y: 9.81,
+                    z: 0.0,
+                },
+            });
+        }
+        // История на два показания: пропали три, оставшиеся видны через слот второго подписчика тоже.
+        let batch = reader.read_available();
+        assert_eq!(batch.loss.map(|loss| loss.lost_samples), Some(3));
+        assert_eq!(batch.samples.len(), 2);
+        assert_eq!(sub2.slot().history_stats().evicted, 3);
     }
 }

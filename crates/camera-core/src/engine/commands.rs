@@ -114,6 +114,7 @@ impl CameraEngine {
             CameraCommand::Close => self.decide_close(),
             CameraCommand::EnterBackground => self.decide_enter_background(),
             CameraCommand::EnterForeground => self.decide_enter_foreground(),
+            CameraCommand::RestartStream => self.decide_restart_stream(),
         }
     }
 
@@ -326,6 +327,7 @@ impl CameraEngine {
             CameraCommand::Close => self.apply_close(),
             CameraCommand::EnterBackground => self.apply_enter_background(),
             CameraCommand::EnterForeground => self.apply_enter_foreground(now),
+            CameraCommand::RestartStream => self.apply_restart_stream(now),
         }
     }
 

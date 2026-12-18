@@ -217,6 +217,8 @@ impl CameraSession {
         }
         // Подключение кодера принадлежит взведённому пути: снимается путь — подключение отменяется.
         self.cancel_encoder_attach();
+        // Граница и идущая сцена принадлежат ему же.
+        self.abandon_scene_with_video_path();
         self.begin_video_teardown();
         VideoProbeCommandOutcome::Applied
     }
@@ -495,6 +497,8 @@ impl CameraSession {
         display: &DisplayTarget,
         pipelines: &mut CameraPipelines,
     ) {
+        // Сцена живёт на очереди и стабилизаторе взведённого пути: снятие пути её обрывает.
+        self.abandon_scene_with_video_path();
         let Some(armed) = self.video_path.armed() else {
             return;
         };

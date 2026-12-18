@@ -129,6 +129,7 @@ fn each_reset_cause_is_its_own_reason_and_counter() {
         MemoryResetCause::SurfaceLost,
         MemoryResetCause::ProcessingFailed,
         MemoryResetCause::Explicit,
+        MemoryResetCause::SceneStart,
     ];
     let mut ledger = started();
     for (index, cause) in causes.into_iter().enumerate() {
@@ -145,6 +146,34 @@ fn each_reset_cause_is_its_own_reason_and_counter() {
             "{cause:?}"
         );
     }
+}
+
+#[test]
+fn scene_start_wipes_a_long_history_so_the_first_scene_frame_starts_fresh() {
+    // Длинная история: кадры 1..=5 сложены, в памяти шесть кадров.
+    let mut ledger = started();
+    for sequence in 1..=5 {
+        assert!(matches!(decide(&mut ledger, &frame(sequence)), FrameDecision::Fold(_)));
+    }
+    assert_eq!(ledger.frames_held(), 6);
+
+    ledger.request_reset(MemoryResetCause::SceneStart);
+
+    // Память пуста сразу, а первый кадр сцены — начало памяти с причиной «начало сцены», не сложение.
+    assert_eq!(ledger.frames_held(), 0);
+    assert_eq!(
+        decide(&mut ledger, &frame(6)),
+        FrameDecision::Restart(RestartReason::Requested(MemoryResetCause::SceneStart))
+    );
+    assert_eq!(ledger.frames_held(), 1);
+    // Следующий кадр сцены снова складывается: сброс исполнен ровно один раз.
+    assert!(matches!(decide(&mut ledger, &frame(7)), FrameDecision::Fold(_)));
+    assert_eq!(
+        ledger
+            .accounting()
+            .restarts_of(RestartKind::Requested(MemoryResetCause::SceneStart)),
+        1
+    );
 }
 
 #[test]

@@ -12,7 +12,8 @@
 //!   (`SafNotice`, `NumericNotice`), текст строит страница. Уход со страницы (вперёд, назад, закрытие) их гасит;
 //!   уведомление пикера гасит и смена места записи.
 
-mod clear_journals;
+mod clear_confirmation;
+mod debug_badge_fact;
 mod fallback;
 pub(crate) mod memory;
 mod route;
@@ -25,7 +26,8 @@ use settings_contract::{Aid, FramingAids, SettingsSnapshot};
 use shell_contract::saf_storage::SafPickRequestId;
 use shell_contract::text_input::TextRequestId;
 
-pub use clear_journals::ClearJournalsConfirmation;
+pub use clear_confirmation::{ClearConfirmation, ClearTarget};
+pub use debug_badge_fact::DebugBadgeVisibility;
 pub use fallback::FallbackValues;
 pub use route::{BackOutcome, SettingsPage, SettingsRoute};
 pub use wish::CameraActivityWish;
@@ -78,10 +80,13 @@ pub struct SettingsView {
     numeric_notice: Option<NumericNotice>,
     numeric_input: NumericInputFlow,
     saf_pick: SafPickFlow,
-    /// Подтверждение очистки журналов на странице `Debug` (двойное касание строки).
-    clear_journals: ClearJournalsConfirmation,
+    /// Подтверждение очистки журналов или сцен на странице `Debug` (двойное касание строки).
+    clear_confirmation: ClearConfirmation,
     /// Какой SAF-каталог перестал быть местом записи (его постоянное право пора отпустить).
     storage_watch: storage_watch::StorageWatch,
+    /// Показан ли значок «Debug»: факт приложения о ДЕЙСТВУЮЩИХ тумблерах (закреп запуска поверх выбора), а не
+    /// вывод из снимка.
+    debug_badge: DebugBadgeVisibility,
 }
 
 impl SettingsView {
@@ -96,8 +101,9 @@ impl SettingsView {
             numeric_notice: None,
             numeric_input: NumericInputFlow::Idle,
             saf_pick: SafPickFlow::Idle,
-            clear_journals: ClearJournalsConfirmation::default(),
+            clear_confirmation: ClearConfirmation::default(),
             storage_watch: storage_watch::StorageWatch::default(),
+            debug_badge: DebugBadgeVisibility::default(),
         }
     }
 
@@ -204,27 +210,33 @@ impl SettingsView {
         self.saf_notice = None;
         self.numeric_notice = None;
         // Ушли со страницы (вперёд, назад, закрыли): взведённая очистка не должна дожидаться возвращения.
-        self.clear_journals.disarm();
+        self.clear_confirmation.disarm();
     }
 
-    /// Подтверждение очистки журналов (для страницы и редьюсера).
-    pub fn clear_journals(&self) -> ClearJournalsConfirmation {
-        self.clear_journals
+    /// Подтверждение очистки журналов или сцен (для страницы и редьюсера).
+    pub fn clear_confirmation(&self) -> ClearConfirmation {
+        self.clear_confirmation
     }
 
-    /// Первое касание «Clear Journals»: строка ждёт подтверждения `window_ms` после `now`.
-    pub(crate) fn arm_clear_journals(&mut self, now: shell_contract::clock::MonotonicNanos, window_ms: u32) {
-        self.clear_journals.arm(now, window_ms);
+    /// Первое касание строки очистки `target`: она ждёт подтверждения `window_ms` после `now`; другая строка очистки
+    /// при этом теряет взвод.
+    pub(crate) fn arm_clear(
+        &mut self,
+        target: ClearTarget,
+        now: shell_contract::clock::MonotonicNanos,
+        window_ms: u32,
+    ) {
+        self.clear_confirmation.arm(target, now, window_ms);
     }
 
     /// Снимает ожидание подтверждения очистки (подтверждено или отменено другим действием).
-    pub(crate) fn disarm_clear_journals(&mut self) {
-        self.clear_journals.disarm();
+    pub(crate) fn disarm_clear(&mut self) {
+        self.clear_confirmation.disarm();
     }
 
     /// Время идёт: просроченное первое касание больше не ждёт подтверждения.
-    pub(crate) fn expire_clear_journals(&mut self, now: shell_contract::clock::MonotonicNanos) {
-        self.clear_journals.expire_if_due(now);
+    pub(crate) fn expire_clear(&mut self, now: shell_contract::clock::MonotonicNanos) {
+        self.clear_confirmation.expire_if_due(now);
     }
 
     pub(crate) fn numeric_input(&self) -> NumericInputFlow {
@@ -250,12 +262,14 @@ impl SettingsView {
             .map_or_else(FramingAids::default, |snapshot| snapshot.settings.aids)
     }
 
-    /// Включён ли журнал «чёрного ящика» (до снимка — выключен). От него зависит значок «Debug» на экране камеры:
-    /// экран значение не хранит, а спрашивает снимок каждый кадр (правило 14b).
-    pub fn flight_recorder_is_on(&self) -> bool {
-        self.snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.settings.debug.flight_recorder.is_on())
+    /// Нужен ли значок «Debug» на экране камеры (пока приложение не сообщило — нет): действует журнал «чёрного
+    /// ящика» ИЛИ запись RAW-сцены. Решение приложения (оно знает закрепы запуска), см. [`DebugBadgeVisibility`].
+    pub fn debug_badge_is_wanted(&self) -> bool {
+        self.debug_badge.is_shown()
+    }
+
+    pub(crate) fn accept_debug_badge(&mut self, visibility: DebugBadgeVisibility) {
+        self.debug_badge = visibility;
     }
 
     /// Включена ли сетка.

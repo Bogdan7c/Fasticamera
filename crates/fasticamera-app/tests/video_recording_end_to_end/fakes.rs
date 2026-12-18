@@ -751,6 +751,9 @@ impl RenderControl for FakeRender {
                     sequence: 77,
                 }));
             }
+            // Границы RAW-сцены этот стенд не моделирует (связь с ответами рендера проверяет `scene_render_link`, а саму
+            // границу — рендер в `vulkan_scene_boundary`): подделка принимает команду и записывает «принято».
+            VideoProbeCommand::SceneBoundary { .. } | VideoProbeCommand::SceneFinished { .. } => {}
         }
         let outcome = self
             .path_phase

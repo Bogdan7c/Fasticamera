@@ -16,7 +16,7 @@ use shell_contract::clock::BoottimeNanos;
 
 use super::error::SceneReadError;
 use super::frame::SceneFrame;
-use super::segment::{SceneStream, SegmentOpening};
+use super::segment::{FramesNotRecorded, SceneStream, SegmentOpening};
 use super::tables::{LoadedSegment, SceneTables};
 use crate::events::FrameIndex;
 use crate::manifest::{InterruptionCause, SkipReason};
@@ -29,6 +29,10 @@ pub struct StreamBeginning {
     pub first_frame: FrameIndex,
     /// Почему сменился; `None` — поток начался впервые в сцене.
     pub change: Option<InterruptionCause>,
+    /// Кадры, которые рекордер принял от камеры, но при смене потока выбросил: явный пропуск перед первым кадром
+    /// нового потока (не `GapKind::RecorderLost`: это не потеря посреди потока, а часть смены). `None` — таких
+    /// кадров не было и у впервые начатого потока.
+    pub frames_not_recorded_before: Option<FramesNotRecorded>,
     pub passport: Arc<StreamPassport>,
 }
 
@@ -142,18 +146,22 @@ impl StreamTimeline {
     fn push_boundary(&mut self, segment: &LoadedSegment) {
         let facts = &segment.facts;
         let stream = facts.segment.stream;
-        let beginning = |change| {
+        let beginning = |change, frames_not_recorded_before| {
             SceneItem::StreamBegan(StreamBeginning {
                 stream,
                 first_frame: facts.first_frame,
                 change,
+                frames_not_recorded_before,
                 passport: Arc::clone(&segment.passport),
             })
         };
         let item = match &facts.opening {
             SegmentOpening::FileSizeLimit => return,
-            SegmentOpening::StreamOpened => beginning(None),
-            SegmentOpening::StreamChanged { cause } => beginning(Some(cause.clone())),
+            SegmentOpening::StreamOpened => beginning(None, None),
+            SegmentOpening::StreamChanged {
+                cause,
+                frames_not_recorded_before,
+            } => beginning(Some(cause.clone()), *frames_not_recorded_before),
             SegmentOpening::Resumed { paused_at, resumed_at } => SceneItem::Gap(SceneGap {
                 stream,
                 before: facts.first_frame,

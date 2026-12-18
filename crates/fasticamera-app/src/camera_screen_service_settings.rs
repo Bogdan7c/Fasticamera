@@ -62,6 +62,7 @@ mod tests {
             store: store.clone(),
             still_plan: StillPlanSettingsSource::default(),
             flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable("в тесте журнал не подключён"),
+            scene_stream: None,
         };
         let service = CameraScreenService::new(CameraScreenConfig::default()).with_settings(wiring);
         (service, store)

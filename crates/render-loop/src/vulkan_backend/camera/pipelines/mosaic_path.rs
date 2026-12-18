@@ -105,6 +105,10 @@ impl MosaicPathState {
         self.denoise.note_lifecycle_reset(cause);
     }
 
+    pub(super) fn note_denoise_scene_start(&mut self) {
+        self.denoise.note_scene_start();
+    }
+
     pub(super) fn set_denoise_context(&mut self, context: denoise_model::DenoiseContext) {
         self.denoise.set_context(context);
     }

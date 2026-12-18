@@ -71,6 +71,8 @@ fn reset_cause_text(cause: MemoryResetCause) -> &'static str {
         MemoryResetCause::SurfaceLost => "поверхность пересоздана",
         MemoryResetCause::ProcessingFailed => "прошлый кадр не записан",
         MemoryResetCause::Explicit => "по просьбе",
+        // Начало RAW-сцены (sim-04, E99): память начинается заново перед первым кадром сцены.
+        MemoryResetCause::SceneStart => "начало сцены",
     }
 }
 

@@ -9,7 +9,7 @@ use super::{open_settings_page, route_current, scroll_to_bottom, settings_effect
 use crate::effect::Effect;
 use crate::screen::test_rig::*;
 use crate::settings_view::SettingsPage;
-use crate::test_support::settings_facts;
+use crate::test_support::{debug_badge_fact, settings_facts};
 
 /// Эффекты очистки в пачке эффектов (сколько раз приложению велено чистить журналы).
 fn clear_requests(effects: &[Effect]) -> usize {
@@ -61,14 +61,14 @@ fn the_debug_page_shows_the_switch_and_the_clear_row_and_the_switch_asks_the_own
         shows(&rig.last, "Flight Recorder", TextRoleKind::ListBody),
         "тумблер журнала"
     );
-    assert!(
-        shows(&rig.last, "Clear Journals", TextRoleKind::ListBody),
-        "строка очистки"
-    );
     assert_eq!(
         rig.screen.settings_knob_progress("Flight Recorder", ms(rig.now_ms)),
         Some(0.0),
         "по умолчанию журнал выключен"
+    );
+    assert!(
+        shows(&rig.last, "RAW Scene", TextRoleKind::ListBody),
+        "тумблер сцены сразу после журнала"
     );
     rig.effects();
 
@@ -78,6 +78,17 @@ fn the_debug_page_shows_the_switch_and_the_clear_row_and_the_switch_asks_the_own
         settings_effects(&rig.effects()),
         [SettingChange::FlightRecorder(FlightRecorderSwitch::On)],
         "касание тумблера просит владельца включить журнал"
+    );
+
+    // Строки очистки ниже первого экрана: до них страницу листают пальцем.
+    scroll_to_bottom(&mut rig);
+    assert!(
+        shows(&rig.last, "Clear Journals", TextRoleKind::ListBody),
+        "строка очистки журналов"
+    );
+    assert!(
+        shows(&rig.last, "Clear Scenes", TextRoleKind::ListBody),
+        "строка очистки сцен"
     );
 }
 
@@ -138,8 +149,16 @@ fn a_forgotten_first_tap_expires_and_the_next_tap_only_arms_again() {
     );
 }
 
+/// Группа «Debug» с одним переключённым тумблером журнала.
+fn journal_switched(switch: FlightRecorderSwitch) -> settings_contract::DebugSettings {
+    settings_contract::DebugSettings {
+        flight_recorder: switch,
+        ..settings_contract::DebugSettings::default()
+    }
+}
+
 #[test]
-fn the_debug_badge_follows_the_snapshot_and_sits_in_the_top_service_zone() {
+fn the_debug_badge_follows_the_app_fact_and_sits_in_the_top_service_zone() {
     let mut rig = Rig::new();
     rig.run(100);
     assert!(
@@ -147,7 +166,7 @@ fn the_debug_badge_follows_the_snapshot_and_sits_in_the_top_service_zone() {
         "журнал выключен — значка нет"
     );
 
-    rig.act(settings_facts(|s| s.debug.flight_recorder = FlightRecorderSwitch::On));
+    rig.act(debug_badge_fact(journal_switched(FlightRecorderSwitch::On)));
     rig.run(100);
     let badges = texts_of(&rig.last, "Debug", TextRoleKind::Caption);
     assert_eq!(badges.len(), 1, "журнал включён — один значок «Debug»");
@@ -165,7 +184,7 @@ fn the_debug_badge_follows_the_snapshot_and_sits_in_the_top_service_zone() {
         "значок по центру экрана: x = {center_x_px} px"
     );
 
-    rig.act(settings_facts(|s| s.debug.flight_recorder = FlightRecorderSwitch::Off));
+    rig.act(debug_badge_fact(journal_switched(FlightRecorderSwitch::Off)));
     rig.run(100);
     assert!(
         !shows(&rig.last, "Debug", TextRoleKind::Caption),
@@ -176,7 +195,7 @@ fn the_debug_badge_follows_the_snapshot_and_sits_in_the_top_service_zone() {
 #[test]
 fn the_badge_is_not_drawn_under_the_settings_page_which_covers_the_camera() {
     let mut rig = Rig::new();
-    rig.act(settings_facts(|s| s.debug.flight_recorder = FlightRecorderSwitch::On));
+    rig.act(debug_badge_fact(journal_switched(FlightRecorderSwitch::On)));
     rig.run(100);
     assert_eq!(text_count_of(&rig.last, "Debug", TextRoleKind::Caption), 1);
 
@@ -186,5 +205,50 @@ fn the_badge_is_not_drawn_under_the_settings_page_which_covers_the_camera() {
         text_count_of(&rig.last, "Debug", TextRoleKind::Caption),
         0,
         "страница настроек непрозрачна и не рисует значок камеры"
+    );
+}
+
+#[test]
+fn the_badge_follows_the_effective_value_the_app_reports_not_the_choice_in_the_snapshot() {
+    // Закреп запуска «raw_scene on», выбор человека «выкл»: приложение говорит «показать», снимок говорит «выкл».
+    let mut pinned_on = Rig::new();
+    pinned_on.act(settings_facts(|s| {
+        s.debug.raw_scene = settings_contract::RawSceneSwitch::Off
+    }));
+    pinned_on.act(debug_badge_fact(settings_contract::DebugSettings {
+        raw_scene: settings_contract::RawSceneSwitch::On,
+        ..settings_contract::DebugSettings::default()
+    }));
+    pinned_on.run(100);
+    assert_eq!(
+        text_count_of(&pinned_on.last, "Debug", TextRoleKind::Caption),
+        1,
+        "закреп включил сцену — значок нарисован, хотя снимок его не просит"
+    );
+
+    // Закреп «raw_scene off», выбор человека «вкл»: значок скрыт — закреп сильнее выбора, а не «снимок ИЛИ закреп».
+    let mut pinned_off = Rig::new();
+    pinned_off.act(settings_facts(|s| {
+        s.debug.raw_scene = settings_contract::RawSceneSwitch::On
+    }));
+    pinned_off.act(debug_badge_fact(settings_contract::DebugSettings::default()));
+    pinned_off.run(100);
+    assert_eq!(
+        text_count_of(&pinned_off.last, "Debug", TextRoleKind::Caption),
+        0,
+        "закреп выключил сцену — значка нет, хотя выбор человека «вкл»"
+    );
+}
+
+#[test]
+fn without_a_word_from_the_app_the_badge_is_not_drawn_even_if_the_snapshot_asks_for_it() {
+    let mut rig = Rig::new();
+    rig.act(settings_facts(|s| s.debug.flight_recorder = FlightRecorderSwitch::On));
+    rig.run(100);
+
+    assert_eq!(
+        text_count_of(&rig.last, "Debug", TextRoleKind::Caption),
+        0,
+        "решение о значке принимает приложение: до его слова значка нет"
     );
 }

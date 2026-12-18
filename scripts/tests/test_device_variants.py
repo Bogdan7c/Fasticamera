@@ -1,4 +1,4 @@
-"""Варианты сборки в скриптах телефона: пакеты, остановка прочих, запрет удаления данных REC.
+"""Варианты сборки в скриптах телефона: пакеты, остановка прочих, запрет удаления данных приложения.
 
 Функции `scripts/lib/common.sh` вызываются настоящим bash (телефон не нужен): проверяем, что они
 печатают, а не что вызвали.
@@ -16,7 +16,6 @@ COMMON_SH = SCRIPTS_DIR / "lib" / "common.sh"
 PACKAGES = {
     "debug": "dev.fasticamera.debug",
     "release": "dev.fasticamera",
-    "rec": "dev.fasticamera.rec",
 }
 
 
@@ -56,16 +55,25 @@ class VariantPackagesTest(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertEqual(completed.stdout.strip(), "")
 
-    def test_rec_apk_lives_where_gradle_puts_it(self) -> None:
-        completed = bash("unset FASTICAMERA_APK_PATH; apk_path_for_variant rec")
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertTrue(
-            completed.stdout.strip().endswith("android/app/build/outputs/apk/rec/app-rec.apk"), completed.stdout
-        )
+    def test_rec_variant_is_gone(self) -> None:
+        """Сборка `rec` ушла (FR88): вариант не знаком скриптам, а не молча принимается за другой."""
+        completed = bash("package_for_variant rec")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(completed.stdout.strip(), "")
+
+    def test_apk_lives_where_gradle_puts_it(self) -> None:
+        for variant in PACKAGES:
+            with self.subTest(variant=variant):
+                completed = bash(f"unset FASTICAMERA_APK_PATH; apk_path_for_variant {variant}")
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertTrue(
+                    completed.stdout.strip().endswith(f"android/app/build/outputs/apk/{variant}/app-{variant}.apk"),
+                    completed.stdout,
+                )
 
 
-class RecDataSafetyTest(unittest.TestCase):
-    """Удаление пакета REC стирает `Android/data/<пакет>/files` с неперенесёнными сериями RAW."""
+class AppDataSafetyTest(unittest.TestCase):
+    """Удаление пакета стирает `Android/data/<пакет>/files` с неперенесёнными сценами RAW и старыми сериями."""
 
     def test_no_script_uninstalls_or_clears_app_data(self) -> None:
         forbidden = ("uninstall", "pm clear ", "pm clear\n")

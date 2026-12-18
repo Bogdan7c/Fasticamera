@@ -27,6 +27,8 @@ impl DualCamCoordinator {
         gpu_idle: bool,
     ) -> PreparedSecondary {
         self.bind_stream_if_changed(lease.passport());
+        // Граница RAW-сцены: первый кадр сцены начинает удержание белого заново ДО того, как по нему считается белая.
+        self.note_frame_for_scene_reset(lease.passport());
         let gamut = gamut_for_display(display_color_space);
         let white = self.resolve_white(lease.passport(), fallback_white);
         let decision = self.params.prepare_with_output_profile(

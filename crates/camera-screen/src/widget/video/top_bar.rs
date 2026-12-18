@@ -7,6 +7,9 @@
 //!   Во время записи панель покоя скрыта, а кнопка не принимает касаний (переключать режим в записи нельзя).
 //! * Во время записи/паузы/замка QuickTake: по центру красная капсула таймера `00:00:00` и рядом
 //!   плашка остатка памяти (жёлтая при `LowWarning`, красная при `BelowHardStop`/`USB OFF`).
+//! * RAW-сцена (`sim-04`): в покое, пока кнопка записи снимет сцену, плашка формата показывает «RAW · 16 s»; в
+//!   разгоне капсула жёлтая «WARM-UP 2.1», после разгона красная «RAW 0:14». Подписи решает
+//!   `video::raw_scene_bar` (текст в конфиге), здесь только рисуем.
 //! * Все координаты прижимаются не выше `safe_top_pt + safe_top_margin_pt` (`14k`).
 
 use ui_core::geometry::Rect;
@@ -40,6 +43,7 @@ use crate::tools::ToolId;
 use crate::video::RIGHT_STATUS_BADGE_SLOTS;
 use crate::video::display::format_recording_timer;
 use crate::video::facts::StorageBadge;
+use crate::video::raw_scene_bar::{RawSceneCapsule, RawSceneCapsuleTone};
 
 const MAX_RIGHT_BADGES: usize = RIGHT_STATUS_BADGE_SLOTS;
 
@@ -220,7 +224,9 @@ impl VideoTopBarWidget {
 
         if is_recording {
             let timer_rect = video_layout.recording_timer_rect(ctx.geometry.screen().size.width, shift, safe_top);
-            let (fill, timer_text_color) = timer_capsule_colors(ctx);
+            // Во время сцены капсула несёт подпись и цвет сцены вместо таймера записи.
+            let scene_capsule = scene_capsule(ctx);
+            let (fill, timer_text_color) = timer_capsule_colors(ctx, scene_capsule.as_ref());
             let timer_host = Affine2::translate(ctx.px.px(timer_rect.center().x), ctx.px.px(timer_rect.center().y));
             let timer_size = PxSize::new(ctx.px.px(timer_rect.size.width), ctx.px.px(timer_rect.size.height));
             layers.push(
@@ -237,7 +243,10 @@ impl VideoTopBarWidget {
                     opacity: Opacity::OPAQUE,
                 }),
             );
-            let timer_text = format_recording_timer(ctx.state.video().displayed_duration_us(ctx.now));
+            let timer_text = match &scene_capsule {
+                Some(capsule) => capsule.label.clone(),
+                None => format_recording_timer(ctx.state.video().displayed_duration_us(ctx.now)),
+            };
             let timer_run = texts.run(ctx, &timer_text, TextRoleKind::Caption)?;
             layers.push(
                 Layer::Content,
@@ -269,16 +278,26 @@ impl VideoTopBarWidget {
             )?;
             layers.push(Layer::Glass, surface);
 
-            let label = match summary.color_tag {
-                Some(tag) if summary.view_assist_active => format!("{} · {} · VA", summary.format_label, tag),
-                Some(tag) => format!("{} · {}", summary.format_label, tag),
-                None => summary.format_label.clone(),
+            // Кнопка записи снимет сцену: плашка говорит об этом вместо подписи формата (и жёлтая, как «особый режим»).
+            let scene_label = ctx
+                .config
+                .widgets
+                .raw_scene_bar
+                .armed_label(ctx.state.video().facts().raw_scene_readiness);
+            let label = match (&scene_label, summary.color_tag) {
+                (Some(scene), _) => scene.clone(),
+                (None, Some(tag)) if summary.view_assist_active => {
+                    format!("{} · {} · VA", summary.format_label, tag)
+                }
+                (None, Some(tag)) => format!("{} · {}", summary.format_label, tag),
+                (None, None) => summary.format_label.clone(),
             };
-            let text_color = if summary.view_assist_active || summary.fps_clamped_from.is_some() {
-                ctx.tokens.colors.focus_yellow
-            } else {
-                ctx.tokens.colors.text_primary
-            };
+            let text_color =
+                if scene_label.is_some() || summary.view_assist_active || summary.fps_clamped_from.is_some() {
+                    ctx.tokens.colors.focus_yellow
+                } else {
+                    ctx.tokens.colors.text_primary
+                };
             let run = texts.run(ctx, &label, TextRoleKind::Caption)?;
             layers.push(Layer::Content, centered_text(run, host, text_color, Opacity::OPAQUE));
         }
@@ -395,16 +414,27 @@ fn dark_surface() -> DisplayColor {
     DisplayColor::rgb(28.0 / 255.0, 28.0 / 255.0, 28.0 / 255.0)
 }
 
+/// Капсула идущей RAW-сцены; `None` — сцены нет, капсула остаётся таймером обычной записи.
+fn scene_capsule(ctx: &Ctx<'_>) -> Option<RawSceneCapsule> {
+    ctx.state.raw_scene_in_progress().then(|| {
+        let facts = ctx.state.video().raw_scene_at(ctx.now);
+        ctx.config.widgets.raw_scene_bar.capsule(facts)
+    })
+}
+
 /// Заливка капсулы таймера и цвет цифр по состоянию записи.
 ///
-/// * Пауза — тёмная капсула (как раньше).
+/// * Пауза — тёмная капсула (как раньше), и у сцены тоже: пауза работает как в видео.
+/// * Разгон сцены — жёлтая капсула с тёмным текстом: заметный не-красный цвет «ещё не готово».
 /// * Старт ждёт подтверждения рекордера (`VideoScreenState::is_start_pending`) — приглушённый красный и
 ///   приглушённые цифры: экран уже «запускается», но честно не показывает идущую запись.
 /// * Запись идёт — насыщенный красный.
-fn timer_capsule_colors(ctx: &Ctx<'_>) -> (DisplayColor, DisplayColor) {
+fn timer_capsule_colors(ctx: &Ctx<'_>, scene: Option<&RawSceneCapsule>) -> (DisplayColor, DisplayColor) {
     let colors = &ctx.tokens.colors;
     if matches!(ctx.state.shutter(), ShutterState::Paused { .. }) {
         (dark_surface(), colors.text_primary)
+    } else if scene.is_some_and(|capsule| capsule.tone == RawSceneCapsuleTone::WarmingUp) {
+        (colors.focus_yellow, colors.plate_text)
     } else if ctx.state.video().is_start_pending() {
         (
             colors.record_red.with_alpha(STARTING_TIMER_FILL_ALPHA),

@@ -19,9 +19,10 @@ use damage_support::*;
 use raw_series::scene::synthetic::{SyntheticAct, SyntheticFrameLayout, SyntheticScenePlan};
 use raw_series::scene::{
     AudioLine, FrameQuery, JournalAtClosing, SceneClosing, SceneEnding, SceneItem, SceneLimits, SceneReader,
-    SceneStream, SceneWriter, SensorLine, verify_scene,
+    SceneStream, SceneWriter, SensorKind, SensorLine, verify_scene,
 };
 use raw_series::{FrameIndex, GyroPolicy};
+use scene_support::sensors::{TestSensor, gravity_as_samples, gyro_as_samples};
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::{GravitySample, GravityVector};
 use shell_contract::motion::{AngularVelocity, GyroSample};
@@ -431,11 +432,13 @@ fn gyro_values_survive_the_write_read_circle_bit_for_bit() {
     let dir = common::TestDir::new("memory-f32");
     let path = dir.path().join("scene");
     let mut writer = SceneWriter::create(&path, scene_start("f32-circle", unlimited())).expect("создать");
+    let mut gyro_sensor = TestSensor::open(&mut writer, SensorKind::Gyroscope);
     for batch in samples.chunks(1000) {
-        writer.append_gyro(batch).expect("гироскоп");
+        gyro_sensor.append(&mut writer, &gyro_as_samples(batch));
     }
+    let mut gravity_sensor = TestSensor::open(&mut writer, SensorKind::Gravity);
     for batch in gravity.chunks(1000) {
-        writer.append_gravity(batch).expect("гравитация");
+        gravity_sensor.append(&mut writer, &gravity_as_samples(batch));
     }
     let _ = writer
         .finish(SceneClosing {
@@ -449,7 +452,7 @@ fn gyro_values_survive_the_write_read_circle_bit_for_bit() {
         .expect("закрыть");
 
     let bits_of = |sample: &GyroSample| {
-        [
+        vec![
             sample.velocity.x_rad_per_s.to_bits(),
             sample.velocity.y_rad_per_s.to_bits(),
             sample.velocity.z_rad_per_s.to_bits(),
@@ -462,8 +465,9 @@ fn gyro_values_survive_the_write_read_circle_bit_for_bit() {
             panic!("потеря вместо показания")
         };
         assert_eq!(read.time, expected.time);
+        let read_bits: Vec<u32> = read.values.as_slice().iter().map(|value| value.to_bits()).collect();
         assert_eq!(
-            bits_of(&read),
+            read_bits,
             bits_of(expected),
             "показание {compared}: {expected:?} стало {read:?}"
         );
@@ -482,7 +486,7 @@ fn gyro_values_survive_the_write_read_circle_bit_for_bit() {
 
     // Гравитация проходит тот же круг: проходом по строкам и окном по времени.
     let gravity_bits = |sample: &GravitySample| {
-        [
+        vec![
             sample.vector.x.to_bits(),
             sample.vector.y.to_bits(),
             sample.vector.z.to_bits(),
@@ -493,8 +497,9 @@ fn gyro_values_survive_the_write_read_circle_bit_for_bit() {
         let SensorLine::Sample(read) = line.expect("строка") else {
             panic!("потеря вместо показания")
         };
+        let read_bits: Vec<u32> = read.values.as_slice().iter().map(|value| value.to_bits()).collect();
         assert_eq!(
-            gravity_bits(&read),
+            read_bits,
             gravity_bits(expected),
             "показание гравитации {compared_gravity}"
         );

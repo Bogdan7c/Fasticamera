@@ -35,6 +35,7 @@ mod placement;
 mod preflash;
 mod residual_gain;
 mod reveal_level;
+mod scene_start;
 mod scene_watch;
 
 use std::cell::Cell;
@@ -752,6 +753,9 @@ mod journal_facts_tests;
 #[cfg(test)]
 #[path = "preflash_tests.rs"]
 mod preflash_tests;
+#[cfg(test)]
+#[path = "scene_start_tests.rs"]
+mod scene_start_tests;
 #[cfg(test)]
 pub(in crate::vulkan_backend::camera) mod test_support;
 #[cfg(test)]

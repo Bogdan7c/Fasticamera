@@ -4,33 +4,28 @@ const GPU_ONLY_USAGE: u64 = tags::USAGE_GPU_SAMPLED_IMAGE;
 const GPU_AND_CPU_USAGE: u64 = tags::USAGE_GPU_SAMPLED_IMAGE | tags::USAGE_CPU_READ_RARELY;
 
 #[test]
-fn usage_follows_config_and_probe_for_every_combination() {
-    // (настройка, проба взведена) -> ожидаемый usage.
+fn usage_follows_the_stream_decision_and_the_probe_for_every_combination() {
+    // (проба взведена, решение потока) -> ожидаемый usage.
     let cases = [
-        (RawReaderCpuAccess::GpuOnly, false, GPU_ONLY_USAGE),
-        (RawReaderCpuAccess::GpuOnly, true, GPU_AND_CPU_USAGE),
-        (RawReaderCpuAccess::GpuAndCpuRead, false, GPU_AND_CPU_USAGE),
-        (RawReaderCpuAccess::GpuAndCpuRead, true, GPU_AND_CPU_USAGE),
+        (false, CpuRead::Disabled, GPU_ONLY_USAGE),
+        (false, CpuRead::Enabled, GPU_AND_CPU_USAGE),
+        (true, CpuRead::Disabled, GPU_AND_CPU_USAGE),
+        (true, CpuRead::Enabled, GPU_AND_CPU_USAGE),
     ];
-    for (cpu_access, probe_armed, expected) in cases {
+    for (probe_armed, decision, expected) in cases {
         assert_eq!(
-            reader_usage(cpu_access, probe_armed),
+            reader_usage_for_stream(probe_armed, decision),
             expected,
-            "{cpu_access:?}, проба взведена: {probe_armed}"
+            "проба взведена: {probe_armed}, решение потока: {decision:?}"
         );
     }
 }
 
 #[test]
-fn default_is_gpu_only_so_ordinary_builds_never_ask_for_cpu_access() {
-    assert_eq!(RawReaderCpuAccess::default(), RawReaderCpuAccess::GpuOnly);
-}
-
-#[test]
-fn serde_names_are_snake_case_and_unknown_name_is_rejected() {
-    let gpu_only: RawReaderCpuAccess = serde_json::from_str(r#""gpu_only""#).expect("gpu_only");
-    let with_cpu: RawReaderCpuAccess = serde_json::from_str(r#""gpu_and_cpu_read""#).expect("gpu_and_cpu_read");
-    assert_eq!(gpu_only, RawReaderCpuAccess::GpuOnly);
-    assert_eq!(with_cpu, RawReaderCpuAccess::GpuAndCpuRead);
-    assert!(serde_json::from_str::<RawReaderCpuAccess>(r#""cpu_only""#).is_err());
+fn a_stream_that_does_not_ask_and_no_probe_keep_the_reader_gpu_only_as_before_the_scene_existed() {
+    assert_eq!(
+        reader_usage_for_stream(false, CpuRead::default()),
+        GPU_ONLY_USAGE,
+        "по умолчанию (тумблер выключен) reader — только GPU, ни флага, ни лишней памяти"
+    );
 }

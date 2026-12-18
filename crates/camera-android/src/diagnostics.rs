@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::characteristics::CharacteristicNote;
 use crate::companion_stream::CompanionStreamStatus;
 use crate::frame_rate_plan::AeRangeFit;
+use crate::full_result::{FullResultDiagnostics, FullResultSnapshot};
 use crate::reader_counters::{ReaderCounters, ReaderSnapshot};
 use crate::request_controls_plan::PlanNote;
 use crate::request_origin::OriginLookup;
@@ -72,10 +73,12 @@ pub struct BackendDiagnostics {
     evicted_repeating_stamps: AtomicU64,
     results_of_replaced_repeating: AtomicU64,
     unreadable_three_a_keys: AtomicU64,
+    unreadable_color_keys: AtomicU64,
     companion_stray_images: AtomicU64,
     ae_range_enclosing_fallbacks: AtomicU64,
     ae_range_hal_defaults: AtomicU64,
     standby: StandbyDiagnostics,
+    full_result: FullResultDiagnostics,
     state: Mutex<SlowState>,
 }
 
@@ -116,6 +119,10 @@ pub struct DiagnosticsSnapshot {
     pub results_of_replaced_repeating: u64,
     /// Ключи состояния 3A в результатах, присутствующие, но непригодные.
     pub unreadable_three_a_keys: u64,
+    /// Цветовые ключи результата (усиления белого, нейтральная точка, динамические уровни, шумовой профиль),
+    /// присутствующие, но непригодные: чужой тип, короткий массив, не число или бесконечность. Такой ключ в
+    /// паспорт кадра не попадает («нет»), а здесь виден.
+    pub unreadable_color_keys: u64,
     /// Образы, пришедшие во вспомогательный поток 3A (должно быть 0: в него не шлют запросов).
     pub companion_stray_images: u64,
     /// Сессии, где точного диапазона AE `[fps, fps]` камера не объявила и взят самый узкий ОБЪЕМЛЮЩИЙ (например
@@ -136,6 +143,8 @@ pub struct DiagnosticsSnapshot {
     pub dropped_failures: u64,
     /// Счётчики тёплых камер по ячейкам (13b); ячейки без событий не выводятся.
     pub standby: Vec<StandbySlotSnapshot>,
+    /// Цена полного ответа камеры для сцены (E97): копии на потоке колбэка и капли на потоке рекордера.
+    pub full_result: FullResultSnapshot,
 }
 
 impl BackendDiagnostics {
@@ -156,10 +165,12 @@ impl BackendDiagnostics {
             evicted_repeating_stamps: AtomicU64::new(0),
             results_of_replaced_repeating: AtomicU64::new(0),
             unreadable_three_a_keys: AtomicU64::new(0),
+            unreadable_color_keys: AtomicU64::new(0),
             companion_stray_images: AtomicU64::new(0),
             ae_range_enclosing_fallbacks: AtomicU64::new(0),
             ae_range_hal_defaults: AtomicU64::new(0),
             standby: StandbyDiagnostics::default(),
+            full_result: FullResultDiagnostics::default(),
             state: Mutex::new(SlowState {
                 cameras: Vec::new(),
                 skipped_cameras: Vec::new(),
@@ -184,6 +195,11 @@ impl BackendDiagnostics {
     /// Счётчики тёплых камер (13b): пишут колбэки результатов и поток камеры.
     pub fn standby(&self) -> &StandbyDiagnostics {
         &self.standby
+    }
+
+    /// Счётчики полного ответа камеры (E97): пишут поток колбэка (копия) и поток рекордера (капля).
+    pub fn full_result(&self) -> &FullResultDiagnostics {
+        &self.full_result
     }
 
     pub fn record_callback_panic(&self) {
@@ -247,6 +263,12 @@ impl BackendDiagnostics {
     /// В результате `count` ключей состояния 3A были, но не прочитались.
     pub fn record_unreadable_three_a_keys(&self, count: usize) {
         self.unreadable_three_a_keys
+            .fetch_add(u64::try_from(count).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// В результате `count` цветовых ключей были, но не прочитались (в паспорт кадра они не попали).
+    pub fn record_unreadable_color_keys(&self, count: usize) {
+        self.unreadable_color_keys
             .fetch_add(u64::try_from(count).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
@@ -345,6 +367,7 @@ impl BackendDiagnostics {
             evicted_repeating_stamps: self.evicted_repeating_stamps.load(Ordering::Relaxed),
             results_of_replaced_repeating: self.results_of_replaced_repeating.load(Ordering::Relaxed),
             unreadable_three_a_keys: self.unreadable_three_a_keys.load(Ordering::Relaxed),
+            unreadable_color_keys: self.unreadable_color_keys.load(Ordering::Relaxed),
             companion_stray_images: self.companion_stray_images.load(Ordering::Relaxed),
             ae_range_enclosing_fallbacks: self.ae_range_enclosing_fallbacks.load(Ordering::Relaxed),
             ae_range_hal_defaults: self.ae_range_hal_defaults.load(Ordering::Relaxed),
@@ -355,6 +378,7 @@ impl BackendDiagnostics {
             recent_failures: state.failures.iter().cloned().collect(),
             dropped_failures: state.dropped_failures,
             standby: self.standby.snapshot(),
+            full_result: self.full_result.snapshot(),
         }
     }
 }

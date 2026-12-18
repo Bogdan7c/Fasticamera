@@ -114,6 +114,11 @@ impl VideoStabilizer {
         &mut self,
         mut planned: PlannedFramePose<BufferedFramePayload>,
     ) -> StabilizerOutput {
+        // Первый кадр сцены читает память выдачи уже обнулённой (раньше она нужна кадрам до сцены, см.
+        // `reset_drift_memory`). Делается до любых ранних выходов: деградированный кадр тоже начинает сцену.
+        if planned.payload.starts_scene {
+            self.reset_issue_side_memory();
+        }
         if planned.payload.world_up_in_device.is_none() {
             planned.payload.world_up_in_device = self.vertical_learned_after_push(&planned.payload.input);
         }

@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use camera_contract::capture_result::SensorTimestamp;
@@ -15,9 +16,9 @@ use camera_contract::fixtures::camera_id;
 use camera_contract::frame_passport::FrameSequence;
 use raw_series::scene::synthetic::{SyntheticScenePlan, SyntheticTruth, write_synthetic_scene};
 use raw_series::scene::{
-    CameraLossBefore, JournalAtClosing, SceneClosing, SceneEnding, SceneFrameHeader, SceneFrameOutcome, SceneItem,
-    SceneLimits, SceneProblem, SceneReader, SceneStart, SceneStream, SceneSummary, SceneVerifyReport, SceneWriter,
-    StreamReport, verify_scene,
+    CameraLossBefore, FramesNotRecorded, JournalAtClosing, SceneClosing, SceneEnding, SceneFrameHeader,
+    SceneFrameOutcome, SceneItem, SceneLimits, SceneProblem, SceneReader, SceneStart, SceneStream, SceneSummary,
+    SceneVerifyReport, SceneWriter, SensorKind, StreamReport, verify_scene,
 };
 use raw_series::{FrameHeader, FrameIndex, InterruptionCause};
 use shell_contract::motion::GyroSample;
@@ -28,6 +29,7 @@ use crate::common::{
     FIRST_TIMESTAMP_NANOS, FRAME_INTERVAL_NANOS, TestDir, buffer_for, facts, gyro_sample, header_for, layout,
     timestamp_of,
 };
+use crate::scene_support::sensors::{TestSensor, gravity_as_sample, gyro_as_samples};
 use crate::scene_support::start_with_limits;
 
 /// Длина кадра тестового буфера в файле (16×8 RAW10 с хвостом строки), без выравнивания записи.
@@ -253,6 +255,8 @@ pub struct AbandonedScene {
     pub path: PathBuf,
     pub frames: Vec<ExpectedFrame>,
     pub gyro: Vec<GyroSample>,
+    /// Гравитация: один отсчёт на шаг, чтобы файл гравитации существовал в брошенной сцене.
+    pub gravity: Vec<shell_contract::gravity::GravitySample>,
 }
 
 impl AbandonedScene {
@@ -291,12 +295,28 @@ pub fn write_abandoned_scene(label: &str, tail: AbandonedTail) -> AbandonedScene
         .expect("основной поток");
     let mut frames = Vec::new();
     let mut gyro = Vec::new();
+    let mut gravity = Vec::new();
+    let mut gyro_sensor = TestSensor::open(&mut writer, SensorKind::Gyroscope);
+    let mut gravity_sensor = TestSensor::open(&mut writer, SensorKind::Gravity);
     let total_steps = ABANDONED_MAIN_BEFORE_SWITCH + ABANDONED_MAIN_AFTER_SWITCH;
     let mut gyro_time = FIRST_TIMESTAMP_NANOS - 100_000_000;
     for step in 0..total_steps {
         if step == ABANDONED_MAIN_BEFORE_SWITCH {
+            // Два кадра старой камеры лежали в очереди рекордера и выброшены: они названы в заголовке сегмента.
+            let first_unrecorded = FrameSequence(step);
+            let unrecorded = FramesNotRecorded::new(
+                NonZeroU64::new(2).expect("два кадра"),
+                first_unrecorded,
+                FrameSequence(step + 1),
+            )
+            .expect("пропуск при смене");
             writer
-                .change_stream(SceneStream::Main, camera_source("3"), InterruptionCause::CameraSwitched)
+                .change_stream_after_unrecorded_frames(
+                    SceneStream::Main,
+                    camera_source("3"),
+                    InterruptionCause::CameraSwitched,
+                    unrecorded,
+                )
                 .expect("смена объектива");
         }
         if step == 5 {
@@ -355,8 +375,11 @@ pub fn write_abandoned_scene(label: &str, tail: AbandonedTail) -> AbandonedScene
                 gyro_sample(gyro_time)
             })
             .collect();
-        writer.append_gyro(&samples).expect("гироскоп");
+        gyro_sensor.append(&mut writer, &gyro_as_samples(&samples));
         gyro.extend(samples);
+        let gravity_sample = crate::scene_support::gravity_sample(gyro_time);
+        gravity_sensor.append(&mut writer, &[gravity_as_sample(&gravity_sample)]);
+        gravity.push(gravity_sample);
     }
     if tail == AbandonedTail::EmptyLastSegment {
         writer
@@ -370,6 +393,7 @@ pub fn write_abandoned_scene(label: &str, tail: AbandonedTail) -> AbandonedScene
         path,
         frames,
         gyro,
+        gravity,
     }
 }
 
@@ -492,6 +516,7 @@ pub struct FrameSite {
     pub frames_file: String,
     pub index_file: String,
     pub header_file: String,
+    pub results_file: String,
     pub within: u64,
 }
 
@@ -506,6 +531,7 @@ pub fn site_of(scene: &Path, stream: SceneStream, frame: u64) -> FrameSite {
         frames_file: format!("{}.frames.bin", facts.segment),
         index_file: format!("{}.frames.jsonl", facts.segment),
         header_file: format!("{}.segment.json", facts.segment),
+        results_file: format!("{}.results.bin", facts.segment),
         within: frame - facts.first_frame.0,
     }
 }
@@ -530,6 +556,7 @@ pub fn problem_file(problem: &SceneProblem) -> Option<&str> {
         SceneProblem::FrameDamaged { place, .. }
         | SceneProblem::FrameIndexDamaged { place, .. }
         | SceneProblem::FileDamaged { place, .. }
+        | SceneProblem::RawResultDamaged { place, .. }
         | SceneProblem::Disagreement { place, .. } => Some(&place.file),
         _ => None,
     }

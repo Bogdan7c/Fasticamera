@@ -230,3 +230,7 @@ fn timer_capsule_is_dimmed_until_the_recorder_accepts_the_start() {
         "с подтверждением квадрат «Стоп» в полную силу: {square_recording:?}"
     );
 }
+
+// Верхняя панель и кнопка снимка при RAW-сцене (`sim-04`): отдельным файлом, а не в `screen/mod.rs`, который у предела.
+#[path = "screen_raw_scene_tests.rs"]
+mod screen_raw_scene_tests;

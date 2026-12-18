@@ -15,7 +15,7 @@ use shell_contract::gravity::{GravitySlot, GravitySubscription};
 use shell_contract::haptics::{HapticOutcome, HapticPattern, HapticRecordingMode, HapticsService};
 use shell_contract::motion::{
     AngularVelocity, GyroRequest, GyroSample, GyroSubscription, MotionRing, MotionSource, OrientationSubscription,
-    SensorSourceError,
+    RingPushOutcome, SensorSourceError,
 };
 use shell_contract::operator_prompt::{OperatorPrompt, OperatorPromptService};
 use shell_contract::power::{PowerSampleRing, PowerSampling, PowerSamplingRequest, PowerSource, PowerSourceError};
@@ -30,14 +30,18 @@ use crate::encoder_operating_rate::EncoderOperatingRate;
 use super::choreographer_thread::start_choreographer_thread;
 use super::platform_calls::PlatformCall;
 use super::power_sampler::{PowerSamplerThread, start_power_sampler};
+use super::raw_sensors::warn_rejected_sample;
 use super::runtime::{ClaimedSensor, ShellRuntime};
-use super::sensor_thread::{SensorThread, SensorThreadSpec, event_vector, start_sensor_thread};
+use super::sensor_thread::{
+    SensorDelivery, SensorSelector, SensorThread, SensorThreadSpec, event_vector, start_sensor_thread,
+};
 use super::thermal_monitor::ThermalListenerState;
 use crate::detached_worker::ClaimRelease;
 use crate::gravity_source::GravitySettings;
 use crate::gravity_source::{GravityIntake, GravityIntakeOutcome, start_with_fallback};
 use crate::haptic_plan::{HapticCapabilities, plan_haptic_for_mode};
-use crate::orientation_classifier::{AccelerationSample, OrientationClassifier};
+use crate::orientation_classifier::AccelerationSample;
+use crate::orientation_input::OrientationInput;
 use crate::surface_registry::frame_rate_outcome;
 
 const GYRO_SENSOR: &str = "gyroscope";
@@ -96,7 +100,7 @@ impl AndroidShellServices {
 
     /// Имя пакета процесса для `ASensorManager_getInstanceForPackage`. Известно с установки оболочки, поэтому
     /// датчики не ждут подключения Activity (решение 106: раньше экран камеры получал здесь отказ на старте).
-    fn package_name(&self) -> std::ffi::CString {
+    pub(super) fn package_name(&self) -> std::ffi::CString {
         self.runtime.package_name().as_c_str().to_owned()
     }
 }
@@ -247,14 +251,14 @@ impl MotionSource for AndroidShellServices {
             let spec = SensorThreadSpec {
                 sensor_name: GYRO_SENSOR,
                 // Калиброванный гироскоп (как в сессии 00, 402 Гц). Метки — CLOCK_BOOTTIME.
-                sensor_type: ndk_sys::ASENSOR_TYPE_GYROSCOPE,
-                sampling_period: request.rate.sampling_period(),
+                selector: SensorSelector::DefaultOfType(ndk_sys::ASENSOR_TYPE_GYROSCOPE),
+                delivery: SensorDelivery::Periodic(request.rate.sampling_period()),
                 package_name,
                 thread_name: "fasticamera-gyro".to_owned(),
             };
             start_sensor_thread(spec, move |event| {
                 let [x, y, z] = event_vector(event);
-                writer.push(GyroSample {
+                let outcome = writer.push(GyroSample {
                     time: BoottimeNanos::from_nanos(event.timestamp),
                     velocity: AngularVelocity {
                         x_rad_per_s: x,
@@ -262,6 +266,10 @@ impl MotionSource for AndroidShellServices {
                         z_rad_per_s: z,
                     },
                 });
+                // Не-число у источника не теряется молча: кольцо отбросило отсчёт и посчитало, в лог — на степенях двойки.
+                if outcome == RingPushOutcome::RejectedNonFinite {
+                    warn_rejected_sample(GYRO_SENSOR, writer.stats().rejected_non_finite);
+                }
             })
         })?;
         Ok(GyroSubscription::new(ring, Box::new(lease)))
@@ -269,25 +277,31 @@ impl MotionSource for AndroidShellServices {
 
     fn start_orientation(&self) -> Result<OrientationSubscription, SensorSourceError> {
         let package_name = self.package_name();
-        let mut classifier = OrientationClassifier::new(self.runtime.config().orientation).map_err(|error| {
-            SensorSourceError::PlatformFailure {
-                sensor: ACCELEROMETER_SENSOR,
-                reason: error.to_string(),
-            }
+        let rate = self.runtime.config().accelerometer_rate;
+        // Датчик сцены гонит акселерометр на 400 Гц отдельной регистрацией; вход ориентации при этом
+        // должен получать свои 50 Гц, даже если платформа раздаёт подписчикам быстрый поток.
+        let mut input = OrientationInput::new(
+            self.runtime.config().orientation,
+            rate,
+            self.runtime.config().orientation_min_interval,
+        )
+        .map_err(|error| SensorSourceError::PlatformFailure {
+            sensor: ACCELEROMETER_SENSOR,
+            reason: error.to_string(),
         })?;
         let samples_seen = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&samples_seen);
         let events = self.runtime.events().clone();
-        let rate = self.runtime.config().accelerometer_rate;
         let lease = self.start_claimed_sensor(ClaimedSensor::Orientation, ACCELEROMETER_SENSOR, || {
             let spec = SensorThreadSpec {
                 sensor_name: ACCELEROMETER_SENSOR,
-                sensor_type: ndk_sys::ASENSOR_TYPE_ACCELEROMETER,
-                sampling_period: rate.sampling_period(),
+                selector: SensorSelector::DefaultOfType(ndk_sys::ASENSOR_TYPE_ACCELEROMETER),
+                delivery: SensorDelivery::Periodic(rate.sampling_period()),
                 package_name,
                 thread_name: "fasticamera-orientation".to_owned(),
             };
             start_sensor_thread(spec, move |event| {
+                // Счётчик — доказательство, что датчик жив: считает всё, что пришло от платформы.
                 counter.fetch_add(1, Ordering::Relaxed);
                 let [x, y, z] = event_vector(event);
                 let sample = AccelerationSample {
@@ -296,7 +310,7 @@ impl MotionSource for AndroidShellServices {
                     z,
                     time: BoottimeNanos::from_nanos(event.timestamp),
                 };
-                if let Some(orientation) = classifier.observe(sample) {
+                if let Some(orientation) = input.observe(sample) {
                     // Потерю события учтёт очередь; поток датчика не ждёт.
                     events.send(ShellEvent::DeviceOrientation(orientation));
                 }
@@ -315,7 +329,7 @@ impl MotionSource for AndroidShellServices {
                     start_gravity_thread(
                         GravityThreadPlan {
                             sensor_name: GRAVITY_SENSOR,
-                            sensor_type: ndk_sys::ASENSOR_TYPE_GRAVITY,
+                            selector: SensorSelector::DefaultOfType(ndk_sys::ASENSOR_TYPE_GRAVITY),
                             thread_name: "fasticamera-gravity",
                         },
                         &settings,
@@ -328,7 +342,7 @@ impl MotionSource for AndroidShellServices {
                     start_gravity_thread(
                         GravityThreadPlan {
                             sensor_name: ACCELEROMETER_SENSOR,
-                            sensor_type: ndk_sys::ASENSOR_TYPE_ACCELEROMETER,
+                            selector: SensorSelector::DefaultOfType(ndk_sys::ASENSOR_TYPE_ACCELEROMETER),
                             thread_name: "fasticamera-gravity-accel",
                         },
                         &settings,
@@ -352,7 +366,7 @@ impl MotionSource for AndroidShellServices {
 /// Какой датчик и под каким именем потока запускает [`start_gravity_thread`].
 struct GravityThreadPlan {
     sensor_name: &'static str,
-    sensor_type: std::ffi::c_int,
+    selector: SensorSelector,
     thread_name: &'static str,
 }
 
@@ -369,8 +383,8 @@ fn start_gravity_thread(
     let spec = SensorThreadSpec {
         sensor_name,
         // Метки событий — CLOCK_BOOTTIME, как у гироскопа и камеры.
-        sensor_type: plan.sensor_type,
-        sampling_period: settings.rate.sampling_period(),
+        selector: plan.selector,
+        delivery: SensorDelivery::Periodic(settings.rate.sampling_period()),
         package_name,
         thread_name: plan.thread_name.to_owned(),
     };

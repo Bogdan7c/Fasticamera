@@ -3,12 +3,14 @@
 //! Журнал не знает устройства систем: приложение само собирает эти значения при старте записи.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::clock::boottime_ns;
-use crate::record::{ChargingState, PowerSource, ThermalLevel};
+use crate::directory::JournalPlacement;
+use crate::record::{ChargingState, PowerSource, SceneJournalId, ThermalLevel};
 
 /// Сборка приложения.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -24,7 +26,11 @@ pub struct DeviceInfo {
     pub model: String,
 }
 
-/// Режим съёмки, к которому относится журнал. Фото появится вместе со своей записью журнала.
+/// Режим съёмки записи видео. Фото появится вместе со своей записью журнала.
+///
+/// Вид записи в заголовке (`header.mode`: `video` или `scene`) журнал берёт из ТИПА старта
+/// ([`RecordingJournalStart`] — видео, [`SceneJournalStart`] — сцена), а не из этого поля: оно осталось у старта видео
+/// ради совместимости и несёт одно значение.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordingMode {
@@ -103,7 +109,7 @@ pub enum PerformanceHintMode {
     },
 }
 
-/// Всё, что журнал берёт у приложения при старте записи.
+/// Всё, что журнал берёт у приложения при старте записи видео. Сцена стартует через [`SceneJournalStart`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordingJournalStart {
     pub app: AppInfo,
@@ -120,6 +126,85 @@ pub struct RecordingJournalStart {
     /// Режим подсказки системе на эту запись (`header.performance_hint`). `None` — приложение не сообщило:
     /// поле не пишется.
     pub performance_hint: Option<PerformanceHintMode>,
+}
+
+/// Всё, что журнал берёт у приложения при старте записи сцены (sim-04). Видеофайла нет: журнал лежит прямо в каталоге
+/// сцены под именем `<номер сцены>.journal.jsonl` (E85) и очисткой журналов не затрагивается.
+///
+/// Остальные поля — те же, что у [`RecordingJournalStart`], с тем же смыслом.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneJournalStart {
+    pub app: AppInfo,
+    pub device: DeviceInfo,
+    pub settings: SettingsSnapshot,
+    pub thermal_at_start: Option<ThermalLevel>,
+    pub power_at_start: Option<PowerAtStart>,
+    pub performance_hint: Option<PerformanceHintMode>,
+    /// Номер сцены: он же имя файла журнала и каталога сцены, и поле `scene.scene_id` заголовка.
+    pub scene_id: SceneJournalId,
+    /// Каталог сцены. Его создаёт рекордер сцены до старта журнала: журнал каталог не создаёт, нет каталога — отказ
+    /// `Io { stage: CreateFile }`, а не молчаливое появление журнала не там.
+    pub scene_directory: PathBuf,
+}
+
+/// Что за запись ведёт журнал: видео (с описанием видеофайла) или сцена (с номером). Один вариант — одно описание:
+/// «видео и номер сцены разом» или «ни того ни другого» невозможны.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RecordingSubject {
+    Video(VideoInfo),
+    Scene(SceneJournalId),
+}
+
+/// Старт записи любого вида в том виде, в котором его знают поток записи и заголовок: общие поля плюс предмет записи и
+/// место файла. Собирается из [`RecordingJournalStart`] или [`SceneJournalStart`]; снаружи не виден.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct JournalStartDetails {
+    pub app: AppInfo,
+    pub device: DeviceInfo,
+    pub subject: RecordingSubject,
+    pub placement: JournalPlacement,
+    pub settings: SettingsSnapshot,
+    pub thermal_at_start: Option<ThermalLevel>,
+    pub power_at_start: Option<PowerAtStart>,
+    pub performance_hint: Option<PerformanceHintMode>,
+}
+
+impl From<RecordingJournalStart> for JournalStartDetails {
+    /// Видео: файл лежит в каталоге журналов, имя берётся от имени видеофайла (как всегда). Поле `mode` старта не
+    /// читается: вид записи задан типом старта.
+    fn from(start: RecordingJournalStart) -> Self {
+        Self {
+            app: start.app,
+            device: start.device,
+            placement: JournalPlacement::FlightRecorderDirectory {
+                video_file_name: start.video.file_name.clone(),
+            },
+            subject: RecordingSubject::Video(start.video),
+            settings: start.settings,
+            thermal_at_start: start.thermal_at_start,
+            power_at_start: start.power_at_start,
+            performance_hint: start.performance_hint,
+        }
+    }
+}
+
+impl From<SceneJournalStart> for JournalStartDetails {
+    /// Сцена: файл лежит в каталоге сцены под точным именем `<номер сцены>.journal.jsonl`.
+    fn from(start: SceneJournalStart) -> Self {
+        Self {
+            app: start.app,
+            device: start.device,
+            placement: JournalPlacement::Directory {
+                directory: start.scene_directory,
+                file_stem: start.scene_id.as_str().to_owned(),
+            },
+            subject: RecordingSubject::Scene(start.scene_id),
+            settings: start.settings,
+            thermal_at_start: start.thermal_at_start,
+            power_at_start: start.power_at_start,
+            performance_hint: start.performance_hint,
+        }
+    }
 }
 
 /// Конец записи; несёт момент окончания (`footer.ended_ns`).

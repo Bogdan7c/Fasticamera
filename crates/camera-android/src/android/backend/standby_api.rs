@@ -131,6 +131,7 @@ impl StandbyCamera for AndroidCameraBackend {
             producer: &self.producer,
             cpu_probe: &self.cpu_probe,
             retired_readers: &self.retired_readers,
+            full_result_copy: &self.full_result_copy,
         };
         // `line.device` заимствован выше; сборке нужен только он, а сессия кладётся после.
         match build_session(&env, device, stream, generation, CaptureRole::Standby(slot)) {

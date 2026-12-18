@@ -5,7 +5,7 @@ use std::sync::mpsc::SyncSender;
 
 use crate::layer::{LayerSet, WarpGridDetail};
 use crate::outcome::{JournalFailure, RecordingSummary};
-use crate::recording::RecordingJournalStart;
+use crate::recording::JournalStartDetails;
 use crate::summary::JournalSummaryGrid;
 
 /// Команда потоку записи. Перед выполнением любой команды поток вычерпывает очередь записей: всё, что
@@ -20,7 +20,7 @@ pub(crate) enum Command {
 }
 
 pub(crate) struct BeginRequest {
-    pub start: RecordingJournalStart,
+    pub start: JournalStartDetails,
     pub layers: LayerSet,
     /// Сетка зон сводок, зафиксированная на эту запись (идёт в заголовок).
     pub summary_grid: JournalSummaryGrid,

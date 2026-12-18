@@ -38,6 +38,7 @@ use crate::cpu_access_probe::CpuAccessProbe;
 use crate::diagnostics::BackendDiagnostics;
 use crate::entry::{EntryLookup, EntryValue, MetadataSource};
 use crate::flash_still_plan::plan_flash_still;
+use crate::full_result::FullResultCopySwitch;
 use crate::request_plan::{PlannedRequest, RequestInputs, plan_bracket, plan_request};
 use crate::retired_readers::RetiredReaders;
 use crate::sensor_modes::{SensorModeAvailability, SensorModeProblem};
@@ -71,6 +72,14 @@ struct CameraRecord {
     sensor_modes: SensorModeAvailability,
 }
 
+/// Рубильники, которыми приложение управляет бэкендом на ходу: общие с колбэками и reader-ами состояния.
+pub struct BackendSwitches {
+    /// Отладочная проба CPU-доступа (читается при создании reader-а и на каждый кадр).
+    pub cpu_probe: CpuAccessProbe,
+    /// Копия полного ответа камеры (сцена, E97).
+    pub full_result_copy: FullResultCopySwitch,
+}
+
 /// Бэкенд камеры на Camera2 NDK.
 pub struct AndroidCameraBackend {
     config: AndroidCameraConfig,
@@ -87,6 +96,8 @@ pub struct AndroidCameraBackend {
     secondary_producer: Option<RawFrameProducer>,
     /// Рубильник отладочной пробы CPU-доступа (читается при создании reader-а и на каждый кадр).
     cpu_probe: CpuAccessProbe,
+    /// Переключатель копии полного ответа камеры (E97): владеет приложение, колбэки результатов читают.
+    full_result_copy: FullResultCopySwitch,
     /// Reader-ы закрытых сессий, ждущие возврата кадров перед удалением.
     retired_readers: Arc<RetiredNdkReaders>,
     catalog: HashMap<CameraId, CameraRecord>,
@@ -120,8 +131,12 @@ impl AndroidCameraBackend {
         diagnostics: Arc<BackendDiagnostics>,
         producer: RawFrameProducer,
         secondary_producer: Option<RawFrameProducer>,
-        cpu_probe: CpuAccessProbe,
+        switches: BackendSwitches,
     ) -> Result<Self, BackendFailure> {
+        let BackendSwitches {
+            cpu_probe,
+            full_result_copy,
+        } = switches;
         config.validate().map_err(|error| BackendFailure {
             operation: "validate_config",
             code: 0,
@@ -151,6 +166,7 @@ impl AndroidCameraBackend {
             producer,
             secondary_producer,
             cpu_probe,
+            full_result_copy,
             catalog: HashMap::new(),
             session: None,
             parked_outputs: None,
@@ -223,6 +239,7 @@ impl AndroidCameraBackend {
             producer: &self.producer,
             cpu_probe: &self.cpu_probe,
             retired_readers: &self.retired_readers,
+            full_result_copy: &self.full_result_copy,
         };
         let built = build_session(&env, device, stream, generation, CaptureRole::Primary)?;
         self.diagnostics.record_retained_session_context();

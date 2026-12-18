@@ -31,15 +31,14 @@ log_error() {
 }
 
 # Варианты сборки, которые стоят на телефоне рядом (каждый — свой пакет и своя иконка).
-# debug и release — решение владельца сессии 01; rec — сборка записи серий RAW (denoise 01).
-readonly FASTICAMERA_VARIANTS=(debug release rec)
+# debug и release — решение владельца сессии 01. Сборка `rec` ушла (FR88): сцены RAW пишет обычная сборка.
+readonly FASTICAMERA_VARIANTS=(debug release)
 
 # Имя пакета для варианта сборки.
 package_for_variant() {
     case "$1" in
         debug) printf 'dev.fasticamera.debug\n' ;;
         release) printf 'dev.fasticamera\n' ;;
-        rec) printf 'dev.fasticamera.rec\n' ;;
         *) return 1 ;;
     esac
 }
@@ -61,10 +60,10 @@ other_variant_packages() {
 # решение 58), и ожидание приняло её за итог release, а сам release-прогон никто не дождался. К тому же
 # фоновый вариант держит камеру. `force-stop` касается только наших пакетов; не установлен — no-op.
 #
-# ВАЖНО (сборка REC): ни один скрипт проекта не делает `adb uninstall` и `pm clear` пакета
-# `dev.fasticamera.rec`. Удаление или очистка стирают его каталог `Android/data/<пакет>/files`, где лежат
-# серии RAW, ещё не перенесённые на ПК. Установка только `install -r` (с сохранением данных); `force-stop`
-# данные не трогает. Это закреплено тестом `scripts/tests/test_device_variants.py`.
+# ВАЖНО: ни один скрипт проекта не делает `adb uninstall` и `pm clear` ни для одного пакета. Удаление или очистка
+# стирают каталог `Android/data/<пакет>/files`, где лежат сцены RAW (и старые серии ушедшей сборки REC), ещё не
+# перенесённые на ПК. Установка только `install -r` (с сохранением данных); `force-stop` данные не трогает.
+# Это закреплено тестом `scripts/tests/test_device_variants.py`.
 stop_other_variants() {
     local serial="$1" variant="$2"
     local other_packages other_package

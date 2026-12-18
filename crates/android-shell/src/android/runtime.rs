@@ -32,6 +32,7 @@ use crate::config::{ShellConfig, ShellConfigError, ValidatedShellConfig};
 use crate::gravity_source::SharedGravityHub;
 use crate::haptic_plan::{HapticCapabilities, HapticTuning};
 use crate::package_name::PackageName;
+use crate::raw_sensor_claims::RawSensorClaims;
 use crate::surface_registry::SurfaceRegistry;
 
 static SHELL_RUNTIME: OnceLock<Arc<ShellRuntime>> = OnceLock::new();
@@ -70,6 +71,8 @@ pub fn install(config: &ShellConfig, package_name: PackageName) -> Result<ShellH
         return Err(ShellInstallError::AlreadyInstalled);
     }
     let validated = config.validate()?;
+    // История ящика гравитации для записи сцены: ёмкость из конфига (копируем до переноса `validated`).
+    let gravity_history_capacity = validated.gravity.history_capacity;
     let vm = JavaVM::singleton().map_err(ShellInstallError::NoJavaVm)?;
     let (events, receiver) = shell_event_channel(validated.queue)?;
     let (calls, call_receiver) = platform_call_channel(validated.command_queue_capacity);
@@ -86,7 +89,8 @@ pub fn install(config: &ShellConfig, package_name: PackageName) -> Result<ShellH
         thermal,
         gyro_running: AtomicBool::new(false),
         orientation_running: AtomicBool::new(false),
-        gravity_hub: SharedGravityHub::new(),
+        gravity_hub: SharedGravityHub::with_history_capacity(gravity_history_capacity),
+        raw_sensor_claims: RawSensorClaims::new(),
         power_sampling_running: AtomicBool::new(false),
         haptic_recording_mode: AtomicU8::new(0),
     });
@@ -168,6 +172,8 @@ pub struct ShellRuntime {
     gyro_running: AtomicBool,
     orientation_running: AtomicBool,
     gravity_hub: SharedGravityHub<SensorThread>,
+    /// Занятые датчики сцены (отдельно от `*_running`: ориентация и сцена читают один акселерометр независимо).
+    raw_sensor_claims: RawSensorClaims,
     power_sampling_running: AtomicBool,
     haptic_recording_mode: AtomicU8,
 }
@@ -285,6 +291,11 @@ impl ShellRuntime {
 
     pub fn gravity_hub(&self) -> &SharedGravityHub<SensorThread> {
         &self.gravity_hub
+    }
+
+    /// Учёт занятых датчиков сцены.
+    pub fn raw_sensor_claims(&self) -> &RawSensorClaims {
+        &self.raw_sensor_claims
     }
 
     /// Флаг «датчик занят» (гироскоп, ориентация, опрос батареи): `true`, если удалось занять.

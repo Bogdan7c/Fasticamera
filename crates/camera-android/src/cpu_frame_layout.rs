@@ -56,8 +56,10 @@ pub enum CpuFrameReadError {
         height: u32,
         row_stride_bytes: u64,
     },
-    /// Буфер создан без CPU-usage: читать его процессором нельзя (reader создан не с `gpu_and_cpu_read`).
-    #[error("буфер создан без CPU_READ (usage 0x{buffer_usage:x}): включите raw_reader_cpu_access = gpu_and_cpu_read")]
+    /// Буфер создан без CPU-usage: читать его процессором нельзя (поток кадров не решил читать процессором при создании reader-а).
+    #[error(
+        "буфер создан без CPU_READ (usage 0x{buffer_usage:x}): поток кадров должен быть пересобран с чтением процессором (тумблер «RAW Scene»)"
+    )]
     NoCpuReadUsage { buffer_usage: u64 },
     /// `AHardwareBuffer_lock` вернул `-EINVAL`: usage несовместим с буфером или у буфера несколько слоёв.
     #[error("AHardwareBuffer_lock отказал с EINVAL: usage блокировки несовместим с буфером")]

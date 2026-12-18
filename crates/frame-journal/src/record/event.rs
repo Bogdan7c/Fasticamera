@@ -7,6 +7,9 @@ use serde::Serialize;
 use super::denoise::{DenoiseResetCause, DenoiseRestartReason};
 use super::label::StaticLabel;
 use super::processing::{ProcessingParamsEffect, ProcessingParamsFailure};
+use super::scene::{
+    MemoryOwner, SceneEndReason, SceneFrameNotRecordedReason, SceneJournalId, SceneJournalStream, SceneMemoryResetCause,
+};
 use super::three_a::{CommandRefusal, FocusFailure, ResultOrigin};
 
 /// Причина потери кадра (`frame_lost.reason`).
@@ -181,6 +184,52 @@ pub enum EventRecord {
         stage: StaticLabel,
         reason: StaticLabel,
     },
+    /// Сцена началась (sim-04, FR85): номер сцены, первый записываемый кадр и длина разгона. Строится
+    /// [`EventRecord::scene_started`].
+    SceneStarted {
+        scene_id: SceneJournalId,
+        first_sequence: u64,
+        warm_up_ns: u64,
+    },
+    /// Разгон сцены кончился на кадре `seq`: с него сцена «готова» (FR85). [`EventRecord::scene_warm_up_ended`].
+    SceneWarmUpEnded {
+        seq: u64,
+        sensor_ns: i64,
+    },
+    /// Рекордер не записал кадр (очередь полна или буфер не читается): это конец сцены (FR69). Потеря кадра камерой — не
+    /// это событие, а `frame_lost` (E68). `stream` — какой камеры кадр: у второй камеры номера свои.
+    /// [`EventRecord::scene_frame_not_recorded`].
+    SceneFrameNotRecorded {
+        stream: SceneJournalStream,
+        seq: u64,
+        sensor_ns: i64,
+        reason: SceneFrameNotRecordedReason,
+    },
+    /// Рекордер выбросил кадры, уже принятые от камеры (при смене потока: объектив, перезапуск сессии). Это НЕ конец
+    /// сцены, но пропуск назван: меток времени у выброшенных кадров рекордер не видит, поэтому событие одно на весь
+    /// отрезок номеров, а не по событию на кадр. [`EventRecord::scene_frames_discarded`].
+    SceneFramesDiscarded {
+        stream: SceneJournalStream,
+        first_seq: u64,
+        last_seq: u64,
+        count: u64,
+        reason: SceneFrameNotRecordedReason,
+    },
+    /// Сцена кончилась. `last_seq` — последний записанный кадр; нет — не записано ни одного. [`EventRecord::scene_ended`].
+    SceneEnded {
+        reason: SceneEndReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last_seq: Option<u64>,
+    },
+    /// Память алгоритма сброшена перед кадром `seq` потока `stream` на старте сцены (E91, E99): по записи на каждого
+    /// владельца. Номера и метки кадров у потоков свои, поэтому поток назван всегда. [`EventRecord::memory_reset`].
+    MemoryReset {
+        stream: SceneJournalStream,
+        seq: u64,
+        sensor_ns: i64,
+        owner: MemoryOwner,
+        cause: SceneMemoryResetCause,
+    },
 }
 
 impl EventRecord {
@@ -213,6 +262,12 @@ impl EventRecord {
             Self::AutoStop { .. } => "auto_stop",
             Self::MuxerFailure { .. } => "muxer_failure",
             Self::ShaderSummaryUnavailable { .. } => "shader_summary_unavailable",
+            Self::SceneStarted { .. } => "scene_started",
+            Self::SceneWarmUpEnded { .. } => "scene_warm_up_ended",
+            Self::SceneFrameNotRecorded { .. } => "scene_frame_not_recorded",
+            Self::SceneFramesDiscarded { .. } => "scene_frames_discarded",
+            Self::SceneEnded { .. } => "scene_ended",
+            Self::MemoryReset { .. } => "memory_reset",
         }
     }
 }

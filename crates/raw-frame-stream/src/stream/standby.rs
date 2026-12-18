@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use camera_contract::frame_passport::{FrameCaptureDetails, StreamPassport};
+use camera_contract::raw_metadata::FullCaptureResultHandle;
 
 use super::deferred::Deferred;
 use super::lossless::StreamInterruptionCause;
@@ -27,6 +28,7 @@ use super::state::{BufferedResult, HubState};
 use super::viewfinder_cell::PrimingAfterFlush;
 use super::{StreamEpoch, StreamStart};
 use crate::counters::StreamAccounting;
+use crate::cpu_read::CpuRead;
 use crate::pool::ReaderPool;
 use crate::producer_frame::ProducerFrame;
 
@@ -63,6 +65,9 @@ struct StandbyEpoch {
     ring_capacity: usize,
     /// Пул reader-а тёплой эпохи (после обмена уходит в лизинги показываемой).
     reader_pool: ReaderPool,
+    /// Решение о чтении процессором, с которым создан reader этой эпохи: после обмена оно описывает показываемый
+    /// поток, а не то, что владелец хочет сейчас.
+    cpu_read: CpuRead,
     /// Результаты, пришедшие раньше обмена (старейший спереди); метка сенсора есть всегда.
     recent_results: VecDeque<BufferedResult>,
 }
@@ -95,15 +100,17 @@ impl HubState {
         let ring_capacity = self.ring_capacity_for(&passport);
         // План полный, как у показываемого потока: после обмена этот reader станет основным.
         let pool = self.pool_plan_for(ring_capacity);
+        let cpu_read = CpuRead::decided_for(self.cpu_read_wanted);
         self.standby.entries.push(StandbyEpoch {
             epoch,
             passport,
             ring_capacity,
             reader_pool: ReaderPool::of_plan(epoch, &pool),
+            cpu_read,
             recent_results: VecDeque::new(),
         });
         StreamAccounting::bump(&self.accounting.standby_streams_begun);
-        StandbyBegin::Started(StreamStart { epoch, pool })
+        StandbyBegin::Started(StreamStart { epoch, pool, cpu_read })
     }
 
     /// Закрывает тёплую эпоху: её накопленные результаты так и не найдут кадров. Чужая — no-op.
@@ -135,6 +142,7 @@ impl HubState {
         &mut self,
         epoch: StreamEpoch,
         details: FrameCaptureDetails,
+        full_result: Option<FullCaptureResultHandle>,
     ) -> StandbyResultStored {
         let capacity = usize::try_from(self.config.max_pending_frames)
             .unwrap_or(usize::MAX)
@@ -154,6 +162,7 @@ impl HubState {
         entry.recent_results.push_back(BufferedResult {
             sensor_timestamp,
             details,
+            full_result,
         });
         StandbyResultStored::Buffered
     }
@@ -185,6 +194,7 @@ impl HubState {
         self.ring_capacity = promoted.ring_capacity;
         self.passport = Some(promoted.passport);
         self.reader_pool = Some(promoted.reader_pool);
+        self.shown_cpu_read = promoted.cpu_read;
         StreamAccounting::bump(&self.accounting.standby_promotions);
         StandbyPromotion::Promoted {
             shown: promoted.epoch,
@@ -217,6 +227,7 @@ impl HubState {
             passport,
             ring_capacity: self.ring_capacity,
             reader_pool,
+            cpu_read: self.shown_cpu_read,
             recent_results: VecDeque::new(),
         });
         Some(self.epoch)

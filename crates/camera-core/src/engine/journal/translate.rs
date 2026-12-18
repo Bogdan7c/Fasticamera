@@ -108,7 +108,9 @@ pub(super) fn command_refusal(reason: InvalidStateReason) -> CommandRefusal {
         InvalidStateReason::NotStreaming => CommandRefusal::NotStreaming,
         InvalidStateReason::BracketInProgress => CommandRefusal::BracketInProgress,
         InvalidStateReason::FlashInProgress => CommandRefusal::FlashInProgress,
+        InvalidStateReason::NothingToRestart => CommandRefusal::NothingToRestart,
         InvalidStateReason::RearLensLockedDuringRecording => CommandRefusal::RearLensLockedDuringRecording,
+        InvalidStateReason::RestartForbiddenDuringRecording => CommandRefusal::RestartForbiddenDuringRecording,
     }
 }
 
@@ -120,5 +122,31 @@ pub(in crate::engine) fn transition(transition: WhiteTransition) -> TransitionKi
             // Переход измеряется долями секунды: u32 миллисекунд хватает на 49 суток, насыщение — страховка.
             duration_ms: u32::try_from(duration.as_millis()).unwrap_or(u32::MAX),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_refusals_are_journaled_with_their_own_words_and_the_rest_keep_theirs() {
+        assert_eq!(
+            command_refusal(InvalidStateReason::NothingToRestart),
+            CommandRefusal::NothingToRestart
+        );
+        assert_eq!(
+            command_refusal(InvalidStateReason::RestartForbiddenDuringRecording),
+            CommandRefusal::RestartForbiddenDuringRecording
+        );
+        // Чужие причины не слились со словами перезапуска.
+        assert_eq!(
+            command_refusal(InvalidStateReason::RearLensLockedDuringRecording),
+            CommandRefusal::RearLensLockedDuringRecording
+        );
+        assert_eq!(
+            command_refusal(InvalidStateReason::NotStreaming),
+            CommandRefusal::NotStreaming
+        );
     }
 }

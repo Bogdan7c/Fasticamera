@@ -131,6 +131,11 @@ pub(super) struct MetadataView<'a> {
 }
 
 impl MetadataView<'_> {
+    /// Указатель на метаданные (для чтения «всех записей» в `full_result_copy`); живёт не дольше взгляда.
+    pub(super) fn as_ptr(&self) -> *const ndk::ACameraMetadata {
+        self.raw
+    }
+
     /// Взгляд на метаданные из колбэка.
     ///
     /// # Safety

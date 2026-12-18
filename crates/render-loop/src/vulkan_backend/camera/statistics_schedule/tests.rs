@@ -434,3 +434,19 @@ fn without_a_consumer_the_verdict_is_not_needed_and_still_names_the_period() {
     assert_eq!(decision.period.get(), 5);
     assert_eq!(decision.gpu, SKIP);
 }
+
+#[test]
+fn a_scene_start_makes_the_next_frame_compute_statistics_whatever_the_period_phase() {
+    // Период 4: после вычисленного кадра идут три пропуска. Начало сцены перезапускает отсчёт: ближайший кадр считает.
+    let mut schedule = schedule(4);
+    let stream = new_stream();
+    assert_eq!(plans(&mut schedule, &stream, 0, 2, periodic()), [COMPUTE, SKIP]);
+    schedule.restart_for_scene_start();
+    assert_eq!(
+        plans(&mut schedule, &stream, 2, 5, periodic()),
+        [COMPUTE, SKIP, SKIP, SKIP, COMPUTE],
+        "первый кадр сцены считает, дальше обычный ритм периода"
+    );
+    // Заданный период остаётся: сброс не меняет настройку человека.
+    assert_eq!(schedule.diagnostics().every_n_frames, 4);
+}

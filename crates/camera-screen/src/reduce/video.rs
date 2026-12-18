@@ -125,6 +125,11 @@ pub(super) fn abort_on_camera_lost(ctx: &mut Ctx<'_>) {
 pub(super) fn on_pause_resume_tapped(ctx: &mut Ctx<'_>, at: MonotonicNanos) -> ActionOutcome {
     match ctx.state.shutter {
         ShutterState::Recording { .. } | ShutterState::RecordingLocked { .. } => {
+            // Во время сцены кнопки паузы нет (FR92); запоздалое касание (кнопка исчезла после нажатия) получает
+            // отказ. Продолжение уже стоящей паузы ниже не блокируется: иначе человек застрял бы на паузе.
+            if ctx.state.raw_scene_in_progress() {
+                return ActionOutcome::Rejected(Rejection::NotAvailableDuringRawScene);
+            }
             ctx.state.video.pause_local_timer(at);
             ctx.state.shutter = ShutterState::Paused {
                 since: at,
@@ -153,6 +158,10 @@ pub(super) fn on_pause_resume_tapped(ctx: &mut Ctx<'_>, at: MonotonicNanos) -> A
 pub(super) fn on_still_shutter_tapped(ctx: &mut Ctx<'_>, _at: MonotonicNanos) -> ActionOutcome {
     if !ctx.state.shutter.is_video_active() {
         return ActionOutcome::Rejected(Rejection::NotRecording);
+    }
+    // Кнопка во время сцены скрыта (FR90); запоздалое касание (кнопка исчезла после нажатия) получает отказ.
+    if ctx.state.raw_scene_in_progress() {
+        return ActionOutcome::Rejected(Rejection::NotAvailableDuringRawScene);
     }
     if ctx.state.facts.presence != CameraPresence::Live {
         return ActionOutcome::Rejected(Rejection::CameraNotLive);

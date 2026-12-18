@@ -1,185 +1,280 @@
-//! Статус рекордера для плашки на экране, сценария и тестов, и общее состояние, через которое
-//! ручка `RecorderHandle` говорит с потоком записи (`Busy`, `cancel`, `status`, `wait_idle`
-//! не ждут поток записи: он занят кадрами).
+//! Состояние сцены для экрана и сценария: снимок, который читают без ожидания.
+//!
+//! Пишут потоки рекордера (атомарные счётчики, без замков на горячем пути), читает ручка приложения
+//! ([`SceneSnapshot`]). Экран только показывает то, что здесь сказано: фазу, полезный остаток, причину конца.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use raw_series::{CameraLostFrames, SeriesId, SeriesSummary};
+use camera_contract::capture_result::SensorTimestamp;
+use raw_series::scene::{SceneCapacity, SceneEnding, SceneFrameRef, SceneStream};
 
-use crate::request::SeriesTarget;
+use crate::end_latch::EndLatch;
+use crate::gate::{GateStatus, SceneGate};
+use crate::limits::{WarmUpProgress, useful_remaining};
 
-/// Чем занят рекордер.
-#[derive(Debug, Clone, PartialEq)]
-pub enum RecorderStatus {
-    /// Не пишет. `last` — итог последней серии этого запуска приложения.
-    Idle { last: Option<LastSeries> },
-    /// Команда принята, ждём первый кадр камеры (по нему становятся известны камера и размер кадра).
-    AwaitingFirstFrame,
-    /// Серия пишется.
-    Recording(RecordingProgress),
-}
+/// Метка «ещё нет» в атомарной метке сенсора.
+const NO_TIMESTAMP: i64 = i64::MIN;
 
-/// Ход серии для плашки «идёт запись».
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecordingProgress {
-    pub series_id: SeriesId,
-    pub frames_written: u64,
-    /// Названные пропуски (очередь, чтение, запись).
-    pub frames_skipped: u64,
-    /// Сколько секунд сцены уже покрыто: метка последнего кадра минус метка первого (время сенсора).
-    pub elapsed: Duration,
-    pub target: SeriesTarget,
-}
-
-/// Итог закрытой серии.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LastSeries {
-    pub series_id: SeriesId,
-    /// Каталог серии на накопителе.
-    pub directory: PathBuf,
-    pub result: SeriesResult,
-    /// Свободное место после серии; `None` — узнать не удалось.
-    pub free_space_bytes_after: Option<u64>,
-    /// Сколько раз за серию reader камеры упёрся в предел пула (кадры не потеряны, а задержаны и записаны).
-    /// Число лежит и в счётчиках манифеста серии (`reader_pool_exhaustions`).
-    pub reader_pool_exhaustions: u64,
-    /// Сколько кадров камера потеряла за серию до потока (дыры в метках сенсора). В журнал серии они не
-    /// попадают: у них нет номера потока. Рекордер всегда считает их (`Counted`); тип общий с манифестом,
-    /// чтобы показ различал «0» и «не считалось». Лежит и в манифесте (`camera_lost_frames`).
-    pub camera_lost_frames: CameraLostFrames,
-    pub gyro_tail: GyroTailState,
-}
-
-/// Закрыт ли манифест серии.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SeriesResult {
-    /// Манифест записан с исходом (он внутри сводки). Сводка в коробке: с двумя счётчиками потока она
-    /// крупная, а `RecorderStatus::Idle` несёт её внутри `LastSeries` — без коробки самый крупный вариант
-    /// статуса разросся бы (clippy `large_enum_variant`, тот же приём, что `SeriesSummary::frames_io`).
-    Closed(Box<SeriesSummary>),
-    /// Манифест с итогом записать не удалось: каталог остался с исходом «в процессе», читатель
-    /// назовёт такую серию брошенной. Текст — ошибка записи.
-    CloseFailed { message: String },
-}
-
-/// Покрыт ли гироскопом запас после последнего кадра.
+/// Фаза сцены глазами экрана.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GyroTailState {
-    /// Часы гироскопа дошли до `последний кадр + запас`.
-    Covered,
-    /// Датчик не дошёл до нужной метки за отведённое время: у серии дыра в хвосте гироскопа.
-    SensorSilent,
-    /// Хвост не ждали (отмена, ошибка записи): серия закрыта сразу.
-    NotWaited,
+pub enum ScenePhase {
+    /// Всё готово, ждём границу: S не предложен, предложен или отказан (см. [`SceneSnapshot::gate`]).
+    AwaitingGate,
+    /// Сцена идёт, разгон ещё не кончился: «сцена не готова». `remaining` — сколько разгона осталось
+    /// по меткам сенсора записанных кадров.
+    WarmingUp { remaining: Duration },
+    /// Разгон кончился: идёт полезная часть.
+    Recording,
+    /// Запись на паузе (кадры не пишутся).
+    Paused,
+    /// Сцена кончилась; причина — [`SceneSnapshot::ending`]. Закрытие сцены делает приложение (`stop`).
+    Ended,
 }
 
-/// Что сейчас делает рекордер (без итога прошлой серии).
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Activity {
-    Idle,
-    AwaitingFirstFrame,
-    Recording(RecordingProgress),
+/// Сколько записано по одному потоку.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamTotals {
+    pub frames_written: u64,
+    /// Размер записей кадров (с добивкой до блока), байты.
+    pub bytes_written: u64,
 }
 
-struct Inner {
-    activity: Activity,
-    last: Option<LastSeries>,
+/// Счётчики случаев, которые сцену не кончают, но о которых нельзя молчать.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecorderCounters {
+    /// Кадры, записанные без полного ответа камеры (камера не прислала пару или копия выключена).
+    pub frames_without_full_result: u64,
+    /// Кадры в полёте в момент паузы: стадия записи их выбросила.
+    pub frames_dropped_while_paused: u64,
+    /// Кадры, которые телефон обработал, а в очереди рекордера они лежали при смене потока: в сцене их нет.
+    pub frames_discarded_on_stream_change: u64,
+    /// Сколько раз поток сменился (новый сегмент с новым паспортом).
+    pub stream_changes: u64,
+    /// Показания датчиков, отвергнутые писателем (метки не по порядку, не то число значений).
+    pub sensor_samples_rejected: u64,
+    /// Элементы звука, отвергнутые писателем (длина не по формату, блок до объявления формата).
+    pub audio_items_rejected: u64,
+    /// Строки описи памяти, отвергнутые писателем (владелец уже записан).
+    pub memory_rows_rejected: u64,
 }
 
-/// Общее состояние рекордера: ручка и поток записи видят одно и то же.
-pub(crate) struct SharedState {
-    inner: Mutex<Inner>,
-    became_idle: Condvar,
-    /// Просьба отменить текущую серию. Читается потоком записи на каждом шаге ожидания.
-    cancel_requested: AtomicBool,
+/// Снимок состояния сцены.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneSnapshot {
+    pub phase: ScenePhase,
+    pub gate: GateStatus,
+    pub main: StreamTotals,
+    /// Вторая камера; `None` — потока нет.
+    pub secondary: Option<StreamTotals>,
+    /// Предел и занятость объёма кадров.
+    pub capacity: SceneCapacity,
+    /// Полезный остаток по объёму и скорости потоков; `None` — скорость неизвестна.
+    pub useful_remaining: Option<Duration>,
+    /// Кадр, на котором кончился разгон; `None` — ещё не кончился.
+    pub warm_up_end: Option<SceneFrameRef>,
+    /// Причина конца; `None` — сцена идёт.
+    pub ending: Option<SceneEnding>,
+    pub counters: RecorderCounters,
 }
 
-impl SharedState {
-    pub(crate) fn new() -> Self {
+#[derive(Debug, Default)]
+struct StreamCells {
+    frames: AtomicU64,
+    bytes: AtomicU64,
+}
+
+impl StreamCells {
+    fn totals(&self) -> StreamTotals {
+        StreamTotals {
+            frames_written: self.frames.load(Ordering::Acquire),
+            bytes_written: self.bytes.load(Ordering::Acquire),
+        }
+    }
+}
+
+/// Живые счётчики; общий для потоков рекордера.
+#[derive(Debug, Default)]
+struct CounterCells {
+    frames_without_full_result: AtomicU64,
+    frames_dropped_while_paused: AtomicU64,
+    frames_discarded_on_stream_change: AtomicU64,
+    stream_changes: AtomicU64,
+    sensor_samples_rejected: AtomicU64,
+    audio_items_rejected: AtomicU64,
+    memory_rows_rejected: AtomicU64,
+}
+
+/// Какой счётчик увеличить.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CountedEvent {
+    FrameWithoutFullResult,
+    FrameDroppedWhilePaused,
+    FramesDiscardedOnStreamChange(u64),
+    StreamChange,
+    SensorSampleRejected(u64),
+    AudioItemRejected,
+    MemoryRowRejected,
+}
+
+/// Общее состояние для снимка. Данные о сцене в целом (скорость, длина разгона) — неизменные.
+pub(crate) struct SharedStatus {
+    gate: Arc<SceneGate>,
+    latch: Arc<EndLatch>,
+    main: StreamCells,
+    secondary: Option<StreamCells>,
+    limit_bytes: u64,
+    used_bytes: AtomicU64,
+    bytes_per_second: u64,
+    warm_up: Duration,
+    first_main_timestamp: AtomicI64,
+    last_main_timestamp: AtomicI64,
+    warm_up_end: Mutex<Option<SceneFrameRef>>,
+    counters: CounterCells,
+}
+
+impl SharedStatus {
+    pub(crate) fn new(
+        gate: Arc<SceneGate>,
+        latch: Arc<EndLatch>,
+        has_secondary_stream: bool,
+        limit_bytes: u64,
+        bytes_per_second: u64,
+        warm_up: Duration,
+    ) -> Self {
         Self {
-            inner: Mutex::new(Inner {
-                activity: Activity::Idle,
-                last: None,
-            }),
-            became_idle: Condvar::new(),
-            cancel_requested: AtomicBool::new(false),
+            gate,
+            latch,
+            main: StreamCells::default(),
+            secondary: has_secondary_stream.then(StreamCells::default),
+            limit_bytes,
+            used_bytes: AtomicU64::new(0),
+            bytes_per_second,
+            warm_up,
+            first_main_timestamp: AtomicI64::new(NO_TIMESTAMP),
+            last_main_timestamp: AtomicI64::new(NO_TIMESTAMP),
+            warm_up_end: Mutex::new(None),
+            counters: CounterCells::default(),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        // Под замком только присваивания значений: после паники в другом потоке состояние цело.
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Занимает рекордер под новую серию. `false` — уже занят (ответ `Busy`), состояние не тронуто.
-    pub(crate) fn try_claim(&self) -> bool {
-        let mut inner = self.lock();
-        if inner.activity != Activity::Idle {
-            return false;
-        }
-        inner.activity = Activity::AwaitingFirstFrame;
-        self.cancel_requested.store(false, Ordering::SeqCst);
-        true
-    }
-
-    /// Серия не началась (отказ в `begin`): рекордер свободен, итог прошлой серии цел.
-    pub(crate) fn release_without_series(&self) {
-        self.set_idle(|_| {});
-    }
-
-    /// Серия началась: рекордер пишет.
-    pub(crate) fn publish_progress(&self, progress: RecordingProgress) {
-        let mut inner = self.lock();
-        if inner.activity != Activity::Idle {
-            inner.activity = Activity::Recording(progress);
-        }
-    }
-
-    /// Серия закрыта: рекордер свободен, итог доступен через `status()`.
-    pub(crate) fn finish_series(&self, last: LastSeries) {
-        self.set_idle(|inner| inner.last = Some(last));
-    }
-
-    fn set_idle(&self, update: impl FnOnce(&mut Inner)) {
-        let mut inner = self.lock();
-        update(&mut inner);
-        inner.activity = Activity::Idle;
-        self.became_idle.notify_all();
-    }
-
-    /// Просит отменить серию. Если рекордер свободен — ничего не делает (отмена не «копится»).
-    pub(crate) fn request_cancel(&self) {
-        let inner = self.lock();
-        if inner.activity != Activity::Idle {
-            self.cancel_requested.store(true, Ordering::SeqCst);
-        }
-    }
-
-    pub(crate) fn is_cancel_requested(&self) -> bool {
-        self.cancel_requested.load(Ordering::SeqCst)
-    }
-
-    pub(crate) fn status(&self) -> RecorderStatus {
-        let inner = self.lock();
-        match &inner.activity {
-            Activity::Idle => RecorderStatus::Idle {
-                last: inner.last.clone(),
+    /// Кадр записан: счётчики потока и объём. `scene_used_bytes` — занятый объём по писателю сцены.
+    pub(crate) fn note_frame_written(
+        &self,
+        stream: SceneStream,
+        record_bytes: u64,
+        scene_used_bytes: u64,
+        timestamp: SensorTimestamp,
+    ) {
+        let cells = match stream {
+            SceneStream::Main => &self.main,
+            SceneStream::Secondary => match &self.secondary {
+                Some(cells) => cells,
+                None => return,
             },
-            Activity::AwaitingFirstFrame => RecorderStatus::AwaitingFirstFrame,
-            Activity::Recording(progress) => RecorderStatus::Recording(progress.clone()),
+        };
+        cells.frames.fetch_add(1, Ordering::AcqRel);
+        cells.bytes.fetch_add(record_bytes, Ordering::AcqRel);
+        self.used_bytes.store(scene_used_bytes, Ordering::Release);
+        if stream == SceneStream::Main {
+            let _ = self.first_main_timestamp.compare_exchange(
+                NO_TIMESTAMP,
+                timestamp.as_nanos(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            self.last_main_timestamp.store(timestamp.as_nanos(), Ordering::Release);
         }
     }
 
-    /// Ждёт, пока рекордер освободится. `true` — свободен, `false` — вышло время.
-    pub(crate) fn wait_idle(&self, timeout: Duration) -> bool {
-        let inner = self.lock();
-        let (inner, _) = self
-            .became_idle
-            .wait_timeout_while(inner, timeout, |inner| inner.activity != Activity::Idle)
-            .unwrap_or_else(PoisonError::into_inner);
-        inner.activity == Activity::Idle
+    pub(crate) fn note_warm_up_end(&self, frame: SceneFrameRef) {
+        *self.warm_up_end.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+    }
+
+    pub(crate) fn count(&self, event: CountedEvent) {
+        let cells = &self.counters;
+        let (cell, amount) = match event {
+            CountedEvent::FrameWithoutFullResult => (&cells.frames_without_full_result, 1),
+            CountedEvent::FrameDroppedWhilePaused => (&cells.frames_dropped_while_paused, 1),
+            CountedEvent::FramesDiscardedOnStreamChange(count) => (&cells.frames_discarded_on_stream_change, count),
+            CountedEvent::StreamChange => (&cells.stream_changes, 1),
+            CountedEvent::SensorSampleRejected(count) => (&cells.sensor_samples_rejected, count),
+            CountedEvent::AudioItemRejected => (&cells.audio_items_rejected, 1),
+            CountedEvent::MemoryRowRejected => (&cells.memory_rows_rejected, 1),
+        };
+        cell.fetch_add(amount, Ordering::AcqRel);
+    }
+
+    fn counters(&self) -> RecorderCounters {
+        let cells = &self.counters;
+        let load = |cell: &AtomicU64| cell.load(Ordering::Acquire);
+        RecorderCounters {
+            frames_without_full_result: load(&cells.frames_without_full_result),
+            frames_dropped_while_paused: load(&cells.frames_dropped_while_paused),
+            frames_discarded_on_stream_change: load(&cells.frames_discarded_on_stream_change),
+            stream_changes: load(&cells.stream_changes),
+            sensor_samples_rejected: load(&cells.sensor_samples_rejected),
+            audio_items_rejected: load(&cells.audio_items_rejected),
+            memory_rows_rejected: load(&cells.memory_rows_rejected),
+        }
+    }
+
+    /// Сколько разгона осталось по меткам сенсора записанных кадров основного потока.
+    fn warm_up_remaining(&self) -> Duration {
+        let first = self.first_main_timestamp.load(Ordering::Acquire);
+        let last = self.last_main_timestamp.load(Ordering::Acquire);
+        if first == NO_TIMESTAMP || last == NO_TIMESTAMP {
+            return self.warm_up;
+        }
+        let elapsed = Duration::from_nanos(u64::try_from(last.saturating_sub(first)).unwrap_or(0));
+        self.warm_up.saturating_sub(elapsed)
+    }
+
+    pub(crate) fn snapshot(&self) -> SceneSnapshot {
+        let gate = self.gate.status();
+        let warm_up_end = *self.warm_up_end.lock().unwrap_or_else(PoisonError::into_inner);
+        let ending = self.latch.ending();
+        let phase = if ending.is_some() {
+            ScenePhase::Ended
+        } else if self.gate.is_paused() {
+            ScenePhase::Paused
+        } else if let GateStatus::Confirmed { .. } = gate {
+            if warm_up_end.is_some() {
+                ScenePhase::Recording
+            } else {
+                ScenePhase::WarmingUp {
+                    remaining: self.warm_up_remaining(),
+                }
+            }
+        } else {
+            ScenePhase::AwaitingGate
+        };
+        let used_bytes = self.used_bytes.load(Ordering::Acquire);
+        let progress = if warm_up_end.is_some() {
+            WarmUpProgress::Done
+        } else {
+            WarmUpProgress::InProgress
+        };
+        SceneSnapshot {
+            phase,
+            gate,
+            main: self.main.totals(),
+            secondary: self.secondary.as_ref().map(StreamCells::totals),
+            capacity: SceneCapacity {
+                limit_bytes: self.limit_bytes,
+                used_bytes,
+            },
+            useful_remaining: useful_remaining(
+                self.limit_bytes,
+                used_bytes,
+                self.bytes_per_second,
+                self.warm_up,
+                progress,
+            ),
+            warm_up_end,
+            ending,
+            counters: self.counters(),
+        }
     }
 }

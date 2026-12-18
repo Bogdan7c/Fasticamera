@@ -155,3 +155,95 @@ fn reinstall_attaches_the_same_service_and_detaches_the_previous_screen() {
         VideoCommandSubmission::Submitted { .. }
     ));
 }
+
+#[test]
+fn the_initial_context_carries_the_raw_scene_switch_from_the_settings_snapshot() {
+    use crate::still_plan_settings::StillPlanSettingsSource;
+    use settings_contract::{RawSceneSwitch, SettingChange};
+
+    let store = app_config::SettingsStore::open(
+        std::env::temp_dir().as_path(),
+        &app_config::StoreConfig {
+            mode: app_config::StoreMode::InMemory,
+            ..app_config::StoreConfig::default()
+        },
+        app_config::LegacyWhiteSource::UnavailableThisRun,
+    )
+    .expect("настройки в памяти")
+    .store;
+    let wiring = SettingsWiring {
+        store: store.clone(),
+        still_plan: StillPlanSettingsSource::default(),
+        flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable("в тесте журнал не подключён"),
+        scene_stream: None,
+    };
+    assert_eq!(
+        initial_context(Some(&wiring)).raw_scene,
+        RawSceneSwitch::Off,
+        "по умолчанию видео пишется как обычно"
+    );
+    assert_eq!(
+        initial_context(None).raw_scene,
+        RawSceneSwitch::Off,
+        "без настроек сцены нет"
+    );
+
+    store.apply(SettingChange::DebugRawScene(RawSceneSwitch::On));
+
+    assert_eq!(
+        initial_context(Some(&wiring)).raw_scene,
+        RawSceneSwitch::On,
+        "включённый тумблер доходит до службы видео с первого контекста"
+    );
+}
+
+#[test]
+fn the_initial_context_takes_the_launch_pin_over_the_chosen_raw_scene_switch() {
+    use crate::still_plan_settings::StillPlanSettingsSource;
+    use settings_contract::RawSceneSwitch;
+
+    let store_with_pin = |pin: RawSceneSwitch| {
+        app_config::SettingsStore::open(
+            std::env::temp_dir().as_path(),
+            &app_config::StoreConfig {
+                mode: app_config::StoreMode::InMemory,
+                launch_pins: app_config::LaunchPins {
+                    raw_scene: Some(pin),
+                    ..app_config::LaunchPins::default()
+                },
+                ..app_config::StoreConfig::default()
+            },
+            app_config::LegacyWhiteSource::UnavailableThisRun,
+        )
+        .expect("настройки в памяти")
+        .store
+    };
+    let wiring_over = |store: app_config::SettingsStore| SettingsWiring {
+        store,
+        still_plan: StillPlanSettingsSource::default(),
+        flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable("в тесте журнал не подключён"),
+        scene_stream: None,
+    };
+
+    let pinned_on = wiring_over(store_with_pin(RawSceneSwitch::On));
+    assert_eq!(
+        pinned_on.store.snapshot().settings.debug.raw_scene,
+        RawSceneSwitch::Off,
+        "выбор человека — выключено"
+    );
+    assert_eq!(
+        initial_context(Some(&pinned_on)).raw_scene,
+        RawSceneSwitch::On,
+        "закреп запуска доходит до службы видео"
+    );
+
+    let pinned_off = wiring_over(store_with_pin(RawSceneSwitch::Off));
+    pinned_off
+        .store
+        .apply(settings_contract::SettingChange::DebugRawScene(RawSceneSwitch::On));
+    assert_eq!(
+        initial_context(Some(&pinned_off)).raw_scene,
+        RawSceneSwitch::Off,
+        "закреп off прячет включённый человеком тумблер"
+    );
+}

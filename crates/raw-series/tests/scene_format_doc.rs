@@ -29,15 +29,14 @@ use camera_contract::three_a::{BurstId, PointRequestId, RequestOrigin};
 use common::{TestDir, calibrated_lens_shading, stream_passport};
 use raw_series::scene::synthetic::{SyntheticScenePlan, write_synthetic_scene};
 use raw_series::scene::{
-    AudioGap, AudioGapCause, AudioLine, AudioTimeSource, CameraLossBefore, ConfigFile, ConfigPart, DataSync,
-    GpuMemoryAtStart, JournalLink, ProfileName, SceneEnding, SceneFrameLine, SceneId, SceneManifest, SceneOutcome,
-    SceneStream, SegmentHeader, SegmentOpening,
+    CameraLossBefore, ConfigFile, ConfigPart, DataSync, FramesNotRecorded, JournalLink, KeptReason, MemoryKept,
+    MemoryOwner, ProfileName, RawResultRef, SceneEnding, SceneFrameLine, SceneId, SceneManifest, SceneMemory,
+    SceneOutcome, SceneStream, SegmentHeader, SegmentOpening, SensorKind, SensorReporting, WarmUpEnd,
 };
 use raw_series::stream_record::{LensShadingRecord, StreamPassportRecord};
-use raw_series::{FramesWriteMode, InterruptionCause, RegionKind, SeriesOrigin, SkipReason};
+use raw_series::{Checksum, FramesWriteMode, InterruptionCause, RegionKind, SeriesOrigin, SkipReason};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use shell_contract::audio_capture::{AudioActualBackend, AudioInputSource, AudioSampleEncoding};
 use shell_contract::clock::BoottimeNanos;
 
 /// Вид файла: заголовок раздела в `FORMAT.md` и хвост имени настоящего файла.
@@ -46,18 +45,17 @@ enum FileKind {
     Manifest,
     SegmentHeader,
     FrameIndex,
-    Gyro,
-    Gravity,
+    /// Файл любого датчика: у всех одни строки, поэтому раздел один.
+    SensorLines,
     Audio,
 }
 
 impl FileKind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::Manifest,
         Self::SegmentHeader,
         Self::FrameIndex,
-        Self::Gyro,
-        Self::Gravity,
+        Self::SensorLines,
         Self::Audio,
     ];
 
@@ -67,14 +65,17 @@ impl FileKind {
             Self::Manifest => "series.json",
             Self::SegmentHeader => "*.segment.json",
             Self::FrameIndex => "*.frames.jsonl",
-            Self::Gyro => "gyro.jsonl",
-            Self::Gravity => "gravity.jsonl",
+            Self::SensorLines => "<датчик>.jsonl",
             Self::Audio => "audio.jsonl",
         }
     }
 
+    /// Хвост имени настоящего файла. У датчиков имена разные, их находят по манифесту (`objects_of_kind`).
     fn file_suffix(self) -> &'static str {
-        self.section().trim_start_matches('*')
+        match self {
+            Self::SensorLines => ".jsonl",
+            other => other.section().trim_start_matches('*'),
+        }
     }
 }
 
@@ -136,6 +137,11 @@ macro_rules! every_variant {
     }};
 }
 
+#[path = "scene_format_doc/audio_samples.rs"]
+mod audio_samples;
+
+use audio_samples::audio_line_samples;
+
 fn interruption_causes() -> Vec<InterruptionCause> {
     every_variant!(InterruptionCause:
         InterruptionCause::CameraSwitched => InterruptionCause::CameraSwitched,
@@ -177,6 +183,7 @@ fn endings() -> Vec<SceneEnding> {
         SceneEnding::CameraInterrupted { .. } => SceneEnding::CameraInterrupted {
             cause: InterruptionCause::CameraDisconnected,
         },
+        SceneEnding::AppBackgrounded => SceneEnding::AppBackgrounded,
     );
     endings.extend(
         skip_reasons()
@@ -206,14 +213,78 @@ fn manifest_samples(base: &SceneManifest) -> Vec<Value> {
     for origin in origins {
         with(&|manifest| manifest.origin = origin.clone());
     }
-    let gpu_memory = every_variant!(GpuMemoryAtStart:
-        GpuMemoryAtStart::ResetBeforeFirstFrame => GpuMemoryAtStart::ResetBeforeFirstFrame,
-        GpuMemoryAtStart::NotReset => GpuMemoryAtStart::NotReset,
-        GpuMemoryAtStart::NotRecorded => GpuMemoryAtStart::NotRecorded,
+    let memories = every_variant!(SceneMemory:
+        SceneMemory::NotRecorded => SceneMemory::NotRecorded,
+        SceneMemory::Recorded { .. } => base.memory.clone(),
     );
-    for state in gpu_memory {
-        with(&|manifest| manifest.gpu_memory = state);
+    for memory in memories {
+        with(&|manifest| manifest.memory = memory.clone());
     }
+    let kept_reasons = every_variant!(KeptReason:
+        KeptReason::Input => KeptReason::Input,
+    );
+    for reason in kept_reasons {
+        with(&|manifest| {
+            manifest.memory = SceneMemory::Recorded {
+                reset: Vec::new(),
+                kept: vec![MemoryKept {
+                    owner: MemoryOwner::new("white").expect("владелец"),
+                    reason,
+                }],
+            };
+        });
+    }
+    let warm_up_ends = every_variant!(WarmUpEnd:
+        WarmUpEnd::Reached { .. } => base.warm_up.ends,
+        WarmUpEnd::NotReached => WarmUpEnd::NotReached,
+    );
+    for ends in warm_up_ends {
+        with(&|manifest| manifest.warm_up.ends = ends);
+    }
+    // Кадр в ссылках может быть и кадром второй камеры.
+    for stream in streams() {
+        with(&|manifest| {
+            if let SceneMemory::Recorded { reset, .. } = &mut manifest.memory {
+                reset[0].frame.stream = stream;
+            }
+            if let WarmUpEnd::Reached { frame } = &mut manifest.warm_up.ends {
+                frame.stream = stream;
+            }
+        });
+    }
+    let sensor_kinds = every_variant!(SensorKind:
+        SensorKind::Gyroscope => SensorKind::Gyroscope,
+        SensorKind::Gravity => SensorKind::Gravity,
+        SensorKind::Accelerometer => SensorKind::Accelerometer,
+        SensorKind::GyroscopeUncalibrated => SensorKind::GyroscopeUncalibrated,
+        SensorKind::AccelerometerUncalibrated => SensorKind::AccelerometerUncalibrated,
+        SensorKind::Vendor => SensorKind::Vendor,
+    );
+    for kind in sensor_kinds {
+        with(&|manifest| manifest.sensors[0].description.kind = kind);
+    }
+    let reportings = every_variant!(SensorReporting:
+        SensorReporting::Continuous => SensorReporting::Continuous,
+        SensorReporting::OnChange => SensorReporting::OnChange,
+        SensorReporting::OneShot => SensorReporting::OneShot,
+        SensorReporting::SpecialTrigger => SensorReporting::SpecialTrigger,
+        SensorReporting::Other { .. } => SensorReporting::Other { code: 7 },
+    );
+    for reporting in reportings {
+        with(&|manifest| manifest.sensors[0].description.reporting_mode = Some(reporting));
+    }
+    // Датчик, о котором платформа не сообщила ничего необязательного: в файле `null`, поля описаны.
+    with(&|manifest| {
+        let description = &mut manifest.sensors[0].description;
+        description.version = None;
+        description.max_range = None;
+        description.reporting_mode = None;
+        description.is_wake_up = None;
+        description.fifo_max_events = None;
+        description.fifo_reserved_events = None;
+    });
+    // Датчик, у которого скорость запроса не названа и потерь не было: поля `null` и нули тоже описаны.
+    with(&|manifest| manifest.sensors[0].description.requested_rate_hz = None);
     for ending in endings() {
         with(&|manifest| manifest.outcome = SceneOutcome::Ended { ending: ending.clone() });
     }
@@ -244,6 +315,7 @@ fn manifest_samples(base: &SceneManifest) -> Vec<Value> {
         ConfigPart::AppSettings => ConfigPart::AppSettings,
         ConfigPart::LaunchConfig => ConfigPart::LaunchConfig,
         ConfigPart::Look => ConfigPart::Look,
+        ConfigPart::White => ConfigPart::White,
         ConfigPart::DeviceProfile { .. } => ConfigPart::DeviceProfile { name: ProfileName::new("noise").expect("имя") },
     );
     with(&|manifest| {
@@ -268,14 +340,24 @@ fn openings() -> Vec<SegmentOpening> {
     let at = BoottimeNanos::from_nanos(1);
     let mut openings = every_variant!(SegmentOpening:
         SegmentOpening::StreamOpened => SegmentOpening::StreamOpened,
-        SegmentOpening::StreamChanged { .. } => SegmentOpening::StreamChanged { cause: InterruptionCause::CameraSwitched },
+        SegmentOpening::StreamChanged { .. } => SegmentOpening::StreamChanged {
+            cause: InterruptionCause::CameraSwitched,
+            frames_not_recorded_before: Some(FramesNotRecorded::new(
+                NonZeroU64::new(2).expect("два кадра"),
+                FrameSequence(40),
+                FrameSequence(41),
+            ).expect("пропуск")),
+        },
         SegmentOpening::Resumed { .. } => SegmentOpening::Resumed { paused_at: at, resumed_at: at },
         SegmentOpening::FileSizeLimit => SegmentOpening::FileSizeLimit,
     );
     openings.extend(
         interruption_causes()
             .into_iter()
-            .map(|cause| SegmentOpening::StreamChanged { cause }),
+            .map(|cause| SegmentOpening::StreamChanged {
+                cause,
+                frames_not_recorded_before: None,
+            }),
     );
     openings
 }
@@ -364,6 +446,19 @@ fn frame_line_samples(base: &SceneFrameLine) -> Vec<Value> {
         camera_loss_before,
         ..*base
     }));
+    // Кадр с полным ответом камеры и без него: поле `raw_result` есть не у каждой строки.
+    lines.push(SceneFrameLine {
+        raw_result: Some(RawResultRef {
+            offset: 0,
+            length: 1,
+            crc32c: Checksum(0),
+        }),
+        ..*base
+    });
+    lines.push(SceneFrameLine {
+        raw_result: None,
+        ..*base
+    });
     let missing = every_variant!(MissingCaptureMeta:
         MissingCaptureMeta::PairingTimedOut => MissingCaptureMeta::PairingTimedOut,
         MissingCaptureMeta::StreamStopped => MissingCaptureMeta::StreamStopped,
@@ -412,83 +507,26 @@ fn frame_line_samples(base: &SceneFrameLine) -> Vec<Value> {
         .collect()
 }
 
-/// Строки звука во всех видах: каждое кодирование, источник и причина дыры.
-fn audio_line_samples(recorded: &[AudioLine]) -> Vec<Value> {
-    let mut lines = Vec::new();
-    for line in recorded {
-        match line {
-            AudioLine::Opened { format } => {
-                let encodings = every_variant!(AudioSampleEncoding:
-                    AudioSampleEncoding::Pcm16Le => AudioSampleEncoding::Pcm16Le,
-                    AudioSampleEncoding::Pcm24PackedLe => AudioSampleEncoding::Pcm24PackedLe,
-                    AudioSampleEncoding::PcmFloatLe => AudioSampleEncoding::PcmFloatLe,
-                );
-                let backends = every_variant!(AudioActualBackend:
-                    AudioActualBackend::AAudioUnprocessed => AudioActualBackend::AAudioUnprocessed,
-                    AudioActualBackend::AudioRecordUnprocessed => AudioActualBackend::AudioRecordUnprocessed,
-                    AudioActualBackend::AudioRecordVoiceRecognition => AudioActualBackend::AudioRecordVoiceRecognition,
-                    AudioActualBackend::AudioRecordMic => AudioActualBackend::AudioRecordMic,
-                    AudioActualBackend::AudioRecordCamcorder => AudioActualBackend::AudioRecordCamcorder,
-                );
-                let sources = every_variant!(AudioInputSource:
-                    AudioInputSource::Auto => AudioInputSource::Auto,
-                    AudioInputSource::BuiltIn => AudioInputSource::BuiltIn,
-                    AudioInputSource::UsbC => AudioInputSource::UsbC,
-                    AudioInputSource::Bluetooth => AudioInputSource::Bluetooth,
-                );
-                let mut opened = |change: &dyn Fn(&mut raw_series::scene::AudioFormat)| {
-                    let mut format = *format;
-                    change(&mut format);
-                    lines.push(AudioLine::Opened { format });
-                };
-                encodings
-                    .iter()
-                    .for_each(|encoding| opened(&|format| format.encoding = *encoding));
-                backends
-                    .iter()
-                    .for_each(|backend| opened(&|format| format.backend = *backend));
-                sources
-                    .iter()
-                    .for_each(|source| opened(&|format| format.source = *source));
-            }
-            AudioLine::Block(block) => {
-                let time_sources = every_variant!(AudioTimeSource:
-                    AudioTimeSource::Platform => AudioTimeSource::Platform,
-                    AudioTimeSource::Extrapolated => AudioTimeSource::Extrapolated,
-                );
-                lines.extend(time_sources.into_iter().map(|time_source| {
-                    let mut block = *block;
-                    block.time_source = time_source;
-                    AudioLine::Block(block)
-                }));
-            }
-            AudioLine::Gap(_) => {
-                let causes = every_variant!(AudioGapCause:
-                    AudioGapCause::RecorderOverflow => AudioGapCause::RecorderOverflow,
-                    AudioGapCause::CaptureFailed { .. } => AudioGapCause::CaptureFailed { message: "отказ".to_owned() },
-                );
-                lines.extend(causes.into_iter().map(|cause| {
-                    AudioLine::Gap(AudioGap {
-                        cause,
-                        lost_frames: Some(1),
-                    })
-                }));
-            }
-        }
-    }
-    lines
-        .iter()
-        .map(|line| serde_json::to_value(line).expect("строка звука"))
-        .collect()
+/// Имена файлов датчиков настоящей сцены: берутся из манифеста, а не по хвосту имени.
+fn sensor_file_names(directory: &Path) -> BTreeSet<String> {
+    let text = std::fs::read_to_string(directory.join("series.json")).expect("манифест");
+    let manifest: SceneManifest = serde_json::from_str(&text).expect("разбор манифеста");
+    manifest.sensors.into_iter().map(|sensor| sensor.file).collect()
 }
 
 /// Все JSON-объекты файлов одного вида в каталоге настоящей сцены.
 fn objects_of_kind(directory: &Path, kind: FileKind) -> Vec<Value> {
     let mut objects = Vec::new();
+    let sensor_files = sensor_file_names(directory);
     for entry in std::fs::read_dir(directory).expect("каталог сцены") {
         let path = entry.expect("файл").path();
         let name = path.file_name().expect("имя").to_string_lossy().into_owned();
-        if !name.ends_with(kind.file_suffix()) {
+        let belongs = match kind {
+            FileKind::SensorLines => sensor_files.contains(&name),
+            // Файл звука — тоже `.jsonl`, но не датчик; у остальных видов хвост имени однозначен.
+            other => name.ends_with(other.file_suffix()) && !sensor_files.contains(&name),
+        };
+        if !belongs {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("текст");
@@ -524,10 +562,10 @@ fn written_by_code(directory: &Path, kind: FileKind) -> PathWords {
         FileKind::SegmentHeader => header_samples(&parse_all(&objects)[0]),
         FileKind::FrameIndex => frame_line_samples(&parse_all(&objects)[0]),
         FileKind::Audio => audio_line_samples(&parse_all(&objects)),
-        // Настоящая сцена содержит обе строки датчика: показание и потерю (гироскоп) — а гравитация пишется
-        // тем же кодом, поэтому её потеря собрана здесь.
-        FileKind::Gyro => Vec::new(),
-        FileKind::Gravity => vec![serde_json::json!({"event": "lost", "after": null, "before": 1, "samples": 1})],
+        // В настоящей сцене есть показания и потеря с числом; потеря без числа и до первого показания собрана тут.
+        FileKind::SensorLines => {
+            vec![serde_json::json!({"event": "lost", "after": null, "before": 1, "samples": null})]
+        }
     };
     objects.extend(variants);
     let mut found = PathWords::new();

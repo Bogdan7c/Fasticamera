@@ -9,6 +9,7 @@ use crate::scene::error::SceneReadError;
 use crate::scene::files::ScenePlace;
 use crate::scene::reader::{SceneCompletion, SceneWarning};
 use crate::scene::segment::{FrameSpan, SceneStream};
+use crate::scene::sensor::SensorKind;
 use crate::scene::sensor_line::SensorTrackSummary;
 
 /// Что делает сцену негодной.
@@ -40,6 +41,13 @@ pub enum SceneProblem {
     },
     /// Испорчен, обрезан или пропал файл.
     FileDamaged {
+        place: ScenePlace,
+        detail: String,
+    },
+    /// Испорчен или не лежит в файле полный ответ камеры на кадр (капля в `*.results.bin`).
+    RawResultDamaged {
+        stream: SceneStream,
+        frame: FrameIndex,
         place: ScenePlace,
         detail: String,
     },
@@ -75,8 +83,18 @@ pub enum SceneVerifyWarning {
     },
     /// Показания датчика вытеснены и названы.
     SensorSamplesLost {
-        file: &'static str,
+        file: String,
+        /// Сколько показаний потеряно по названным в строках потерь числам.
         samples: u64,
+        /// Сколько строк потерь; у потери с неизвестным числом показаний видна хотя бы она.
+        losses: u64,
+    },
+    /// Опись памяти называет кадр сброса, которого в сцене нет. Рендер сбрасывает память раньше, чем рекордер
+    /// записывает кадр, поэтому такой сброс — предупреждение: запись кадра могла не состояться (потеря рекордера),
+    /// а память чиста с начала сцены всё равно.
+    MemoryResetFrameNotInScene {
+        owner: String,
+        detail: String,
     },
     AudioGaps {
         gaps: u64,
@@ -109,6 +127,14 @@ pub struct StreamReport {
     pub first_damaged_frame: Option<FrameIndex>,
 }
 
+/// Один датчик в отчёте: что прочитано из его файла.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SensorReport {
+    pub file: String,
+    pub kind: SensorKind,
+    pub summary: SensorTrackSummary,
+}
+
 /// Отчёт о проверке сцены.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SceneVerifyReport {
@@ -116,8 +142,8 @@ pub struct SceneVerifyReport {
     pub scene_id: String,
     pub completion: SceneCompletion,
     pub streams: Vec<StreamReport>,
-    pub gyro: SensorTrackSummary,
-    pub gravity: SensorTrackSummary,
+    /// Датчики в порядке, в котором их отдаёт читатель.
+    pub sensors: Vec<SensorReport>,
     pub audio: AudioTrackSummary,
     pub problems: Vec<SceneProblem>,
     pub warnings: Vec<SceneVerifyWarning>,

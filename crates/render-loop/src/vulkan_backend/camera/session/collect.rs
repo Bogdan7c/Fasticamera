@@ -43,7 +43,12 @@ impl CameraSession {
                         Some(slot_frame) => {
                             // Сначала потребители (по ссылке), затем публикация: статистика уходит и ленте.
                             self.route_statistics(slot, &slot_frame, &statistics);
-                            if slot_frame.light.feeds_viewfinder_smoothing() {
+                            if !slot_frame.light.feeds_viewfinder_smoothing() {
+                                // Светодиод не питает сглаживание (см. `led_lit_frames_withheld_from_smoothing`).
+                            } else if self.scene.is_before_scene(slot_frame.identity.sequence) {
+                                // Кадр снят до границы сцены, а итог пришёл после сброса: память сцены его не видит.
+                                self.viewfinder.counters_mut().scene_statistics_before_reset_withheld += 1;
+                            } else {
                                 pipelines.note_denoise_awb_statistics(&statistics, slot_frame.luminance);
                             }
                             self.awb_feed.publish(slot_frame.identity, statistics);

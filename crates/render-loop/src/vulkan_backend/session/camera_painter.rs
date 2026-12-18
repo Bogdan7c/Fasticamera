@@ -192,6 +192,10 @@ impl super::AttachedDisplay {
             VideoProbeCommand::SetViewAssist(view) => session.set_video_view_assist(pipelines, view),
             VideoProbeCommand::SetLiveOrientation(orientation) => session.set_live_orientation(orientation),
             VideoProbeCommand::CaptureVideoStill(request) => session.capture_video_still(pipelines, request),
+            VideoProbeCommand::SceneBoundary { request, from_sequence } => {
+                session.arm_scene_boundary(request, from_sequence)
+            }
+            VideoProbeCommand::SceneFinished { request } => session.finish_scene(request),
         };
         memory.note(remembered, &outcome);
         outcome

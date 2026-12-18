@@ -9,9 +9,13 @@
 use serde::{Deserialize, Serialize};
 
 use super::audio_line::AudioTrackSummary;
+use super::camera_description::CameraDescriptionFile;
 use super::config_part::ConfigPart;
+use super::memory::SceneMemory;
 use super::segment::{SceneStream, SegmentFacts};
+use super::sensor::SensorDescriptor;
 use super::sensor_line::SensorTrackSummary;
+use super::warm_up::WarmUpRecord;
 use crate::manifest::{
     EnvironmentFacts, InterruptionCause, RecordingEnvironment, SeriesOrigin, SeriesStamp, SkipReason,
 };
@@ -69,20 +73,6 @@ pub struct SceneLimits {
     pub segment_bytes: u64,
 }
 
-/// Что было с памятью алгоритмов на видеокарте перед первым кадром сцены (FR63, E76).
-///
-/// Числа памяти на ПРОЦЕССОРЕ живут в журнале (E47), здесь о них ничего нет.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GpuMemoryAtStart {
-    /// История шумодава и опора совмещения сброшены перед первым кадром: повтор начинает так же, с нуля.
-    ResetBeforeFirstFrame,
-    /// Память не сбрасывали: первые кадры телефон считал с прошлым, которого в сцене нет.
-    NotReset,
-    /// Никто не записал (серия версии 1).
-    NotRecorded,
-}
-
 /// Почему сцена кончилась.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
@@ -106,6 +96,9 @@ pub enum SceneEnding {
     WriteFailed { message: String },
     /// Камера перестала отдавать кадры (забрало другое приложение, отключилась) и не вернулась.
     CameraInterrupted { cause: InterruptionCause },
+    /// Приложение ушло в фон, и запись пришлось остановить. Остановка не человеком и не сценарием, и камера
+    /// здесь ни при чём: ушло приложение, а не камера.
+    AppBackgrounded,
 }
 
 /// Исход сцены. Форма `{"state": …}` — та же, что у серии: по ней сценарий переноса узнаёт незакрытую.
@@ -170,6 +163,34 @@ pub struct SceneCounters {
     pub reader_pool_exhaustions: u64,
 }
 
+/// Счётчики сцены у читателя: «записаны итогом» отдельно от «итога нет» (нули оборванной сцены — не результат).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosingCounters {
+    /// Сцену закрыли итогом: счётчики посчитаны за всю сцену.
+    Recorded(SceneCounters),
+    /// Итога нет (оборванная сцена) или это серия версии 1: счётчиков сцены нет, нули выдумывать нельзя.
+    NotRecorded,
+}
+
+impl ClosingCounters {
+    /// Счётчики, если сцену закрыли итогом; `None` — итога нет (не путать с нулями).
+    pub fn recorded(self) -> Option<SceneCounters> {
+        match self {
+            Self::Recorded(counters) => Some(counters),
+            Self::NotRecorded => None,
+        }
+    }
+}
+
+/// Датчик в манифесте: файл, описание из платформы и итог по показаниям.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SensorTrackRecord {
+    /// Файл показаний в каталоге сцены.
+    pub file: String,
+    pub description: SensorDescriptor,
+    pub summary: SensorTrackSummary,
+}
+
 /// Манифест сцены.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneManifest {
@@ -185,7 +206,10 @@ pub struct SceneManifest {
     pub started: SeriesStamp,
     pub start_facts: EnvironmentFacts,
     pub limits: SceneLimits,
-    pub gpu_memory: GpuMemoryAtStart,
+    /// Разгон в начале сцены (FR85).
+    pub warm_up: WarmUpRecord,
+    /// Опись памяти алгоритмов на старте сцены (E99).
+    pub memory: SceneMemory,
     pub outcome: SceneOutcome,
     /// Факты в конце; `None`, пока сцена не закрыта.
     pub end_facts: Option<EnvironmentFacts>,
@@ -193,9 +217,11 @@ pub struct SceneManifest {
     pub counters: SceneCounters,
     /// Сегменты всех потоков: сначала основной, внутри потока — по порядку.
     pub segments: Vec<SegmentFacts>,
-    pub gyro: SensorTrackSummary,
-    pub gravity: SensorTrackSummary,
+    /// Датчики в том порядке, в котором их открывали; гироскоп и гравитация среди них.
+    pub sensors: Vec<SensorTrackRecord>,
     pub audio: AudioTrackSummary,
+    /// Описания камер целиком, по одному на камеру.
+    pub cameras: Vec<CameraDescriptionFile>,
     pub config: Vec<ConfigFile>,
     pub journal: JournalLink,
     /// Печати всех файлов, кроме манифеста (у него своя внутри), файлов кадров и звука: у тех суммы стоят

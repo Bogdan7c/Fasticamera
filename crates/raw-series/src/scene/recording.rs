@@ -5,7 +5,8 @@ use std::sync::Arc;
 use camera_contract::frame_passport::StreamPassport;
 
 use super::frame_line::CameraLossBefore;
-use super::manifest::{DataSync, GpuMemoryAtStart, JournalLink, SceneCounters, SceneEnding, SceneId, SceneLimits};
+use super::manifest::{DataSync, JournalLink, SceneCounters, SceneEnding, SceneId, SceneLimits};
+use super::warm_up::WarmUpPlan;
 use crate::events::FrameIndex;
 use crate::layout::{BufferLayout, RegionRequest};
 use crate::manifest::{EnvironmentFacts, RecordingEnvironment, SeriesOrigin, SeriesStamp};
@@ -22,7 +23,8 @@ pub struct SceneStart {
     pub started: SeriesStamp,
     pub start_facts: EnvironmentFacts,
     pub limits: SceneLimits,
-    pub gpu_memory: GpuMemoryAtStart,
+    /// Разгон, с которым идёт сцена (FR85): первые секунды её кадров помечены как набор памяти.
+    pub warm_up: WarmUpPlan,
 }
 
 /// Поток камеры, который начинает давать кадры.
@@ -41,6 +43,32 @@ pub struct SceneFrameHeader {
     pub frame: FrameHeader,
     /// Потеряла ли камера кадры прямо перед этим.
     pub camera_loss_before: CameraLossBefore,
+}
+
+/// Полный ответ камеры, который приходит вместе с кадром (E97). Внутренний словарь писателя: снаружи — два метода
+/// (`write_frame` и `write_frame_with_raw_result`), чтобы на месте вызова было видно, есть капля или нет.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum RawResultInput<'bytes> {
+    Absent,
+    Present(&'bytes [u8]),
+}
+
+/// Сколько места в сцене занято и сколько позволено: по этому приложение считает, сколько осталось писать.
+///
+/// «Занято» считается по тому же правилу, по которому писатель отвечает [`SceneFrameOutcome::SceneFull`]: это
+/// файлы кадров всех потоков. Файлы датчиков, звука, полных ответов камеры и описаний в предел не входят (их около
+/// процента от кадров), поэтому рассчитывать на них место не надо.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SceneCapacity {
+    pub limit_bytes: u64,
+    pub used_bytes: u64,
+}
+
+impl SceneCapacity {
+    /// Сколько байт кадров ещё поместится.
+    pub fn remaining_bytes(&self) -> u64 {
+        self.limit_bytes.saturating_sub(self.used_bytes)
+    }
 }
 
 /// Что стало с кадром.

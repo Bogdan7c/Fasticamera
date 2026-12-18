@@ -283,6 +283,9 @@ pub enum ScreenAction {
     // ----- Настройки приложения (16, решения 346–357). Значений экран не хранит: берёт из снимка. -----
     /// Новый снимок настроек (при старте и после каждого принятого изменения).
     SettingsFactsChanged(std::sync::Arc<settings_contract::SettingsSnapshot>),
+    /// Приложение сообщило, нужен ли значок «Debug»: по ДЕЙСТВУЮЩИМ тумблерам журнала и сцены (закреп запуска поверх
+    /// выбора человека), которых в снимке нет. Приходит вместе с первым снимком и при каждой смене.
+    DebugBadgeFactChanged(crate::settings_view::DebugBadgeVisibility),
     /// Владелец отверг изменение: на экране остаётся значение снимка, пользователь получает «отказ» хаптикой.
     SettingRejected(settings_contract::SettingRejected),
     /// При старте приложение вернуло запомненные поля съёмки (один раз).
@@ -300,6 +303,9 @@ pub enum ScreenAction {
     /// Касание строки «Clear Journals» на странице `Debug`: первое взводит подтверждение, второе в пределах срока
     /// отправляет приложению намерение очистки (`Effect::ClearFlightRecorderJournals`).
     ClearJournalsTapped,
+    /// Касание строки «Clear Scenes» на странице `Debug`: то же двойное касание, намерение —
+    /// `Effect::ClearRawScenes`. Взведённая «Clear Journals» при этом отпускается.
+    ClearScenesTapped,
     /// Приложение поставило запрос SAF-пикера в очередь и выдало ему монотонный номер.
     SafDirectoryRequestIssued {
         id: SafPickRequestId,

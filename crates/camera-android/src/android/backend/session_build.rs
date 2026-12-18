@@ -23,6 +23,7 @@ use crate::config::AndroidCameraConfig;
 use crate::cpu_access_probe::CpuAccessProbe;
 use crate::diagnostics::BackendDiagnostics;
 use crate::frame_rate_plan::{AeRangeFit, FrameRatePlan, plan_frame_rate};
+use crate::full_result::FullResultCopySwitch;
 use crate::request_origin::OriginTableCapacity;
 use crate::request_plan::{RequestInputs, plan_request, plan_session_parameters};
 use crate::result_routing::CaptureRole;
@@ -46,6 +47,8 @@ pub(super) struct SessionEnv<'a> {
     pub producer: &'a RawFrameProducer,
     pub cpu_probe: &'a CpuAccessProbe,
     pub retired_readers: &'a Arc<RetiredNdkReaders>,
+    /// Переключатель копии полного ответа камеры (сцена, E97): уходит в контекст колбэков результатов сессии.
+    pub full_result_copy: &'a FullResultCopySwitch,
 }
 
 /// Собранная сессия: сама сессия, контекст её состояния (бэкенд хранит его до конца жизни) и итог для движка.
@@ -135,7 +138,6 @@ pub(super) fn build_session(
         passport: Arc::new(passport),
         producer: env.producer.clone(),
         probe: env.cpu_probe.clone(),
-        cpu_access: env.config.raw_reader_cpu_access,
         diagnostics: Arc::clone(env.diagnostics),
         retirement: Arc::clone(env.retired_readers),
     })
@@ -156,6 +158,7 @@ pub(super) fn build_session(
             repeating_requests: env.config.repeating_stamp_history,
         },
         role,
+        full_result_copy: env.full_result_copy.clone(),
     };
     let (session, state_context) = ActiveSession::create(device, reader, &spec, env.events, env.diagnostics)?;
     tracing::info!(target: LOG_TARGET, camera = %stream.camera, ?mechanism, ?role, "сессия сконфигурирована");

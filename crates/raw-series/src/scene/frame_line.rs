@@ -45,6 +45,16 @@ impl CameraLossBefore {
     }
 }
 
+/// Где лежит полный ответ камеры на кадр: кусок файла `<сегмент>.results.bin` («капля», E97).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawResultRef {
+    /// Смещение капли в файле ответов сегмента.
+    pub offset: u64,
+    pub length: u64,
+    /// Сумма байт капли.
+    pub crc32c: Checksum,
+}
+
 /// Кадр в индексе.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SceneFrameLine {
@@ -61,6 +71,9 @@ pub struct SceneFrameLine {
     /// Сумма полезных байт.
     pub crc32c: Checksum,
     pub camera_loss_before: CameraLossBefore,
-    /// Полный ответ камеры на этот кадр.
+    /// Разобранный ответ камеры на этот кадр: поля, которые знает конвейер.
     pub capture: FrameCaptureMeta,
+    /// Ответ камеры целиком, как отдала платформа; поля нет, если капли у кадра нет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_result: Option<RawResultRef>,
 }

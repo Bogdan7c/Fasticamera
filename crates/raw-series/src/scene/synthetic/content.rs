@@ -24,13 +24,12 @@ use camera_contract::stream::{FrameRateMechanism, ReadoutAspect, TargetFrameRate
 use camera_contract::three_a::{AfState, LensState, RequestOrigin, SceneFlicker, ThreeAResultState};
 use shell_contract::audio_capture::{AudioActualBackend, AudioInputSource, AudioSampleEncoding};
 use shell_contract::clock::BoottimeNanos;
-use shell_contract::gravity::{GravitySample, GravityVector};
-use shell_contract::motion::{AngularVelocity, GyroSample};
 
 use crate::layout::{BufferLayout, RegionRequest};
 use crate::scene::audio_line::AudioFormat;
 use crate::scene::recording::StreamSource;
 use crate::scene::segment::SceneStream;
+use crate::scene::sensor::{SensorDescriptor, SensorKind, SensorReporting, SensorSample, SensorValues};
 
 /// Чёрный и белый уровни RAW10.
 const BLACK_LEVEL: u32 = 64;
@@ -232,28 +231,206 @@ fn sway(time_nanos: i64, period_nanos: i64) -> f32 {
     (1.0 - 4.0 * (phase - 0.5).abs()) as f32
 }
 
-/// Гироскоп: качания рукой вокруг трёх осей.
-pub(super) fn gyro_at(time_nanos: i64) -> GyroSample {
-    GyroSample {
+/// Числа показания; в генераторе их всегда меньше предела.
+#[expect(
+    clippy::expect_used,
+    reason = "литералы генератора: больше шестнадцати чисел — ошибка самого генератора"
+)]
+fn values(numbers: &[f32]) -> SensorValues {
+    SensorValues::from_slice(numbers).expect("в показании генератора не больше шестнадцати чисел")
+}
+
+/// Показание из трёх чисел.
+fn triple(time_nanos: i64, x: f32, y: f32, z: f32) -> SensorSample {
+    SensorSample {
         time: BoottimeNanos::from_nanos(time_nanos),
-        velocity: AngularVelocity {
-            x_rad_per_s: 0.12 * sway(time_nanos, 1_300_000_000),
-            y_rad_per_s: 0.08 * sway(time_nanos, 2_100_000_000),
-            z_rad_per_s: 0.02 * sway(time_nanos, 900_000_000),
-        },
+        values: SensorValues::triple(x, y, z),
     }
 }
 
-/// Гравитация: телефон в портрете, слегка покачивается.
-pub(super) fn gravity_at(time_nanos: i64) -> GravitySample {
-    GravitySample {
+/// Гироскоп: качания рукой вокруг трёх осей, рад/с.
+pub(super) fn gyro_at(time_nanos: i64) -> SensorSample {
+    triple(
+        time_nanos,
+        0.12 * sway(time_nanos, 1_300_000_000),
+        0.08 * sway(time_nanos, 2_100_000_000),
+        0.02 * sway(time_nanos, 900_000_000),
+    )
+}
+
+/// Гравитация: телефон в портрете, слегка покачивается, м/с².
+pub(super) fn gravity_at(time_nanos: i64) -> SensorSample {
+    triple(time_nanos, 0.3 * sway(time_nanos, 3_100_000_000), 9.8, 0.1)
+}
+
+/// Акселерометр: гравитация плюс дрожь руки, м/с².
+pub(super) fn accelerometer_at(time_nanos: i64) -> SensorSample {
+    triple(
+        time_nanos,
+        0.05 * sway(time_nanos, 410_000_000),
+        9.8 + 0.2 * sway(time_nanos, 530_000_000),
+        0.1 + 0.04 * sway(time_nanos, 290_000_000),
+    )
+}
+
+/// Необработанный гироскоп: те же качания плюс постоянное смещение нуля, затем сама оценка смещения.
+pub(super) fn gyro_uncalibrated_at(time_nanos: i64) -> SensorSample {
+    let bias = [0.003, -0.0015, 0.0007];
+    let calibrated = gyro_at(time_nanos);
+    let [x, y, z] = [0, 1, 2].map(|axis| calibrated.values.as_slice()[axis] + bias[axis]);
+    uncalibrated(time_nanos, [x, y, z], bias)
+}
+
+/// Необработанный акселерометр: ускорение плюс смещение нуля, затем оценка смещения.
+pub(super) fn accelerometer_uncalibrated_at(time_nanos: i64) -> SensorSample {
+    let bias = [0.02, 0.03, -0.01];
+    let calibrated = accelerometer_at(time_nanos);
+    let [x, y, z] = [0, 1, 2].map(|axis| calibrated.values.as_slice()[axis] + bias[axis]);
+    uncalibrated(time_nanos, [x, y, z], bias)
+}
+
+fn uncalibrated(time_nanos: i64, measured: [f32; 3], bias: [f32; 3]) -> SensorSample {
+    let numbers = [measured[0], measured[1], measured[2], bias[0], bias[1], bias[2]];
+    SensorSample {
         time: BoottimeNanos::from_nanos(time_nanos),
-        vector: GravityVector {
-            x: 0.3 * sway(time_nanos, 3_100_000_000),
-            y: 9.8,
-            z: 0.1,
-        },
+        // Шесть чисел всегда помещаются: предел — шестнадцать.
+        values: values(&numbers),
     }
+}
+
+/// Датчик света у задней камеры (производитель): освещённость и три цветовых канала. Меняется медленно.
+pub(super) fn rear_light_at(time_nanos: i64) -> SensorSample {
+    let level = 320.0 + 40.0 * sway(time_nanos, 2_700_000_000);
+    let numbers = [level, level * 0.9, level * 0.8, level * 0.6];
+    SensorSample {
+        time: BoottimeNanos::from_nanos(time_nanos),
+        values: values(&numbers),
+    }
+}
+
+/// Описание датчика, каким его отдала бы платформа.
+pub fn sensor_descriptor(kind: SensorKind, requested_rate_hz: Option<f32>) -> SensorDescriptor {
+    let (name, string_type, platform_type, value_count) = match kind {
+        SensorKind::Gyroscope => ("Синтетический гироскоп", "android.sensor.gyroscope", 4, 3),
+        SensorKind::Gravity => ("Синтетическая гравитация", "android.sensor.gravity", 9, 3),
+        SensorKind::Accelerometer => ("Синтетический акселерометр", "android.sensor.accelerometer", 1, 3),
+        SensorKind::GyroscopeUncalibrated => (
+            "Синтетический необработанный гироскоп",
+            "android.sensor.gyroscope_uncalibrated",
+            16,
+            6,
+        ),
+        SensorKind::AccelerometerUncalibrated => (
+            "Синтетический необработанный акселерометр",
+            "android.sensor.accelerometer_uncalibrated",
+            35,
+            6,
+        ),
+        SensorKind::Vendor => (
+            "Синтетический свет у задней камеры",
+            "com.synthetic.sensor.rear_light",
+            33_171_100,
+            4,
+        ),
+    };
+    SensorDescriptor {
+        kind,
+        name: name.to_owned(),
+        vendor: "Synthetic Devices".to_owned(),
+        platform_type,
+        platform_string_type: string_type.to_owned(),
+        // Датчик производителя «не сообщает» версию и предел, как NDK; остальные описаны полностью.
+        version: (kind != SensorKind::Vendor).then_some(1),
+        // Гравитация приложения вычислена, шаг у неё не сообщается (как в приложении); остальные описаны полностью.
+        resolution: (kind != SensorKind::Gravity).then_some(0.001_220_703_1),
+        max_range: (kind != SensorKind::Vendor).then_some(1_000.0),
+        min_delay_us: Some(2_500),
+        requested_rate_hz,
+        value_count,
+        reporting_mode: Some(if kind == SensorKind::Vendor {
+            SensorReporting::OnChange
+        } else {
+            SensorReporting::Continuous
+        }),
+        is_wake_up: Some(false),
+        fifo_max_events: (kind != SensorKind::Vendor).then_some(3_000),
+        fifo_reserved_events: Some(0),
+    }
+}
+
+/// Хвосты капель: слово из ключа сборки (тег), тип записи и число элементов. Раскладка — `FORMAT.md`.
+const BLOB_MAGIC: &[u8; 4] = b"FCMD";
+const BLOB_VERSION: u8 = 1;
+/// Типы записей капли.
+const TYPE_INT32: u8 = 1;
+const TYPE_FLOAT: u8 = 2;
+const TYPE_INT64: u8 = 3;
+const TYPE_RATIONAL: u8 = 5;
+
+/// Собирает каплю в документированной раскладке: заголовок и записи `(тег, тип, число элементов, байты)`.
+fn blob(entries: &[(u32, u8, u32, Vec<u8>)]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(BLOB_MAGIC);
+    bytes.extend_from_slice(&[BLOB_VERSION, 0, 0, 0]);
+    bytes.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (tag, entry_type, count, payload) in entries {
+        bytes.extend_from_slice(&tag.to_le_bytes());
+        bytes.push(*entry_type);
+        bytes.extend_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(payload);
+    }
+    bytes
+}
+
+fn int32_bytes(values: &[i32]) -> Vec<u8> {
+    values.iter().flat_map(|value| value.to_le_bytes()).collect()
+}
+
+fn float_bytes(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|value| value.to_le_bytes()).collect()
+}
+
+/// Полный ответ камеры на кадр: числа зависят от потока и номера, поэтому подмена капли другого кадра видна.
+pub fn raw_result_blob(stream: SceneStream, sequence: FrameSequence) -> Vec<u8> {
+    let salt = match stream {
+        SceneStream::Main => 0,
+        SceneStream::Secondary => 1,
+    };
+    let low = (sequence.0 & 0x7fff_ffff) as i32;
+    blob(&[
+        (0x0000_000f, TYPE_INT32, 1, int32_bytes(&[low + salt])),
+        (
+            0x0001_0004,
+            TYPE_INT64,
+            1,
+            (sequence.0 as i64 * 1_000 + i64::from(salt)).to_le_bytes().to_vec(),
+        ),
+        (
+            0x0001_0007,
+            TYPE_FLOAT,
+            2,
+            float_bytes(&[0.5 + salt as f32, 1.0e-3 * (low as f32)]),
+        ),
+        (0x8000_0001, TYPE_RATIONAL, 1, int32_bytes(&[low, 16])),
+        // Запись производителя: байты без смысла для нас, главное — что они доезжают целыми.
+        (0x8001_0002, 0, 5, vec![0xDE, 0xAD, 0xBE, 0xEF, salt as u8]),
+    ])
+}
+
+/// Описание камеры целиком: вид чуть богаче капли ответа, одно и то же для одного имени камеры.
+pub fn camera_description_blob(camera: &str) -> Vec<u8> {
+    let seed = camera.bytes().map(i32::from).sum::<i32>();
+    let features: Vec<i32> = (0..40).map(|index| seed * 31 + index).collect();
+    blob(&[
+        (0x0000_0001, TYPE_INT32, 40, int32_bytes(&features)),
+        (
+            0x0000_0002,
+            TYPE_FLOAT,
+            3,
+            float_bytes(&[5.59, 2.2, seed as f32 * 0.01]),
+        ),
+        (0x0000_0003, TYPE_RATIONAL, 2, int32_bytes(&[1, 2, 3, 4])),
+    ])
 }
 
 pub(super) fn audio_format() -> AudioFormat {

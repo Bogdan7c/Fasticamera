@@ -1,7 +1,7 @@
 //! Android-часть оболочки: JNI, NDK и потоки платформы.
 //!
 //! Весь `unsafe` crate-а — в safety-модулях с `// SAFETY:`: [`native_window`],
-//! `motion_event`, `sensor_thread`, `still_unsafe` (direct buffer и дескриптор снимка), `choreographer_thread`, `thermal_ffi`, `performance_hint_ffi`. Остальные модули безопасны
+//! `motion_event`, `sensor_thread` (датчики платформы и датчики сцены: список датчиков, описание датчика), `still_unsafe` (direct buffer и дескриптор снимка), `choreographer_thread`, `thermal_ffi`, `performance_hint_ffi`. Остальные модули безопасны
 //! (`power_sampler` — поток опроса батареи через JNI, `battery_state_reader` — лёгкое чтение состояния батареи, без `unsafe`).
 
 mod aaudio_capture;
@@ -17,6 +17,7 @@ mod natives;
 mod performance_hint_ffi;
 mod platform_calls;
 mod power_sampler;
+mod raw_sensors;
 mod runtime;
 mod saf_storage;
 mod sensor_thread;

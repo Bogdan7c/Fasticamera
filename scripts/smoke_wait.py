@@ -39,7 +39,6 @@ import smoke_checks_three_a
 import smoke_checks_glass
 import smoke_checks_saturation
 import smoke_checks_screen
-import smoke_checks_raw_series
 import smoke_checks_standby
 import smoke_checks_video_budget
 import smoke_checks_video_probe
@@ -221,7 +220,6 @@ CHECKS: dict[str, ScenarioCheck] = {
     "capture": ignoring_observations(smoke_checks_capture.check_capture),
     "standby": ignoring_observations(smoke_checks_standby.check_standby),
     "gpu-saturation-bench": ignoring_observations(smoke_checks_saturation.check_gpu_saturation_bench),
-    "raw-series": ignoring_observations(smoke_checks_raw_series.check_raw_series),
     "video-probe": ignoring_observations(smoke_checks_video_probe.check_video_probe),
     "video-record-matrix": ignoring_observations(smoke_checks_video_record.check_video_record_core),
     "video-record-pause-still": ignoring_observations(smoke_checks_video_record.check_video_record_core),
@@ -247,7 +245,6 @@ NOTES: dict[str, Callable[[dict], list[str]]] = {
     "capture": smoke_checks_capture.capture_notes,
     "standby": smoke_checks_standby.standby_notes,
     "gpu-saturation-bench": smoke_checks_saturation.saturation_notes,
-    "raw-series": smoke_checks_raw_series.raw_series_notes,
     "video-probe": smoke_checks_video_probe.video_probe_notes,
     "video-record-matrix": smoke_checks_video_record.video_record_core_notes,
     "video-record-pause-still": smoke_checks_video_record.video_record_core_notes,

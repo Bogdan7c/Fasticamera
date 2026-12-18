@@ -83,6 +83,7 @@ impl SecondaryCamera for AndroidCameraBackend {
             producer: secondary_producer,
             cpu_probe: &self.cpu_probe,
             retired_readers: &self.retired_readers,
+            full_result_copy: &self.full_result_copy,
         };
         match build_session(&env, device, stream, generation, CaptureRole::Secondary) {
             Ok(built) => {

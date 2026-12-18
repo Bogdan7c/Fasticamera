@@ -302,12 +302,19 @@ impl FlightRecorderLaunch {
     /// Желаемое состояние журнала. Каждое переопределение запуска (тумблер, слои, сетка) сильнее настройки
     /// владельца и действует независимо от остальных: можно задать только сетку, а слои оставить настройкам.
     /// Подробность сетки искажения (`warp_grid`) тоже независима: ни слой, ни сетка зон её не задают.
+    ///
+    /// Включённый тумблер «RAW Scene» включает журнал ВСЕГДА (FR43, FR70): сцена без журнала не сверяется с кадрами,
+    /// поэтому переопределение запуска `Off` его не выключает. Вызывающий передаёт настройки с ДЕЙСТВУЮЩИМ
+    /// тумблером сцены (закреп запуска `raw_scene` уже подставлен, см. `LaunchPins::debug_over`): тумблер, закреплённый
+    /// запуском в `off`, сцену не включает. `Off` по-прежнему сильнее тумблера «Flight Recorder» в настройках, а явное
+    /// `On` включает журнал и без сцены.
     pub fn desired_for(&self, settings: DebugSettings) -> JournalDesired {
-        let enabled = match self.launch_override {
-            Some(LaunchOverride::On) => true,
-            Some(LaunchOverride::Off) => false,
-            None => settings.flight_recorder.is_on(),
-        };
+        let enabled = settings.raw_scene.is_on()
+            || match self.launch_override {
+                Some(LaunchOverride::On) => true,
+                Some(LaunchOverride::Off) => false,
+                None => settings.flight_recorder.is_on(),
+            };
         if !enabled {
             return JournalDesired::disabled();
         }

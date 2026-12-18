@@ -127,6 +127,7 @@ fn the_debug_page_rows_come_in_the_decided_order() {
         labels,
         [
             "Flight Recorder",
+            "RAW Scene",
             "All Layers",
             "Processing & Zoom",
             "Speed & Encoder",
@@ -137,7 +138,8 @@ fn the_debug_page_rows_come_in_the_decided_order() {
             "Focus",
             "Full Warp Grid",
             "Summary Grid",
-            "Clear Journals"
+            "Clear Journals",
+            "Clear Scenes"
         ]
     );
 }

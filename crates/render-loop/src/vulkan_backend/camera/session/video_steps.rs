@@ -226,6 +226,10 @@ impl CameraSession {
         self.viewfinder
             .journal_mut()
             .note_zoom_applied(zoom_ratio_of(valid_area, screen_crop_rect));
+        // Граница RAW-сцены: первый кадр с номером не меньше `S` начинает память приёма заново ДО плана зума и подачи
+        // стабилизатору; хозяин отсчётов гироскопа сообщается стабилизатору перед каждой подачей. Стоит ДО
+        // ветки отладочного пути 06a: граница срабатывает и на нём.
+        self.scene_on_frame_received(lease.passport());
         let Some(chain_spec) = self.video_path.active_chain_spec() else {
             // Отладочный путь 06a: без варпа и стабилизации.
             self.video_path.set_current_frame_warp(None);
@@ -339,6 +343,8 @@ impl CameraSession {
             .unwrap_or_else(|| VideoPathController::fallback_facing(lease.passport().stream.camera.as_str()));
         let serial = self.tracker.next_serial();
         let (color_space, display_logical) = self.step_display;
+        // Граница RAW-сцены: память выдачи (шумодав, AE, расписание замеров) сбрасывается ДО решений этого кадра.
+        self.scene_before_frame_processing(pipelines, lease.passport());
         let prepared = self.prepare_isp_new(lease, serial, color_space, display_logical, now);
         let Prepared {
             content,

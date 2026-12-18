@@ -357,6 +357,7 @@ impl Stand {
             flight_recorder: fasticamera::flight_recorder::FlightRecorderLink::unavailable(
                 "в тесте журнал не подключён",
             ),
+            scene_stream: None,
         };
         let low_light_commands = Arc::new(Mutex::new(Vec::new()));
         let motion_cap_commands = Arc::new(Mutex::new(Vec::new()));

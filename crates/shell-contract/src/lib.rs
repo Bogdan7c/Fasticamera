@@ -19,6 +19,9 @@
 //! * [`operator_prompt`] — подсказка владельцу на экране (сигнал «сделай руками» вместо вибрации);
 //! * [`text_input`] — ввод короткого текста через системную клавиатуру (имя пресета, решение 197);
 //! * [`motion`] — гироскоп (кольцо последних секунд) и акселерометр для ориентации;
+//! * [`sensor_ring`] — кольцо отсчётов датчика с курсорами читателей и явным отчётом о потере (сцена RAW);
+//! * [`raw_sensor`] — датчики сцены: акселерометр 400 Гц, необработанные гироскоп и акселерометр, датчики
+//!   производителя, описание датчика из платформы, трейт `SceneSensorSource`;
 //! * [`vsync`] — тики vsync и линии кадра платформы (пейсинг рендера);
 //! * [`diagnostics`] — счётчики шва для smoke-проверок;
 //! * [`sync_fence`] — владение sync_fd: fence ожидания перед GPU и fence освобождения после GPU;
@@ -43,8 +46,10 @@ pub mod orientation;
 pub mod performance_hint;
 pub mod permission;
 pub mod power;
+pub mod raw_sensor;
 pub mod saf_storage;
 pub mod safe_area;
+pub mod sensor_ring;
 pub mod still_media;
 pub mod surface;
 pub mod sync_fence;

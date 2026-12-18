@@ -2,6 +2,9 @@
 
 Цепочка строится явными записями (см. ``flight_recorder_timeline``); неоднозначность и обрыв цепочки
 не угадываются, а выводятся громко в ``problems`` (код выхода 1).
+
+У журнала сцены (схема 2) видеофайла нет, времени в нём — тоже: кадр задаётся номером камеры (``--seq``,
+``locate_frame_by_seq``); у видео ``--seq`` тоже работает и находит кадр без пакета.
 """
 
 from __future__ import annotations
@@ -47,12 +50,12 @@ from flight_recorder_video import (
 INPUT_ROUNDING_TOLERANCE_US = 1
 
 
-def locate_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, file_time_s: float, window_ms: float) -> dict:
-    """Всё, что известно о кадре, который на ``file_time_s`` на экране плеера."""
-    file_time_us = round(file_time_s * 1_000_000)
-    result: dict = {
-        "file_time_s": file_time_s,
-        "file_time_us": file_time_us,
+def _empty_result(journal: Journal, window_ms: float) -> dict:
+    """Пустой ответ ``at``: общий вид и для поиска по времени файла, и для поиска по номеру кадра."""
+    return {
+        "file_time_s": None,
+        "file_time_us": None,
+        "requested_seq": None,
         "packet": None,
         "submit": None,
         "frame": None,
@@ -62,6 +65,17 @@ def locate_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, f
         "frame_png": None,
         "warnings": list(journal.warnings),
     }
+
+
+def locate_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, file_time_s: float, window_ms: float) -> dict:
+    """Всё, что известно о кадре, который на ``file_time_s`` на экране плеера."""
+    file_time_us = round(file_time_s * 1_000_000)
+    result = _empty_result(journal, window_ms)
+    result["file_time_s"] = file_time_s
+    result["file_time_us"] = file_time_us
+    if journal.is_scene:
+        result["problems"].append("журнал сцены: видеофайла и времени в нём нет, кадр задаётся номером камеры (--seq N)")
+        return result
     packet = timeline.packet_at_file_time(file_time_us, INPUT_ROUNDING_TOLERANCE_US)
     if packet is None:
         result["problems"].append(f"в журнале нет видеопакета на {file_time_s:.6f} с (раньше первого пакета или после конца видео)")
@@ -84,19 +98,46 @@ def locate_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, f
     if frame is None:
         result["problems"].append(f"подача pts_ns={submit.get('pts_ns')} не связана с кадром камеры (нет sensor_ns)")
         return _with_window(journal, timeline, result, window_ms, center_ns=packet["t"])
+    _describe_frame(journal, timeline, thresholds, result, frame, submit)
+    return _with_window(journal, timeline, result, window_ms, center_ns=frame.sensor_ns)
+
+
+def locate_frame_by_seq(journal: Journal, timeline: Timeline, thresholds: Thresholds, seq: int, window_ms: float) -> dict:
+    """Всё, что известно о кадре камеры с номером ``seq``: журнал сцены (видеофайла нет) или видео без пакета.
+
+    Подача в кодер берётся, если у кадра она одна принятая; у сцены её нет, и раздел «Speed & Encoder» не строится.
+    """
+    result = _empty_result(journal, window_ms)
+    result["requested_seq"] = seq
+    sensor_ns = timeline.seq_to_sensor_ns.get(seq)
+    frame = None if sensor_ns is None else timeline.frame(sensor_ns)
+    if frame is None:
+        result["problems"].append(f"в журнале нет кадра камеры с seq={seq} (записи camera_frame нет)")
+        return result
+    queued = [submit for submit in frame.submits if submit.get("outcome") == "queued"]
+    submit = queued[0] if len(queued) == 1 else None
+    result["submit"] = submit
+    _describe_frame(journal, timeline, thresholds, result, frame, submit)
+    return _with_window(journal, timeline, result, window_ms, center_ns=frame.sensor_ns)
+
+
+def _describe_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, result: dict, frame, submit: dict | None) -> None:
+    """Кладёт в ``result`` кадр и все его записи; ``submit`` — подача в кодер или ``None`` (сцена: кодера нет)."""
     census = census_untimed_presents(journal)
     denoise_index = DenoiseIndex(journal)
     three_a_index = ThreeAIndex(journal)
-    result["frame"] = {"seq": frame.seq, "sensor_ns": frame.sensor_ns, "submit_kind": submit.get("kind")}
+    result["frame"] = {"seq": frame.seq, "sensor_ns": frame.sensor_ns, "submit_kind": None if submit is None else submit.get("kind")}
     result["records"] = {
         "camera_frame": frame.camera_frame,
         "video_step": frame.video_steps,
         "video_step_gpu": frame.video_step_gpus,
         "encoder_submit": frame.submits,
-        "muxer_packet": timeline.packets_of_submit.get(id(submit), []),
+        "muxer_packet": [] if submit is None else timeline.packets_of_submit.get(id(submit), []),
         "screen": [_tick_with_present(timeline, census, tick) for tick in frame.shown_ticks],
         "shader_summary": _summary_digests(frame.shader_summaries, result["warnings"]),
-        "speed_encoder": speed_section_of_frame(SpeedIndex(journal, timeline, thresholds), frame, submit, result["problems"]),
+        "speed_encoder": None
+        if submit is None
+        else speed_section_of_frame(SpeedIndex(journal, timeline, thresholds), frame, submit, result["problems"]),
         "stabilization": stab_section_of_frame(StabIndex(journal), frame, thresholds),
         "denoise": denoise_section_of_frame(denoise_index, frame, thresholds),
         "processing": processing_section_of_frame(denoise_index, frame),
@@ -106,7 +147,6 @@ def locate_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, f
     }
     if frame.camera_frame is None:
         result["problems"].append("записи camera_frame для этого кадра нет")
-    return _with_window(journal, timeline, result, window_ms, center_ns=frame.sensor_ns)
 
 
 def _summary_digests(records: list[dict], warnings: list[str]) -> list[dict]:
@@ -175,7 +215,10 @@ def _brief(record: dict | None, keys: tuple[str, ...]) -> str:
 def render_at_text(result: dict, journal: Journal) -> str:
     lines: list[str] = []
     packet = result["packet"]
-    lines.append(f"Время в файле {result['file_time_s']:.6f} с ({result['file_time_us']} мкс)")
+    if result["requested_seq"] is not None:
+        lines.append(f"Кадр камеры seq={result['requested_seq']}" + (" (журнал сцены: видеофайла и времени в файле нет)" if journal.is_scene else ""))
+    elif result["file_time_s"] is not None:
+        lines.append(f"Время в файле {result['file_time_s']:.6f} с ({result['file_time_us']} мкс)")
     if packet is not None:
         lines.append(
             f"Пакет: file_pts_us={packet['file_pts_us']} raw_pts_us={packet['raw_pts_us']} "

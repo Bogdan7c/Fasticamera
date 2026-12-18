@@ -14,6 +14,7 @@
 //! * [`raw_format`] — формат RAW-буфера и мозаика (CFA, Bayer / Quad Bayer / RGBW, решение 10);
 //! * [`capabilities`] — что камера умеет: RAW-потоки, экспозиция, фокус, оптика, цвет,
 //!   уровни сенсора и вендорская обработка (инвариант 2 README);
+//! * [`raw_metadata`] — полный ответ камеры и полное описание камеры «каплей» (сцена, E97);
 //! * [`catalog`] — каталог видимых камер и привязка ролей;
 //! * [`stream`] — режим потока (формат, вырезка, частота) и то, как частота была достигнута;
 //! * [`control`] — намерения управления: шаблон запроса, ручная экспозиция и фокус;
@@ -52,6 +53,7 @@ pub mod lens_calibration;
 pub mod lens_echo;
 pub mod lens_shading;
 pub mod raw_format;
+pub mod raw_metadata;
 pub mod request_ticket;
 pub mod scene_change;
 pub mod sensor_cadence;

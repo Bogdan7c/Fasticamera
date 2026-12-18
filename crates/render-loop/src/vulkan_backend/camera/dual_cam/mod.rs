@@ -10,6 +10,7 @@ mod front_ring;
 mod import;
 mod paired;
 pub(super) mod pairing;
+mod scene_reset;
 mod secondary_isp;
 
 use std::sync::Arc;
@@ -137,6 +138,8 @@ pub(in crate::vulkan_backend::camera) struct DualCamCoordinator {
     context: GpuContext,
     /// Синхронные пары во взведённом видеопути (`None` — тик показа сам опрашивает фронталку).
     paired: Option<paired::PairedFronts>,
+    /// Граница RAW-сцены для памяти второй камеры (удержание белого), см. `scene_reset`.
+    scene_reset: scene_reset::SecondarySceneReset,
 }
 
 impl DualCamCoordinator {
@@ -189,6 +192,7 @@ impl DualCamCoordinator {
             primary_inactive_since_ns: None,
             context: context.clone(),
             paired: None,
+            scene_reset: scene_reset::SecondarySceneReset::default(),
         })
     }
 

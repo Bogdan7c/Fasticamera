@@ -9,6 +9,7 @@ use camera_contract::three_a::RequestOrigin;
 use super::error::SceneReadError;
 use super::files::ScenePlace;
 use super::frame_line::{CameraLossBefore, SceneFrameLine};
+use super::raw_result::RawResultBlob;
 use super::segment::{SceneStream, SegmentId};
 use crate::events::FrameIndex;
 use crate::frame_bytes_reader::{FrameBytesReadError, read_checked_bytes, split_into_regions};
@@ -28,6 +29,8 @@ pub struct SceneFrame {
     pub passport: RawFramePassport,
     pub camera_loss_before: CameraLossBefore,
     pub bytes: FrameBytes,
+    /// Ответ камеры целиком, как отдала платформа; `None` — у кадра его нет.
+    pub raw_result: Option<RawResultBlob>,
 }
 
 impl SceneFrame {

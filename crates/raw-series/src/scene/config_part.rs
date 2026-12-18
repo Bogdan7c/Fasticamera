@@ -53,6 +53,9 @@ pub enum ConfigPart {
     LaunchConfig,
     /// Значения вида картинки.
     Look,
+    /// Белое, с которым шла запись: значение, происхождение, режим слежения и правило возврата (FR86). Для порта
+    /// это вход, а не память: без него он получил бы другое белое на всю сцену.
+    White,
     /// Профиль устройства: шум, движение, виньетирование и подобное.
     DeviceProfile { name: ProfileName },
 }
@@ -64,6 +67,7 @@ impl fmt::Display for ConfigPart {
             Self::AppSettings => formatter.write_str("app-settings"),
             Self::LaunchConfig => formatter.write_str("launch-config"),
             Self::Look => formatter.write_str("look"),
+            Self::White => formatter.write_str("white"),
             Self::DeviceProfile { name } => write!(formatter, "device-profile-{}", name.as_str()),
         }
     }

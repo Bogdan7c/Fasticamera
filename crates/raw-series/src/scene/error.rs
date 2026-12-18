@@ -6,9 +6,12 @@ use std::path::PathBuf;
 use camera_contract::frame_passport::FrameSequence;
 use shell_contract::clock::BoottimeNanos;
 
+use super::camera_description::{CameraName, InvalidCameraName};
 use super::config_part::ConfigPart;
 use super::files::ScenePlace;
-use super::segment::SceneStream;
+use super::memory::{MemoryOwner, SceneFrameRef};
+use super::segment::{InvalidFramesNotRecorded, SceneStream};
+use super::sensor::{InvalidSensorDescriptor, SensorKind, SensorStreamId};
 use crate::error::SeriesReadError;
 use crate::events::FrameIndex;
 use crate::layout::LayoutError;
@@ -65,12 +68,51 @@ pub enum SceneWriteError {
         required: u64,
         used: u64,
     },
-    #[error("{file}: показание {got:?} не позже предыдущего {previous:?}: метки обязаны расти")]
+    #[error("датчик {sensor}: показание {got:?} не позже предыдущего {previous:?}: метки обязаны расти")]
     SensorOutOfOrder {
-        file: &'static str,
+        sensor: String,
         previous: BoottimeNanos,
         got: BoottimeNanos,
     },
+    #[error("датчик {sensor}: в показании {time:?} есть значение, которое не число")]
+    SensorValueNotFinite { sensor: String, time: BoottimeNanos },
+    #[error("датчик {sensor}: в показании {time:?} {got} чисел, а по описанию {expected}")]
+    SensorValueCountMismatch {
+        sensor: String,
+        expected: u8,
+        got: usize,
+        time: BoottimeNanos,
+    },
+    #[error("датчик {sensor}: потеря названа после {got:?}, а последнее записанное показание {recorded_last:?}")]
+    SensorLossAfterMismatch {
+        sensor: String,
+        recorded_last: Option<BoottimeNanos>,
+        got: Option<BoottimeNanos>,
+    },
+    #[error("датчик вида {kind:?} в сцене уже открыт")]
+    SensorAlreadyOpened { kind: SensorKind },
+    #[error("датчик с номером {id:?} в сцене не открывали")]
+    SensorNotOpened { id: SensorStreamId },
+    #[error("в сцене больше датчиков, чем можно пронумеровать")]
+    TooManySensors,
+    #[error("описание датчика не годится: {0}")]
+    InvalidSensor(#[from] InvalidSensorDescriptor),
+    #[error("выброшенные при смене потока кадры названы неверно: {0}")]
+    InvalidUnrecordedFrames(#[from] InvalidFramesNotRecorded),
+    #[error("владелец памяти «{owner}» уже есть в описи: у памяти одна строка")]
+    MemoryOwnerAlreadyRecorded { owner: MemoryOwner },
+    #[error("конец разгона уже отмечен")]
+    WarmUpEndAlreadyMarked,
+    #[error("кадр {frame:?} не записан: конец разгона можно отметить только на записанном кадре")]
+    WarmUpFrameNotWritten { frame: SceneFrameRef },
+    #[error("полный ответ камеры пуст: пустую каплю не записывают, кадр пишут без неё")]
+    RawResultEmpty,
+    #[error("описание камеры «{camera}» уже сохранено")]
+    CameraDescriptionAlreadyStored { camera: CameraName },
+    #[error("описание камеры «{camera}» пусто")]
+    CameraDescriptionEmpty { camera: CameraName },
+    #[error("{0}")]
+    InvalidCameraName(#[from] InvalidCameraName),
     #[error("блок звука до объявления формата")]
     AudioNotOpened,
     #[error("блок звука {actual_bytes} Б, а по формату {expected_bytes} Б")]
@@ -159,6 +201,22 @@ pub enum SceneReadError {
     FrameBufferSize { frame_bytes: u64, buffer_bytes: usize },
     #[error("в сцене нет файла «{name}»")]
     FileAbsent { name: String },
+    #[error("датчика с номером {id:?} в сцене нет")]
+    SensorAbsent { id: SensorStreamId },
+    #[error("описания камеры «{camera}» в сцене нет")]
+    CameraDescriptionAbsent { camera: String },
+    #[error("{place}: полный ответ камеры длиной {length} Б не лежит в файле ({file_bytes} Б)")]
+    RawResultOutsideFile {
+        place: ScenePlace,
+        length: u64,
+        file_bytes: u64,
+    },
+    #[error("{place}: полный ответ камеры повреждён: сумма {actual}, в индексе {expected}")]
+    RawResultDamaged {
+        place: ScenePlace,
+        expected: Checksum,
+        actual: Checksum,
+    },
 }
 
 impl SceneReadError {

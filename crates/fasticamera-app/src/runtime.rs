@@ -17,6 +17,8 @@ use crate::runtime_config::RuntimeConfig;
 /// отдельные экземпляры нужны тестам, чтобы проверять переходы состояния.
 pub struct NativeRuntime {
     config: OnceLock<RuntimeConfig>,
+    /// Текст конфига запуска как его прислал Kotlin: снимок конфигурации сцены хранит его дословно.
+    launch_config_json: OnceLock<String>,
     /// Журнал «чёрный ящик»: создаётся один раз вместе с конфигом и живёт весь процесс (служба, управляющий поток).
     /// Недоступный журнал (нет каталога, служба не создалась) — тоже значение: тумблер в настройках остаётся.
     flight_recorder: OnceLock<FlightRecorder>,
@@ -49,6 +51,7 @@ impl NativeRuntime {
     pub const fn new() -> Self {
         Self {
             config: OnceLock::new(),
+            launch_config_json: OnceLock::new(),
             flight_recorder: OnceLock::new(),
         }
     }
@@ -76,6 +79,8 @@ impl NativeRuntime {
         }
         match self.config.set(requested.clone()) {
             Ok(()) => {
+                // Текст сохраняется вместе с принятым конфигом (тот же «первый победил»).
+                let _already_set = self.launch_config_json.set(config_json.to_owned());
                 self.start_flight_recorder(&requested);
                 tracing::info!(
                     target: "fasticamera::runtime",
@@ -100,6 +105,11 @@ impl NativeRuntime {
     /// Принятый конфиг; `None` — `initialize` ещё не прошёл успешно.
     pub fn config(&self) -> Option<&RuntimeConfig> {
         self.config.get()
+    }
+
+    /// Текст принятого конфига запуска дословно; `None` — `initialize` ещё не прошёл успешно.
+    pub fn launch_config_json(&self) -> Option<&str> {
+        self.launch_config_json.get().map(String::as_str)
     }
 
     /// Создаёт журнал по принятому конфигу (один раз на процесс). Никогда не роняет запуск: отказ — недоступный журнал

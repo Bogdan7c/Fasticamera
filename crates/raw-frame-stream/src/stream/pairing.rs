@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::frame_passport::{FrameCaptureDetails, FrameCaptureMeta, FrameSequence, MissingCaptureMeta};
+use camera_contract::raw_metadata::FullCaptureResultHandle;
 
 use super::deferred::Deferred;
 use super::standby::StandbyResultStored;
@@ -54,7 +55,7 @@ impl HubState {
         if let Some(buffered) = paired_result {
             // Результат пришёл раньше кадра: кадр не ждал ни мгновения.
             self.accounting.note_pairing_wait_micros(0);
-            self.publish_paired(pending, buffered.details, deferred);
+            self.publish_paired(pending, buffered.details, buffered.full_result, deferred);
             return OfferOutcome::PublishedPaired;
         }
         self.pending.push_back(pending);
@@ -66,6 +67,7 @@ impl HubState {
         &mut self,
         epoch: StreamEpoch,
         details: FrameCaptureDetails,
+        full_result: Option<FullCaptureResultHandle>,
         now: Instant,
         deferred: &mut Deferred,
     ) -> ResultOutcome {
@@ -75,7 +77,7 @@ impl HubState {
                 StreamAccounting::bump(&self.accounting.stale_epoch_results);
                 return ResultOutcome::StaleEpoch;
             }
-            return match self.buffer_standby_result(epoch, details) {
+            return match self.buffer_standby_result(epoch, details, full_result) {
                 StandbyResultStored::Buffered => ResultOutcome::BufferedForStandby,
                 StandbyResultStored::WithoutTimestamp => ResultOutcome::WithoutTimestamp,
                 StandbyResultStored::NotStandby => ResultOutcome::StaleEpoch,
@@ -85,7 +87,7 @@ impl HubState {
             StreamAccounting::bump(&self.accounting.results_unpaired);
             return ResultOutcome::WithoutTimestamp;
         };
-        let outcome = self.pair_or_buffer_result(sensor_timestamp, details, now, deferred);
+        let outcome = self.pair_or_buffer_result(sensor_timestamp, details, full_result, now, deferred);
         self.expire_pending(now, deferred);
         outcome
     }
@@ -94,6 +96,7 @@ impl HubState {
         &mut self,
         sensor_timestamp: SensorTimestamp,
         details: FrameCaptureDetails,
+        full_result: Option<FullCaptureResultHandle>,
         now: Instant,
         deferred: &mut Deferred,
     ) -> ResultOutcome {
@@ -104,7 +107,7 @@ impl HubState {
         if let Some(pending) = waiting.and_then(|position| self.pending.remove(position)) {
             let waited = now.saturating_duration_since(pending.arrived_at);
             self.accounting.note_pairing_wait_micros(duration_micros(waited));
-            self.publish_paired(pending, details, deferred);
+            self.publish_paired(pending, details, full_result, deferred);
             return ResultOutcome::PairedWithFrame;
         }
         // Кадра ещё нет. Буфер ограничен: вытесняем старейший результат — его кадр так
@@ -117,6 +120,7 @@ impl HubState {
         self.buffered_results.push_back(BufferedResult {
             sensor_timestamp,
             details,
+            full_result,
         });
         ResultOutcome::Buffered
     }
@@ -144,13 +148,20 @@ impl HubState {
         }
     }
 
-    fn publish_paired(&mut self, pending: PendingFrame, details: FrameCaptureDetails, deferred: &mut Deferred) {
+    fn publish_paired(
+        &mut self,
+        pending: PendingFrame,
+        details: FrameCaptureDetails,
+        full_result: Option<FullCaptureResultHandle>,
+        deferred: &mut Deferred,
+    ) {
         StreamAccounting::bump(&self.accounting.frames_paired);
-        self.publish(pending, FrameCaptureMeta::Paired(details), deferred);
+        self.publish(pending, FrameCaptureMeta::Paired(details), full_result, deferred);
     }
 
     fn publish_missing(&mut self, pending: PendingFrame, reason: MissingCaptureMeta, deferred: &mut Deferred) {
-        self.publish(pending, FrameCaptureMeta::Missing { reason }, deferred);
+        // Без пары нет и полного ответа: чужой ответ кадру не подставляется (решение 42).
+        self.publish(pending, FrameCaptureMeta::Missing { reason }, None, deferred);
     }
 
     fn allocate_sequence(&mut self) -> FrameSequence {

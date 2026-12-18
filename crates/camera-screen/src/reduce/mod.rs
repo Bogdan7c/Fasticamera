@@ -96,6 +96,9 @@ mod scopes_tests;
 #[path = "sensors_tests.rs"]
 mod sensors_tests;
 #[cfg(test)]
+#[path = "settings_debug_scenes_tests.rs"]
+mod settings_debug_scenes_tests;
+#[cfg(test)]
 #[path = "settings_debug_tests.rs"]
 mod settings_debug_tests;
 #[cfg(test)]
@@ -119,6 +122,9 @@ mod video_horizon_tests;
 #[cfg(test)]
 #[path = "video_quick_ui_tests.rs"]
 mod video_quick_ui_tests;
+#[cfg(test)]
+#[path = "video_raw_scene_tests.rs"]
+mod video_raw_scene_tests;
 #[cfg(test)]
 #[path = "video_stabilization_notice_tests.rs"]
 mod video_stabilization_notice_tests;
@@ -159,6 +165,7 @@ use crate::action::ScreenAction;
 use crate::config::ScreenConfig;
 use crate::effect::Effect;
 use crate::outcome::{ActionOutcome, NoChangeReason, Rejection};
+use crate::settings_view::ClearTarget;
 use crate::state::ScreenState;
 
 /// Результат применения действия.
@@ -467,6 +474,7 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
             settings_video::release_unused_saf_tree(ctx);
             outcome
         }
+        ScreenAction::DebugBadgeFactChanged(visibility) => settings::on_debug_badge_changed(ctx, visibility),
         ScreenAction::SettingRejected(rejected) => settings::on_setting_rejected(ctx, rejected),
         ScreenAction::ShootingRestored(restored) => settings::on_shooting_restored(ctx, restored),
         ScreenAction::SettingsPagePushed(page) => settings::on_page_pushed(ctx, page),
@@ -475,7 +483,8 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::SettingsSliderKeyboardRequested(target) => {
             settings_video::on_slider_keyboard_requested(ctx, target)
         }
-        ScreenAction::ClearJournalsTapped => settings_debug::on_clear_journals_tapped(ctx),
+        ScreenAction::ClearJournalsTapped => settings_debug::on_clear_tapped(ctx, ClearTarget::Journals),
+        ScreenAction::ClearScenesTapped => settings_debug::on_clear_tapped(ctx, ClearTarget::Scenes),
         ScreenAction::SafPickerRequested(target) => settings_video::on_saf_picker_requested(ctx, target),
         ScreenAction::SafDirectoryRequestIssued { id, target } => {
             settings_video::on_saf_request_issued(ctx, id, target)

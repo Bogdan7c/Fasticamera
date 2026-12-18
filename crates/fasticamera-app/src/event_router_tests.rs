@@ -401,6 +401,7 @@ fn build_harness_with_settings(
         capture: crate::capture_backend::CaptureWiring::Fake,
         look: None,
         settings,
+        scene_recording: None,
     });
     Harness {
         router,

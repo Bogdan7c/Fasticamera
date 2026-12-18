@@ -1,9 +1,9 @@
-"""Чтение журнала чёрного ящика (JSON Lines, схема v1) с честной обработкой обрывов.
+"""Чтение журнала чёрного ящика (JSON Lines, схемы v1 и v2) с честной обработкой обрывов.
 
 Правила чтения (решения E7/E8 и бриф сессии 01):
   * обрезанная последняя строка (убитое приложение) — читаем всё до обрыва, предупреждаем «журнал оборван»;
   * нет записи ``footer`` — предупреждаем «журнал оборван (нет итога)»;
-  * ``schema`` не 1 — отказ (``JournalSchemaError``), а не попытка угадать формат;
+  * ``schema`` не 1 и не 2 — отказ (``JournalSchemaError``), а не попытка угадать формат;
   * неизвестный вид ``k`` или имя события не роняет разбор: запись сохраняется и считается в сводке;
   * записи с ``t`` раньше ``header.started_ns`` — предыстория (до нажатия «Запись»), помечаются.
 """
@@ -15,7 +15,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from flight_recorder_config import SUPPORTED_SCHEMA
+from flight_recorder_config import SUPPORTED_SCHEMAS
 
 # Виды записей схемы v1. Всё остальное — «неизвестный вид» (вперёд-совместимость): хранится и считается.
 KNOWN_KINDS = frozenset(
@@ -110,6 +110,17 @@ class Journal:
         return int_field(self.header, "started_ns")
 
     @property
+    def is_scene(self) -> bool:
+        """Журнал записи сцены (схема 2, ``header.mode = "scene"``): видеофайла у такой записи нет."""
+        return self.header.get("mode") == "scene"
+
+    @property
+    def scene_id(self) -> str | None:
+        """Номер сцены из ``header.scene.scene_id``; у журнала видео и при порче заголовка — ``None``."""
+        scene = self.header.get("scene")
+        return str_field(scene, "scene_id") if isinstance(scene, dict) else None
+
+    @property
     def is_complete(self) -> bool:
         """Есть итог (штатное завершение) и последняя строка не обрезана."""
         return self.footer is not None and not self.tail_truncated
@@ -157,8 +168,9 @@ def read_journal(path: Path) -> Journal:
     if header is None or header.get("k") != "header":
         raise JournalUnreadable(f"в {path} первая строка ({header_number}) не заголовок журнала")
     schema = header.get("schema")
-    if schema != SUPPORTED_SCHEMA:
-        raise JournalSchemaError(f"схема журнала {schema!r}; инструмент понимает только схему {SUPPORTED_SCHEMA}")
+    if schema not in SUPPORTED_SCHEMAS:
+        supported = ", ".join(str(version) for version in SUPPORTED_SCHEMAS)
+        raise JournalSchemaError(f"схема журнала {schema!r}; инструмент понимает схемы {supported}")
 
     journal = Journal(path=path, header=header, footer=None, records=[])
     last_number = numbered_lines[-1][0]

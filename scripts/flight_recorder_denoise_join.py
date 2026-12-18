@@ -51,7 +51,7 @@ FAILURE_CAUSES = frozenset({"processing_failed"})
 KNOWN_CAUSES = frozenset(
     {
         "seek", "reenabled", "lens_changed", "mode_changed", "stream_restarted", "returned_from_background", "surface_lost",
-        "processing_failed", "explicit", "recreated_new_extent", "recreated_after_vram_release",
+        "processing_failed", "explicit", "recreated_new_extent", "recreated_after_vram_release", "scene_start",
     }
 )
 

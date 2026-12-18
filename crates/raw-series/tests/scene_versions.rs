@@ -20,8 +20,8 @@ use common::*;
 use damage_support::*;
 use raw_series::scene::synthetic::SyntheticScenePlan;
 use raw_series::scene::{
-    GapKind, GpuMemoryAtStart, RecordingReport, SceneCompletion, SceneEnding, SceneItem, SceneReadError, SceneReader,
-    SceneStream, SegmentOpening, SensorLine, check_recording, verify_scene,
+    GapKind, RecordingReport, SceneCompletion, SceneEnding, SceneItem, SceneMemory, SceneReadError, SceneReader,
+    SceneStream, SceneWarmUp, SegmentOpening, SensorLine, check_recording, verify_scene,
 };
 use raw_series::{
     ClosingFacts, FORMAT_MARKER, FrameIndex, GyroPolicy, SeriesCompletion, SeriesManifest, SeriesReader,
@@ -62,7 +62,13 @@ fn every_v1_fixture_opens_as_a_one_segment_scene_with_the_same_frames_answers_an
         let facts = scene.facts().clone();
         assert_eq!(facts.format_version, 1, "{name}");
         assert_eq!(facts.scene_id, manifest.series_id.0, "{name}");
-        assert_eq!(facts.gpu_memory, GpuMemoryAtStart::NotRecorded, "{name}");
+        assert_eq!(facts.memory, SceneMemory::NotRecorded, "{name}");
+        assert_eq!(facts.warm_up, SceneWarmUp::NotRecorded, "{name}");
+        assert!(
+            facts.warm_up.has_useful_part(),
+            "{name}: серия без разгона целиком годна"
+        );
+        assert!(facts.cameras.is_empty(), "{name}");
         assert_eq!(facts.journal, None, "{name}: у серии журнала нет");
         assert_eq!(facts.limits, None, "{name}");
         assert!(facts.config.is_empty(), "{name}");

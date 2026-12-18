@@ -51,6 +51,7 @@ mod live_settings;
 mod reconcile;
 mod recovery;
 mod request_ticket;
+mod restart_stream;
 mod slow_pipeline;
 mod standby;
 mod three_a;

@@ -1,30 +1,13 @@
-//! Строки датчиков: `gyro.jsonl` и `gravity.jsonl`.
+//! Строки файлов датчиков: показание или явная потеря.
 //!
-//! Хозяин сырых отсчётов гироскопа и гравитации — сцена, а не журнал (E80): журнал отдаёт записи через
-//! очередь, которая при переполнении теряет их без указания времени, и видит только то, что взял
-//! стабилизатор. Здесь пишется всё, что пришло с датчика, а потеря — явная строка с местом.
+//! Хозяин сырых отсчётов датчиков — сцена, а не журнал (E80): журнал отдаёт записи через очередь, которая при
+//! переполнении теряет их без указания времени, и видит только то, что взял стабилизатор. Здесь пишется всё,
+//! что пришло с датчика, а потеря — явная строка с местом.
 
 use serde::{Deserialize, Serialize};
 use shell_contract::clock::BoottimeNanos;
-use shell_contract::gravity::GravitySample;
-use shell_contract::motion::GyroSample;
 
-/// Показание датчика, у которого есть время.
-pub trait TimedSample {
-    fn time(&self) -> BoottimeNanos;
-}
-
-impl TimedSample for GyroSample {
-    fn time(&self) -> BoottimeNanos {
-        self.time
-    }
-}
-
-impl TimedSample for GravitySample {
-    fn time(&self) -> BoottimeNanos {
-        self.time
-    }
-}
+use super::sensor::SensorSample;
 
 /// Потерянные показания: между какими моментами их нет.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,24 +16,24 @@ pub struct SensorLoss {
     pub after: Option<BoottimeNanos>,
     /// С какого момента показания снова идут: следующее целое — не раньше.
     pub before: BoottimeNanos,
-    /// Сколько показаний вытеснено.
-    pub samples: u64,
+    /// Сколько показаний вытеснено; `None` — платформа не сказала (переполнение очереди датчика числа не даёт).
+    pub samples: Option<u64>,
 }
 
 /// Строка файла датчика.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "event")]
-pub enum SensorLine<Sample> {
-    Sample(Sample),
+pub enum SensorLine {
+    Sample(SensorSample),
     Lost(SensorLoss),
 }
 
-impl<Sample: TimedSample> SensorLine<Sample> {
+impl SensorLine {
     /// Время, по которому упорядочен файл. У потери это момент, когда показания снова пошли: следующая за
     /// ней строка не раньше.
     pub(crate) fn order_key(&self) -> BoottimeNanos {
         match self {
-            Self::Sample(sample) => sample.time(),
+            Self::Sample(sample) => sample.time,
             Self::Lost(loss) => loss.before,
         }
     }
@@ -60,8 +43,10 @@ impl<Sample: TimedSample> SensorLine<Sample> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SensorTrackSummary {
     pub samples: u64,
-    /// Сколько показаний потеряно (сумма строк `lost`).
+    /// Сколько показаний потеряно (сумма названных чисел в строках `lost`; неназванные сюда не входят).
     pub lost_samples: u64,
+    /// Сколько было строк `lost`: потеря с неизвестным числом показаний виден хотя бы здесь.
+    pub loss_events: u64,
     pub first: Option<BoottimeNanos>,
     pub last: Option<BoottimeNanos>,
     /// Самая длинная пауза между соседними показаниями, нс.
@@ -70,11 +55,12 @@ pub struct SensorTrackSummary {
 
 impl SensorTrackSummary {
     /// Учитывает следующую строку. Порядок меток проверяет вызывающий.
-    pub(crate) fn observe<Sample: TimedSample>(&mut self, line: &SensorLine<Sample>) {
+    pub(crate) fn observe(&mut self, line: &SensorLine) {
         let time = match line {
-            SensorLine::Sample(sample) => sample.time(),
+            SensorLine::Sample(sample) => sample.time,
             SensorLine::Lost(loss) => {
-                self.lost_samples += loss.samples;
+                self.lost_samples += loss.samples.unwrap_or(0);
+                self.loss_events += 1;
                 return;
             }
         };

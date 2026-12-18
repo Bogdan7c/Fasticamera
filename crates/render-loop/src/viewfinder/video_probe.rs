@@ -17,6 +17,7 @@ use video_stabilization::{
     HorizonLevelingCropPolicy, OisCompensationMode, StabilizationLatencyBudgets, VideoOrientationHint, WarpGrid,
 };
 
+use super::scene_boundary::{SceneMemoryResetEvent, SceneRequestId, SceneSecondaryResetEvent};
 use super::video_path::{
     EncoderAttachRequest, NonMonotonicDrops, PausedOffset, RecordBoundary, VideoArmSpec, VideoPathPhase,
     VideoSpecMismatch,
@@ -216,6 +217,22 @@ pub enum VideoProbeCommand {
     SetLiveOrientation(VideoOrientationHint),
     /// Снять фото из активного `VideoFastIsp` без остановки записи и без смены режима сенсора.
     CaptureVideoStill(VideoStillRequest),
+    /// Граница начала RAW-сцены (E98): рендер сбросит память алгоритмов перед первым принятым кадром с номером не
+    /// меньше `from_sequence` (наш порядковый номер кадра потока, не метка времени). Ответ — сразу:
+    /// [`VideoProbeCommandOutcome::SceneBoundaryArmed`] или [`VideoProbeCommandOutcome::SceneBoundaryAlreadyPast`];
+    /// сам сброс — позже, событием [`VideoProbeCommandOutcome::SceneMemoryReset`]. Без взведённого видеопути — отказ.
+    /// От границы до [`Self::SceneFinished`] слой стабилизации сырые отсчёты гироскопа в журнал не пишет (E80).
+    SceneBoundary {
+        /// Номер запроса (выдаёт приложение).
+        request: SceneRequestId,
+        /// Номер кадра `S`, с которого начинается сцена.
+        from_sequence: u64,
+    },
+    /// Конец RAW-сцены: журнал снова пишет сырые отсчёты гироскопа. Рендер память на конце сцены не трогает.
+    SceneFinished {
+        /// Запрос, который начал сцену.
+        request: SceneRequestId,
+    },
 }
 
 /// Вид выполненной команды видеопути (хранится в журнале статуса потока).
@@ -230,6 +247,8 @@ pub enum VideoProbeCommandKind {
     SetViewAssist,
     SetLiveOrientation,
     CaptureVideoStill,
+    SceneBoundary,
+    SceneFinished,
 }
 
 impl VideoProbeCommand {
@@ -245,6 +264,8 @@ impl VideoProbeCommand {
             Self::SetViewAssist(_) => VideoProbeCommandKind::SetViewAssist,
             Self::SetLiveOrientation(_) => VideoProbeCommandKind::SetLiveOrientation,
             Self::CaptureVideoStill(_) => VideoProbeCommandKind::CaptureVideoStill,
+            Self::SceneBoundary { .. } => VideoProbeCommandKind::SceneBoundary,
+            Self::SceneFinished { .. } => VideoProbeCommandKind::SceneFinished,
         }
     }
 
@@ -274,7 +295,9 @@ impl VideoProbeCommand {
             | Self::Pause { .. }
             | Self::Resume { .. }
             | Self::SetViewAssist(_)
-            | Self::SetLiveOrientation(_) => VideoProbeCommandOutcome::Rejected {
+            | Self::SetLiveOrientation(_)
+            | Self::SceneBoundary { .. }
+            | Self::SceneFinished { .. } => VideoProbeCommandOutcome::Rejected {
                 reason: reason.to_owned(),
             },
         }
@@ -310,6 +333,49 @@ pub enum VideoProbeCommandOutcome {
     AttachCancelled,
     /// Кодер ждал другой формат, чем взведён: перенастройки нет, кодер не подключён.
     SpecMismatch(VideoSpecMismatch),
+    /// `SceneBoundary` принята: рендер ещё не получил ни одного кадра с номером не меньше `from_sequence`, граница
+    /// взведена. Сброс памяти — позже ([`Self::SceneMemoryReset`]). Заменяет прежнюю, ещё не сработавшую границу.
+    SceneBoundaryArmed {
+        /// Запрос, на который ответ.
+        request: SceneRequestId,
+        /// Номер кадра, с которого сработает сброс.
+        from_sequence: u64,
+    },
+    /// `SceneBoundary` опоздала: рендер уже принял кадр с номером не меньше `from_sequence`. Граница не взведена,
+    /// приложение выбирает новый номер впереди `last_processed`.
+    SceneBoundaryAlreadyPast {
+        /// Запрос, на который ответ.
+        request: SceneRequestId,
+        /// Номер последнего кадра, ПРИНЯТОГО рендером в видеошаг (имя `last_processed` из задания: это приём, а не
+        /// выдача из очереди `look-ahead`, которая идёт на глубину окна позже). Новая граница должна быть строго больше.
+        last_processed: u64,
+    },
+    /// `SceneFinished` или `SceneBoundary` не к месту: сцена не начата (нечего заканчивать) или уже идёт сцена другого
+    /// запроса. Различие в `why`; приложению обычно достаточно факта «ничего не изменилось».
+    SceneStateMismatch(SceneStateMismatch),
+    /// Событие, не ответ на команду: память алгоритмов сброшена на границе сцены. Придёт позже `SceneBoundaryArmed`
+    /// (когда рендер дошёл до кадра `S`) и в журнал команд как ответ на неё не засчитывается (`last` не затирает).
+    SceneMemoryReset(SceneMemoryResetEvent),
+    /// Событие, не ответ на команду: память второй камеры (`Dual-Cam`) сброшена перед её первым кадром сцены. Приходит
+    /// позже [`Self::SceneMemoryReset`] основной камеры, лежит в своём поле журнала команд.
+    SceneSecondaryMemoryReset(SceneSecondaryResetEvent),
+}
+
+/// Почему команда границы сцены не выполнена: состояние сцены в рендере не то, которого она ждала.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneStateMismatch {
+    /// `SceneFinished` без начатой сцены (границы не было или сцена уже закончена).
+    NoSceneToFinish,
+    /// `SceneFinished` другого запроса, чем тот, что начал идущую сцену.
+    FinishesAnotherRequest {
+        /// Запрос идущей сцены.
+        running: SceneRequestId,
+    },
+    /// `SceneBoundary`, пока сцена уже идёт (между сбросом и `SceneFinished`): вторая сцена внутри первой не бывает.
+    SceneAlreadyRunning {
+        /// Запрос идущей сцены.
+        running: SceneRequestId,
+    },
 }
 
 /// Запись об одной обработанной команде видеопробы.
@@ -342,6 +408,18 @@ pub struct VideoProbeCommandLog {
     pub attach_completions: u64,
     /// Итог ПОСЛЕДНЕГО завершившегося подключения кодера (`None` — ещё ни одного).
     pub last_attach_encoder: Option<VideoProbeCommandOutcome>,
+    /// Ответ на ПОСЛЕДНЮЮ команду границы сцены (`SceneBoundaryArmed`, `SceneBoundaryAlreadyPast`, отказ). Собственное
+    /// поле: `last` затирает любая другая команда, а приложению нужен именно ответ о границе. `None` — команд не было.
+    pub last_scene_boundary: Option<VideoProbeCommandOutcome>,
+    /// ПОСЛЕДНЕЕ событие сброса памяти на границе сцены. Приходит позже ответа на команду и `last` не затирает.
+    pub last_scene_memory_reset: Option<SceneMemoryResetEvent>,
+    /// ПОСЛЕДНЕЕ событие сброса памяти второй камеры на границе сцены (своё поле: оно приходит после основного и
+    /// не должно его затирать).
+    pub last_scene_secondary_memory_reset: Option<SceneSecondaryResetEvent>,
+    /// Сколько событий сброса памяти (основной и второй камеры) выдано на границах сцены за жизнь потока рендера.
+    pub scene_memory_resets: u64,
+    /// Сколько границ сцены опоздало (`SceneBoundaryAlreadyPast`).
+    pub scene_boundaries_already_past: u64,
 }
 
 impl VideoProbeCommandLog {
@@ -351,6 +429,17 @@ impl VideoProbeCommandLog {
         if outcome == VideoProbeCommandOutcome::AttachInFlight {
             return;
         }
+        // Событие сброса — не ответ на команду: свой счёт и своё поле, `last` и счётчики исходов не трогает.
+        if let VideoProbeCommandOutcome::SceneMemoryReset(event) = outcome {
+            self.scene_memory_resets += 1;
+            self.last_scene_memory_reset = Some(event);
+            return;
+        }
+        if let VideoProbeCommandOutcome::SceneSecondaryMemoryReset(event) = outcome {
+            self.scene_memory_resets += 1;
+            self.last_scene_secondary_memory_reset = Some(event);
+            return;
+        }
         match &outcome {
             VideoProbeCommandOutcome::Applied => self.applied += 1,
             VideoProbeCommandOutcome::DeferredWhileRecording => self.deferred_while_recording += 1,
@@ -358,13 +447,21 @@ impl VideoProbeCommandLog {
             VideoProbeCommandOutcome::NothingToDetach => self.nothing_to_detach += 1,
             VideoProbeCommandOutcome::Rejected { .. }
             | VideoProbeCommandOutcome::SpecMismatch(_)
-            | VideoProbeCommandOutcome::AttachCancelled => {
+            | VideoProbeCommandOutcome::AttachCancelled
+            | VideoProbeCommandOutcome::SceneStateMismatch(_) => {
                 self.rejected += 1;
             }
             VideoProbeCommandOutcome::Unsupported => self.unsupported += 1,
             VideoProbeCommandOutcome::EncoderLost(_) => self.encoder_lost += 1,
-            // Отсечён в начале функции.
-            VideoProbeCommandOutcome::AttachInFlight => {}
+            VideoProbeCommandOutcome::SceneBoundaryArmed { .. } => self.applied += 1,
+            VideoProbeCommandOutcome::SceneBoundaryAlreadyPast { .. } => self.scene_boundaries_already_past += 1,
+            // Отсечены в начале функции.
+            VideoProbeCommandOutcome::AttachInFlight
+            | VideoProbeCommandOutcome::SceneMemoryReset(_)
+            | VideoProbeCommandOutcome::SceneSecondaryMemoryReset(_) => {}
+        }
+        if kind == VideoProbeCommandKind::SceneBoundary {
+            self.last_scene_boundary = Some(outcome.clone());
         }
         if kind == VideoProbeCommandKind::CaptureVideoStill {
             self.last_capture_still = Some(outcome.clone());

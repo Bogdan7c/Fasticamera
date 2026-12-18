@@ -13,6 +13,7 @@ use crate::aids::{Aid, Haptics};
 use crate::debug::FlightRecorderSwitch;
 use crate::debug_grid::SummaryGridSetting;
 use crate::debug_layers::{DebugLayer, LayerSwitch};
+use crate::debug_raw_scene::RawSceneSwitch;
 use crate::debug_warp_grid::WarpGridSetting;
 use crate::denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseStrengthSetting,
@@ -26,7 +27,6 @@ use crate::metering_period::MeteringPeriod;
 use crate::photo::{DngModeSetting, FrontMirror, PhotoFormat};
 use crate::preserve::Preserve;
 use crate::quality::EncoderQuality;
-use crate::recorder::SeriesLength;
 use crate::timer::TimerSlotsDraft;
 use crate::video::{AutoLowLightFpsSetting, LockCameraSetting, MotionShutterCapSetting, VideoRecordSoundSetting};
 use crate::video_quick::VideoQuickChoice;
@@ -106,8 +106,6 @@ pub enum SettingItem {
     MeteringPeriod,
     /// Папка снимков.
     MediaFolder,
-    /// Длина серии записи RAW.
-    SeriesLength,
     /// Политика шумодава (Auto / Manual).
     DenoisePolicy,
     /// Пресет авто-политики шумодава (Balanced / Quality / Eco).
@@ -192,6 +190,9 @@ pub enum SettingItem {
     DebugSummaryGrid,
     /// Тумблер «Full Warp Grid»: подробность сетки искажения стабилизатора в журнале.
     DebugWarpGrid,
+    /// Тумблер «RAW Scene»: кнопка записи в режиме ВИДЕО снимает сцену вместо видео. Поток камеры пересобирается при
+    /// следующем взводе видео или закрытии настроек — это делает приложение (E100).
+    DebugRawScene,
 }
 
 impl SettingItem {
@@ -204,7 +205,6 @@ impl SettingItem {
             | Self::JpegQuality
             | Self::MirrorFront
             | Self::MediaFolder
-            | Self::SeriesLength
             | Self::DenoisePhotoMode => ApplyMoment::NextShot,
             Self::VideoResolution
             | Self::VideoFps
@@ -269,7 +269,8 @@ impl SettingItem {
             | Self::DebugAllLayers
             | Self::DebugLayer
             | Self::DebugSummaryGrid
-            | Self::DebugWarpGrid => ApplyMoment::Immediately,
+            | Self::DebugWarpGrid
+            | Self::DebugRawScene => ApplyMoment::Immediately,
         }
     }
 }
@@ -335,8 +336,6 @@ pub enum SettingChange {
     MeteringPeriod(MeteringPeriod),
     /// Папка снимков.
     MediaFolder(MediaFolder),
-    /// Длина серии записи RAW.
-    SeriesLength(SeriesLength),
     /// Политика шумодава (Auto / Manual).
     DenoisePolicy(DenoisePolicySetting),
     /// Пресет авто-политики шумодава.
@@ -433,6 +432,8 @@ pub enum SettingChange {
     DebugSummaryGrid(SummaryGridSetting),
     /// Подробность сетки искажения стабилизатора (сводка или полная сетка каждого кадра).
     DebugWarpGrid(WarpGridSetting),
+    /// Тумблер «RAW Scene».
+    DebugRawScene(RawSceneSwitch),
 }
 
 impl SettingChange {
@@ -468,7 +469,6 @@ impl SettingChange {
             Self::Metering(_) => SettingItem::Metering,
             Self::MeteringPeriod(_) => SettingItem::MeteringPeriod,
             Self::MediaFolder(_) => SettingItem::MediaFolder,
-            Self::SeriesLength(_) => SettingItem::SeriesLength,
             Self::DenoisePolicy(_) => SettingItem::DenoisePolicy,
             Self::DenoiseAutoPreset(_) => SettingItem::DenoiseAutoPreset,
             Self::DenoisePreviewMode(_) => SettingItem::DenoisePreviewMode,
@@ -514,6 +514,7 @@ impl SettingChange {
             Self::DebugLayer { .. } => SettingItem::DebugLayer,
             Self::DebugSummaryGrid(_) => SettingItem::DebugSummaryGrid,
             Self::DebugWarpGrid(_) => SettingItem::DebugWarpGrid,
+            Self::DebugRawScene(_) => SettingItem::DebugRawScene,
         }
     }
 }

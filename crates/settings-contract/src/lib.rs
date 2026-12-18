@@ -13,6 +13,7 @@ mod change;
 mod debug;
 mod debug_grid;
 mod debug_layers;
+mod debug_raw_scene;
 mod debug_warp_grid;
 mod denoise;
 mod exposure;
@@ -21,7 +22,6 @@ mod metering_period;
 mod photo;
 mod preserve;
 mod quality;
-mod recorder;
 mod settings;
 mod snapshot;
 mod timer;
@@ -39,6 +39,7 @@ pub use debug_grid::{
     SummaryGridSettingError,
 };
 pub use debug_layers::{DebugLayer, DebugLayerSelection, DebugLayerSet, LayerSwitch};
+pub use debug_raw_scene::RawSceneSwitch;
 pub use debug_warp_grid::WarpGridSetting;
 pub use denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseSettings,
@@ -58,7 +59,6 @@ pub use quality::{
     DEFAULT_ENCODER_QUALITY, EncoderQuality, EncoderQualityError, ExposureBiasError, ExposureBiasEv,
     MAX_ENCODER_QUALITY, MAX_EXPOSURE_BIAS_EV, MIN_ENCODER_QUALITY,
 };
-pub use recorder::{RecorderSettings, SeriesLength};
 pub use settings::AppSettings;
 pub use snapshot::{PersistenceState, SaveRefusal, SettingsGeneration, SettingsSnapshot, SettingsWarning};
 pub use timer::{ALLOWED_TIMER_SECONDS, TimerSeconds, TimerSecondsError, TimerSlots, TimerSlotsDraft, TimerSlotsError};

@@ -4,13 +4,30 @@ use serde::Serialize;
 
 use crate::config::JournalConfig;
 use crate::record::ThermalLevel;
-use crate::recording::{
-    AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, RecordingMode, SettingsSnapshot, VideoInfo,
-};
+use crate::recording::{AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, SettingsSnapshot, VideoInfo};
 use crate::summary::JournalSummaryGrid;
 
 /// Версия схемы файла. Менять нельзя без решения владельца плана.
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+///
+/// Схема 2 (sim-04): заголовок получил вид записи `mode = "scene"` с блоком `scene` вместо `video`, а словарь — события
+/// сцены (`scene_started`, `scene_warm_up_ended`, `scene_frame_not_recorded`, `scene_frames_discarded`, `scene_ended`,
+/// `memory_reset`) и причину
+/// сброса шумодава `scene_start`. Записи видео остались прежними; инструмент на ПК читает схемы 1 и 2.
+pub(crate) const SCHEMA_VERSION: u32 = 2;
+
+/// Вид записи в заголовке (`header.mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HeaderMode {
+    Video,
+    Scene,
+}
+
+/// Блок `header.scene`: только у записи сцены.
+#[derive(Debug, Serialize)]
+pub(crate) struct SceneHeader<'a> {
+    pub scene_id: &'a str,
+}
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Header<'a> {
@@ -18,8 +35,13 @@ pub(crate) struct Header<'a> {
     pub schema: u32,
     pub app: &'a AppInfo,
     pub device: &'a DeviceInfo,
-    pub mode: RecordingMode,
-    pub video: &'a VideoInfo,
+    pub mode: HeaderMode,
+    /// Описание видеофайла; только у записи видео (место и порядок ключа у видео прежние).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<&'a VideoInfo>,
+    /// Описание сцены; только у записи сцены.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene: Option<SceneHeader<'a>>,
     /// Имена слоёв, включённых на эту запись (E14); основа не числится.
     pub layers: Vec<&'static str>,
     /// Сетка зон сводок шейдеров, зафиксированная на эту запись (дополнение схемы 1: версия не меняется).

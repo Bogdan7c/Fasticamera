@@ -213,6 +213,12 @@ impl StatisticsSchedule {
         }
     }
 
+    /// Начало RAW-сцены (E99): счётчик периода начинается заново, как на новом потоке, — первый кадр сцены обязан дать
+    /// статистику при любом периоде. Установившийся период (настройка «Metering Rate») и счётчики диагностики остаются.
+    pub fn restart_for_scene_start(&mut self) {
+        self.period.restart();
+    }
+
     /// Новый поток камеры — расписание начинается заново (первый кадр обязан дать статистику).
     fn follow_stream(&mut self, passport: &RawFramePassport) {
         if self

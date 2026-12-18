@@ -27,9 +27,7 @@ use crate::flight_recorder::{FlightRecorderConfigError, FlightRecorderLaunch, Fl
 use crate::gpu_config::GpuConfig;
 use crate::photo_config::{PhotoConfig, PhotoConfigError};
 use crate::scenario::ScenarioConfig;
-#[cfg(feature = "raw-series")]
-use crate::series_recording::config::show_recorder_rows;
-use crate::series_recording::config::{RawSeriesConfigError, RawSeriesSection, SectionPresence, check_consistency};
+use crate::scene_recording::{RawSceneConfigError, RawSceneSection};
 
 /// Тип сборки APK (`BuildConfig.BUILD_TYPE` на стороне Kotlin).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,8 +35,6 @@ use crate::series_recording::config::{RawSeriesConfigError, RawSeriesSection, Se
 pub enum BuildType {
     Debug,
     Release,
-    /// Сборка REC (denoise 01): как release, плюс запись серий RAW (cargo-фича `raw-series`).
-    Rec,
 }
 
 /// Фильтр логов в синтаксисе `tracing_subscriber::filter::Targets`:
@@ -128,12 +124,12 @@ struct RuntimeConfigJson {
     /// Приёмка на телефоне (`device-smoke.sh`) включает `in_memory` параметром запуска `settings_memory none`.
     #[serde(default)]
     app_config: StoreConfig,
-    /// Запись серий RAW (только сборка REC, denoise 01): каталог и параметры рекордера.
-    #[serde(default)]
-    raw_series: Option<RawSeriesSection>,
     /// Журнал «чёрный ящик» (план `flight-recorder`): каталог, переопределения и переопределение тумблера запуска.
     #[serde(default)]
     flight_recorder: FlightRecorderSection,
+    /// Запись RAW-сцен (sim-04): каталог, рекордер, граница с рендером. Тумблер — в настройках пользователя.
+    #[serde(default)]
+    raw_scene: RawSceneSection,
 }
 
 /// Проверенный конфиг нативной части.
@@ -153,35 +149,14 @@ pub struct RuntimeConfig {
     photo: PhotoConfig,
     look_presets: PresetStoreConfig,
     app_config: StoreConfig,
-    raw_series: Option<RawSeriesSection>,
     flight_recorder: FlightRecorderLaunch,
+    raw_scene: RawSceneSection,
 }
 
 impl RuntimeConfig {
     /// Разбирает JSON вида `{"build_type":"debug","log_filter":"debug"}`.
     pub fn from_json(config_json: &str) -> Result<Self, ConfigError> {
-        #[cfg_attr(
-            not(feature = "raw-series"),
-            expect(
-                unused_mut,
-                reason = "флаг строки рекордера ставится только в сборке с фичей raw-series"
-            )
-        )]
-        let mut parsed: RuntimeConfigJson = serde_json::from_str(config_json)?;
-        // Сборка REC ⇔ секция `raw_series` ⇔ чтение буфера процессором: рассогласование отвергает запуск с названием поля.
-        let section = if parsed.raw_series.is_some() {
-            SectionPresence::Present
-        } else {
-            SectionPresence::Absent
-        };
-        check_consistency(parsed.build_type, section, parsed.camera.android.raw_reader_cpu_access)?;
-        #[cfg(feature = "raw-series")]
-        if let Some(raw_series) = &parsed.raw_series {
-            raw_series.validate()?;
-            raw_series.validate_against_screen(parsed.camera_screen.screen.capture.capture_timeout_ms)?;
-            // Строка «Длина серии» есть только в REC (решение владельца): флаг ставит Rust, а не Kotlin.
-            show_recorder_rows(&mut parsed.camera_screen.screen);
-        }
+        let parsed: RuntimeConfigJson = serde_json::from_str(config_json)?;
         let validated_shell = parsed.shell.validate()?;
         // Пороги политики проверяет её конструктор; здесь — та же проверка заранее, чтобы
         // неверный конфиг отвергался целиком при initialize, а не позже при установке.
@@ -209,6 +184,8 @@ impl RuntimeConfig {
         parsed.device.validate()?;
         // Журнал «чёрный ящик»: неверное значение отвергает запуск с именем поля, а не молча отключает журнал.
         let flight_recorder = parsed.flight_recorder.validate()?;
+        // Запись сцен: нулевые сроки и неверный конфиг рекордера отвергают запуск с именем поля.
+        parsed.raw_scene.validate()?;
         // Сетки, которые предлагает страница Debug, против предела журнала: конфиги двух crate-ов.
         flight_recorder.check_summary_grid_choices(&parsed.camera_screen.screen.settings_page.summary_grid_choices)?;
         // Имена и значения встроенных пресетов проверяются здесь, а не при открытии файла: опечатка в конфиге
@@ -252,9 +229,14 @@ impl RuntimeConfig {
             photo: parsed.photo,
             look_presets: parsed.look_presets,
             app_config: parsed.app_config,
-            raw_series: parsed.raw_series,
             flight_recorder,
+            raw_scene: parsed.raw_scene,
         })
+    }
+
+    /// Настройки записи RAW-сцен (каталог, рекордер, граница с рендером).
+    pub fn raw_scene(&self) -> &RawSceneSection {
+        &self.raw_scene
     }
 
     pub fn build_type(&self) -> BuildType {
@@ -334,11 +316,6 @@ impl RuntimeConfig {
         &self.flight_recorder
     }
 
-    /// Секция записи серий RAW (`None` — не REC).
-    pub fn raw_series(&self) -> Option<&RawSeriesSection> {
-        self.raw_series.as_ref()
-    }
-
     /// Режим validation слоя Vulkan: секция `gpu` с учётом типа сборки.
     pub fn validation_mode(&self) -> gpu_vulkan::validation::ValidationMode {
         self.gpu.validation_mode(self.build_type)
@@ -380,10 +357,10 @@ pub enum ConfigError {
     LookPresets(#[from] look_presets::ConfigError),
     #[error("app_config: {0}")]
     AppConfig(#[from] app_config::ConfigError),
-    #[error("запись серий RAW (raw_series): {0}")]
-    RawSeries(#[from] RawSeriesConfigError),
     #[error("{0}")]
     FlightRecorder(#[from] FlightRecorderConfigError),
+    #[error("неверные настройки RAW-сцен (raw_scene): {0}")]
+    RawScene(#[from] RawSceneConfigError),
     #[error(
         "render.release_receipt_budget_ms ({render_budget_ms}) должен быть меньше shell.surface_release_timeout_ms ({shell_timeout_ms})"
     )]
@@ -394,11 +371,11 @@ pub enum ConfigError {
 }
 
 #[cfg(test)]
+#[path = "runtime_config_build_type_tests.rs"]
+mod build_type_tests;
+#[cfg(test)]
 #[path = "runtime_config_photo_tests.rs"]
 mod photo_tests;
-#[cfg(test)]
-#[path = "runtime_config_raw_series_tests.rs"]
-mod raw_series_tests;
 
 #[cfg(test)]
 #[path = "runtime_config_flight_recorder_tests.rs"]

@@ -48,9 +48,11 @@ mod ingest_gates;
 mod journal_hooks;
 mod journal_tape;
 mod orientation_control;
+mod scene_start;
 mod sensor_start;
 mod timing_memory;
 
+pub(in crate::vulkan_backend::camera) use self::journal_tape::GyroSamplesJournaling;
 pub(in crate::vulkan_backend::camera) use self::orientation_control::LiveOrientationOutcome;
 
 /// Запас окон кадров сверх глубины look-ahead: кадры шагов в полёте и очередь (раньше жёсткие 16 при глубине до 8).

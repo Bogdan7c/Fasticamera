@@ -539,7 +539,8 @@ fn vocabulary_labels_are_the_exact_wire_names() {
             DenoiseResetCause::ProcessingFailed,
             DenoiseResetCause::Explicit,
             DenoiseResetCause::RecreatedNewExtent,
-            DenoiseResetCause::RecreatedAfterVramRelease
+            DenoiseResetCause::RecreatedAfterVramRelease,
+            DenoiseResetCause::SceneStart
         ]),
         [
             "seek",
@@ -552,7 +553,8 @@ fn vocabulary_labels_are_the_exact_wire_names() {
             "processing_failed",
             "explicit",
             "recreated_new_extent",
-            "recreated_after_vram_release"
+            "recreated_after_vram_release",
+            "scene_start"
         ]
     );
     assert_eq!(

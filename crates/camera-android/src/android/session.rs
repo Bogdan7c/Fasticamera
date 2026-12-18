@@ -32,6 +32,7 @@ use raw_frame_stream::RawFrameProducer;
 use crate::companion_negotiation::{AttemptError, negotiate_session};
 use crate::companion_stream::{CompanionStreamSpec, CompanionStreamStatus, CompanionUnavailableReason};
 use crate::diagnostics::BackendDiagnostics;
+use crate::full_result::FullResultCopySwitch;
 use crate::request_origin::{OriginTableCapacity, RequestKey, RequestOriginTable};
 use crate::request_plan::{RequestPlan, apply_entries};
 use crate::result_routing::{CaptureRole, ResultRouting};
@@ -107,6 +108,8 @@ pub(super) struct SessionSpec<'a> {
     pub origin_capacity: OriginTableCapacity,
     /// Начальная роль сессии: основная (результаты движку) или тёплая в ячейке (13b).
     pub role: CaptureRole,
+    /// Переключатель копии полного ответа камеры (сцена, E97): колбэки результатов читают его на каждый кадр.
+    pub full_result_copy: FullResultCopySwitch,
 }
 
 /// Один запрос для разовой отправки: готовый план и происхождение, которым пометятся его результаты.
@@ -147,6 +150,7 @@ impl ActiveSession {
             role: spec.role,
             frame_number_window: spec.frame_number_window,
             origin_capacity: spec.origin_capacity,
+            full_result_copy: spec.full_result_copy.clone(),
         }));
         let state_callbacks = ndk::ACameraCaptureSession_stateCallbacks {
             context: state_context.as_callback_context(),

@@ -65,6 +65,7 @@ fn video_facts(recording_state: RecordingState) -> VideoFacts {
         video_still_in_flight: false,
         assistant_overlays: VideoAssistantFlags::default(),
         active_torch: None,
+        ..VideoFacts::default()
     }
 }
 

@@ -312,3 +312,50 @@ fn a_lens_switch_restarts_the_rest_timer() {
         .expect("план");
     assert_eq!(selected.kind, PlanKind::Wide, "новая камера начинает с широкого плана");
 }
+
+/// Начало RAW-сцены (E99): после сброса покоя автомат ведёт себя как свежий — чёткий план, набранный до сцены, уходит,
+/// а покой отсчитывается с нуля; счётчик смен (диагностика) остаётся.
+#[test]
+fn a_scene_start_forgets_the_rest_and_counts_it_again_from_zero() {
+    let mut phone = selector((1920, 1080));
+    for frame in 0..40 {
+        select(&mut phone, frame, 2.0);
+    }
+    assert_eq!(
+        select(&mut phone, 40, 2.0).kind,
+        PlanKind::Sharp,
+        "до сцены чёткий план набран"
+    );
+    let switches_before_scene = phone.switches();
+
+    phone.restart_rest_memory();
+
+    // Свежий автомат на тех же кадрах сцены (номера кадров продолжаются: покой считается по времени, а не по номеру).
+    let mut fresh = selector((1920, 1080));
+    for scene_frame in 0..40 {
+        let from_phone = select(&mut phone, 41 + scene_frame, 2.0);
+        let from_fresh = select(&mut fresh, 41 + scene_frame, 2.0);
+        assert_eq!(from_phone.kind, from_fresh.kind, "кадр сцены {scene_frame}");
+    }
+    assert_eq!(
+        select(&mut phone, 81, 2.0).kind,
+        PlanKind::Sharp,
+        "после собственных 300 мс покоя чёткий план возвращается"
+    );
+    assert!(
+        phone.switches() >= switches_before_scene,
+        "счётчик смен диагностики не обнулён"
+    );
+}
+
+/// Сразу после сброса первый кадр сцены идёт широким планом, хотя до сброса автомат стоял на чётком.
+#[test]
+fn the_first_scene_frame_after_the_reset_is_wide_even_after_a_long_rest() {
+    let mut selector = selector((1920, 1080));
+    for frame in 0..60 {
+        select(&mut selector, frame, 2.0);
+    }
+    assert_eq!(select(&mut selector, 60, 2.0).kind, PlanKind::Sharp);
+    selector.restart_rest_memory();
+    assert_eq!(select(&mut selector, 61, 2.0).kind, PlanKind::Wide);
+}

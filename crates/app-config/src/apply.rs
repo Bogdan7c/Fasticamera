@@ -91,7 +91,6 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::Metering(value) => assign(&mut settings.advanced.metering, value),
         SettingChange::MeteringPeriod(value) => assign(&mut settings.advanced.metering_period, value),
         SettingChange::MediaFolder(value) => assign(&mut settings.advanced.media_folder, value),
-        SettingChange::SeriesLength(value) => assign(&mut settings.recorder.series_length, value),
         SettingChange::DenoisePolicy(value) => assign(&mut settings.denoise.policy, value),
         SettingChange::DenoiseAutoPreset(value) => assign(&mut settings.denoise.auto_preset, value),
         SettingChange::DenoisePreviewMode(value) => assign(&mut settings.denoise.preview_mode, value),
@@ -164,5 +163,6 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         }
         SettingChange::DebugSummaryGrid(grid) => assign(&mut settings.debug.summary_grid, grid),
         SettingChange::DebugWarpGrid(detail) => assign(&mut settings.debug.warp_grid, detail),
+        SettingChange::DebugRawScene(switch) => assign(&mut settings.debug.raw_scene, switch),
     })
 }

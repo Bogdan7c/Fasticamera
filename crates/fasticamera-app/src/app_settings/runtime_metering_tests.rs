@@ -81,6 +81,7 @@ fn runtime_over(store: &SettingsStore, render: &Arc<RecordingRender>) -> Setting
         store: store.clone(),
         still_plan: StillPlanSettingsSource::default(),
         flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable("в тесте журнал не подключён"),
+        scene_stream: None,
     };
     wiring.runtime_for_screen(
         Box::new(SharedEngine(Arc::new(RecordingEngine::default()))),
@@ -97,6 +98,7 @@ fn pinned_store(path: &Path, pin: Option<u8>) -> SettingsStore {
         min_write_interval_ms: 0,
         launch_pins: LaunchPins {
             metering_period: pin.map(period),
+            ..LaunchPins::default()
         },
         ..StoreConfig::default()
     };

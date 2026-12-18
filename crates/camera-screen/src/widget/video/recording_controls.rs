@@ -89,15 +89,21 @@ impl VideoRecordingControlsWidget {
 
     pub(crate) fn sync(&mut self, kit: &mut SceneKit, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
         let visible = ctx.state.shutter().is_video_active() && !ctx.state.video().quicktake().shows_lock_track();
+        // Во время RAW-сцены нет ни кнопки снимка (FR90: снимок нагрузил бы процессор и накопитель и мог бы оборвать
+        // сцену), ни кнопки паузы (FR92: на паузе обработка идёт на кадрах, которые в сцену не пишутся, и память
+        // алгоритмов телефона разошлась бы с ПК).
+        let scene_controls_visible = visible && !ctx.state.raw_scene_in_progress();
+        let photo_visible = scene_controls_visible;
+        let pause_visible = scene_controls_visible;
         let pause_offset = self.pause_pose.sync(kit, ctx, self.pause_button.node())?;
         let photo_offset = self.photo_pose.sync(kit, ctx, self.photo_button.node())?;
 
-        kit.set_shown(self.pause_button.node(), visible)?;
-        kit.set_shown(self.photo_button.node(), visible)?;
+        kit.set_shown(self.pause_button.node(), pause_visible)?;
+        kit.set_shown(self.photo_button.node(), photo_visible)?;
 
-        let interactive = visible && ctx.state.shutter_visibility() != ShutterVisibility::HiddenUnderDrawer;
-        kit.set_interactive(self.pause_button.node(), interactive)?;
-        kit.set_interactive(self.photo_button.node(), interactive)?;
+        let drawer_free = ctx.state.shutter_visibility() != ShutterVisibility::HiddenUnderDrawer;
+        kit.set_interactive(self.pause_button.node(), pause_visible && drawer_free)?;
+        kit.set_interactive(self.photo_button.node(), photo_visible && drawer_free)?;
 
         self.pause_button.set_frame(Rect::from_xywh(
             self.pause_base_frame.min_x(),
@@ -130,6 +136,7 @@ impl VideoRecordingControlsWidget {
             visuals.placement(self.pause_button.node()),
             visuals.placement(self.pause_icon),
         ) && button.opacity > 0.0
+            && !ctx.state.raw_scene_in_progress()
         {
             let (surface, member_host) = single_member_material(
                 ctx,
@@ -161,6 +168,7 @@ impl VideoRecordingControlsWidget {
 
         if let Some(button) = visuals.placement(self.photo_button.node())
             && button.opacity > 0.0
+            && !ctx.state.raw_scene_in_progress()
         {
             let press = self.photo_button.press_state(ctx.now);
             let scale = 1.0 - 0.08 * press.amount.clamp(0.0, 1.0);

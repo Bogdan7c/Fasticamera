@@ -1,18 +1,18 @@
 #![deny(unsafe_code)]
-//! `frame-journal` — «чёрный ящик» камеры: журнал кадров и событий в файл JSONL (схема v1).
+//! `frame-journal` — «чёрный ящик» камеры: журнал кадров и событий в файл JSONL (схема v2: записи видео и сцены).
 //!
 //! Роль: `platform_neutral`, лист графа. Все системы камеры знают только [`JournalSink`]; кто и как пишет
 //! файл, знает только этот crate.
 //!
 //! Карта модулей (кто чем владеет):
-//! - [`record`] — словарь записей схемы v1 (заморожен);
+//! - [`record`] — словарь записей (видео — как в схеме v1, события сцены добавлены в схеме v2);
 //! - [`sink`] — приёмник: атомарная проверка флага, `try_send`, учёт потерь (основная очередь, полоса сводок,
 //!   полоса слоя `stabilization`, полоса `processing` слоёв `denoise` и `processing_zoom` и полоса `three_a` слоёв
 //!   `exposure`, `white` и `focus`);
 //! - [`summary`] — сводка шейдера: сетка зон, запись фиксированного размера, строка `shader_summary`;
 //! - [`service`] — жизнь журнала: тумблер, слои, поток записи, начало и конец записи;
 //! - `writer` — поток `fasticamera-journal`, файл, предыстория, итог;
-//! - [`directory`] — имя файла и очистка журналов;
+//! - [`directory`] — имя и место файла (каталог журналов или каталог сцены) и очистка журналов;
 //! - `file_epoch` — номер файла журнала: продюсер замечает «начался новый файл» и повторяет своё состояние;
 //! - [`layer`] — слои (продуктовые слои: «Обработка и зум», «Скорость и кодер», «Stabilization & Gyro», «Denoise & Motion»,
 //!   «Exposure», «White Balance», «Focus»);
@@ -55,7 +55,7 @@ pub use layer::{JournalDesired, JournalLayer, LayerSet, UnknownLayer, WarpGridDe
 pub use outcome::{BeginOutcome, ClearOutcome, ClearSummary, EndOutcome, IoStage, JournalFailure, RecordingSummary};
 pub use recording::{
     AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
-    SettingsSnapshot, VideoInfo,
+    SceneJournalStart, SettingsSnapshot, VideoInfo,
 };
 pub use service::JournalService;
 pub use sink::JournalSink;

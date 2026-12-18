@@ -37,6 +37,8 @@ pub enum ToggleTarget {
     DebugLayer(DebugLayer),
     /// Тумблер «Full Warp Grid»: полная сетка искажения стабилизатора в журнале.
     DebugWarpGrid,
+    /// Тумблер «RAW Scene»: кнопка записи в режиме ВИДЕО снимает сцену вместо видео.
+    DebugRawScene,
 }
 
 impl ToggleTarget {
@@ -44,8 +46,8 @@ impl ToggleTarget {
     pub fn change_for(self, state: SwitchState) -> SettingChange {
         use settings_contract::{
             AutoLowLightFpsSetting, DenoiseLayerToggle, FlightRecorderSwitch, FrontMirror, Haptics,
-            ImageAlignmentSetting, LayerSwitch, LockCameraSetting, MotionShutterCapSetting, Preserve, VideoQuickChoice,
-            VideoRecordSoundSetting, WarpGridSetting,
+            ImageAlignmentSetting, LayerSwitch, LockCameraSetting, MotionShutterCapSetting, Preserve, RawSceneSwitch,
+            VideoQuickChoice, VideoRecordSoundSetting, WarpGridSetting,
         };
         use video_contract::{AudioLimiterToggle, ViewAssistMode};
 
@@ -124,6 +126,9 @@ impl ToggleTarget {
             } else {
                 WarpGridSetting::SummaryOnly
             }),
+            ToggleTarget::DebugRawScene => {
+                SettingChange::DebugRawScene(if on { RawSceneSwitch::On } else { RawSceneSwitch::Off })
+            }
         }
     }
 }
@@ -160,6 +165,8 @@ pub enum RowIntent {
     RequestSafPicker(SafPickerTarget),
     /// Очистить журналы «чёрного ящика»: нажатие идёт через двойное касание (подтверждение — на экране).
     ClearJournals,
+    /// Очистить RAW-сцены: тоже двойное касание, подтверждение держит экран (одно на обе строки очистки).
+    ClearScenes,
 }
 
 /// Строка страницы.

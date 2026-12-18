@@ -80,6 +80,7 @@ fn stored_shape_of_the_debug_group_is_stable() {
             "layers": { "all_layers": "on", "chosen": ["processing_zoom"] },
             "summary_grid": 8,
             "warp_grid": "summary_only",
+            "raw_scene": "off",
         })
     );
     let back: AppSettings = serde_json::from_value(value).expect("чтение настроек");

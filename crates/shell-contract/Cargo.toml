@@ -12,6 +12,8 @@ publish.workspace = true
 fake-power-source = []
 # Подделка службы подсказок производительности (`performance_hint::fake::FakePerformanceHints`).
 fake-performance-hints = []
+# Подставной источник датчиков сцены (`raw_sensor::fake::FakeSceneSensorSource`) для тестов других crate-ов.
+fake-scene-sensors = []
 
 [dependencies]
 serde.workspace = true

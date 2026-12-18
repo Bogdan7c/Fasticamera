@@ -171,6 +171,13 @@ impl ProductVideoRecorder {
         self
     }
 
+    /// Подключает потоки кадров сцены: взвод пересобирает поток под тумблер «RAW Scene», если он собран иначе.
+    #[must_use]
+    pub fn with_scene_stream(mut self, port: Arc<dyn crate::scene_platform::RawSceneStreamPort>) -> Self {
+        self.arming.set_scene_stream(port);
+        self
+    }
+
     /// Подключает статус рендера: без него итоги взвода и подключения кодера не подтверждаются (сценарии).
     #[must_use]
     pub fn with_render_status(mut self, source: Arc<dyn RenderStatusSource>) -> Self {

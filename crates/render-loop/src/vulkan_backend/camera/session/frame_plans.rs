@@ -124,6 +124,16 @@ impl FramePlanBook {
         self.selector.as_ref().map_or(0, ZoomPlanSelector::switches)
     }
 
+    /// Начало RAW-сцены (E99): гистерезис автомата планов забывается. Книга планов уже принятых кадров НЕ чистится:
+    /// кадры в очереди `look-ahead` выходят с планами, выбранными при приёме. `false` — автомата ещё нет (кадров не было).
+    pub(super) fn restart_for_scene_start(&mut self) -> bool {
+        let Some(selector) = self.selector.as_mut() else {
+            return false;
+        };
+        selector.restart_rest_memory();
+        true
+    }
+
     /// Забыть всё (снятие взвода, обрыв потока).
     pub(super) fn clear(&mut self) {
         self.selector = None;

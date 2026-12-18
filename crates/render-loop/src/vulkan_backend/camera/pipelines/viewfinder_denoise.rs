@@ -190,6 +190,15 @@ impl ViewfinderDenoisePass {
         self.motion_bridge.invalidate_anchor();
     }
 
+    /// Начало RAW-сцены (E99): история и бухгалтерия шумодава, опора совмещения и расписание опорного кадра начинаются
+    /// заново перед ближайшим кадром (причина `SceneStart`), а решение политики — как на новом потоке: гистерезис,
+    /// доля теней и ISO прежних кадров забываются. Видеокарту и пайплайны не трогает: сброс исполняется при подготовке
+    /// кадра, как любой другой запрошенный.
+    pub(super) fn note_scene_start(&mut self) {
+        self.note_lifecycle_reset(MemoryResetCause::SceneStart);
+        self.policy.reset_on_stream_change();
+    }
+
     /// Поток камеры остановился / сменился: прежняя история больше недействительна.
     pub(super) fn note_stream_inactive(&mut self) {
         self.pending_reset.get_or_insert(MemoryResetCause::StreamRestarted);

@@ -13,10 +13,11 @@ use raw_series::crc32c::crc32c;
 use raw_series::scene::synthetic::{SyntheticScenePlan, write_synthetic_scene};
 use raw_series::scene::{
     AUDIO_BYTES_FILE_NAME, AudioBlock, AudioBlockHeader, AudioFormat, AudioGap, AudioGapCause, AudioLine,
-    AudioTimeSource, ConfigPart, ProfileName, SceneReadError, SceneVerifyWarning, SceneWriter, SensorLine, SensorLoss,
-    SensorWindow, verify_scene,
+    AudioTimeSource, ConfigPart, ProfileName, SceneReadError, SceneVerifyWarning, SceneWriter, SensorKind, SensorLine,
+    SensorLoss, SensorWindow, verify_scene,
 };
 use raw_series::{Checksum, GyroCoverage, GyroPolicy, gyro::slice_between};
+use scene_support::sensors::{TestSensor, gravity_as_samples, gyro_as_sample, gyro_as_samples};
 use scene_support::*;
 use shell_contract::audio_capture::{AudioActualBackend, AudioInputSource, AudioSampleEncoding};
 use shell_contract::clock::BoottimeNanos;
@@ -46,22 +47,24 @@ fn gyro_time(index: i64) -> i64 {
 /// Возвращает все записанные отсчёты.
 fn write_gyro_with_holes(writer: &mut SceneWriter) -> Vec<GyroSample> {
     let mut written = Vec::new();
-    writer.record_gyro_loss(at(gyro_time(0)), 3).unwrap();
+    let mut gyro = TestSensor::open(writer, SensorKind::Gyroscope);
+    gyro.lose(writer, at(gyro_time(0)), 3);
     for (range, loss_before) in [(0..120, 0), (132..280, 12), (288..480, 8)] {
         match loss_before {
             // Обещано чуть раньше, чем показания пошли на самом деле: между потерей и отсчётом есть зазор.
-            12 => writer.record_gyro_loss(at(gyro_time(128)), 8).unwrap(),
+            12 => gyro.lose(writer, at(gyro_time(128)), 8),
             8 => {
-                writer.record_gyro_loss(at(gyro_time(288)), 4).unwrap();
-                writer.record_gyro_loss(at(gyro_time(288)), 4).unwrap();
+                gyro.lose(writer, at(gyro_time(288)), 4);
+                gyro.lose(writer, at(gyro_time(288)), 4);
             }
             _ => {}
         }
         let samples: Vec<GyroSample> = range.map(|index| gyro_sample(gyro_time(index))).collect();
         // Пачками разной длины: окно не должно зависеть от границ записей.
         for (number, batch) in samples.chunks(7).enumerate() {
-            writer.append_gyro(&batch[..batch.len().min(1 + number % 7)]).unwrap();
-            writer.append_gyro(&batch[batch.len().min(1 + number % 7)..]).unwrap();
+            let (head, tail) = batch.split_at(batch.len().min(1 + number % 7));
+            gyro.append(writer, &gyro_as_samples(head));
+            gyro.append(writer, &gyro_as_samples(tail));
         }
         written.extend(samples);
     }
@@ -168,15 +171,23 @@ fn window_that_starts_after_a_loss_still_knows_the_last_sample_before_it() {
     let dir = TestDir::new("scene-window-after-loss");
     let scene = dir.path().join("scene");
     let mut writer = writer_with_one_frame(&scene);
-    writer.append_gyro(&[gyro_sample(ms(0)), gyro_sample(ms(100))]).unwrap();
-    writer.record_gyro_loss(at(ms(150)), 20).unwrap();
-    writer.record_gyro_loss(at(ms(200)), 20).unwrap();
+    let mut gyro = TestSensor::open(&mut writer, SensorKind::Gyroscope);
+    gyro.append(
+        &mut writer,
+        &gyro_as_samples(&[gyro_sample(ms(0)), gyro_sample(ms(100))]),
+    );
+    gyro.lose(&mut writer, at(ms(150)), 20);
+    gyro.lose(&mut writer, at(ms(200)), 20);
     // Писатель держит слово, данное потерей: раньше обещанного отсчётов нет, иначе поиск по времени врал бы.
-    assert!(writer.append_gyro(&[gyro_sample(ms(199))]).is_err());
-    assert!(writer.record_gyro_loss(at(ms(199)), 1).is_err());
-    writer
-        .append_gyro(&[gyro_sample(ms(205)), gyro_sample(ms(207))])
-        .unwrap();
+    assert!(
+        gyro.try_append(&mut writer, &[gyro_as_sample(&gyro_sample(ms(199)))])
+            .is_err()
+    );
+    assert!(gyro.try_lose(&mut writer, at(ms(199)), Some(1)).is_err());
+    gyro.append(
+        &mut writer,
+        &gyro_as_samples(&[gyro_sample(ms(205)), gyro_sample(ms(207))]),
+    );
     finish_stopped(writer, &scene);
 
     let slice = open_reader(&scene)
@@ -206,18 +217,19 @@ fn gyro_loss_is_visible_as_a_line_and_as_a_coverage_gap() {
     let after_loss: Vec<GyroSample> = (240..=400)
         .map(|index| gyro_sample(ms_time(0) + index * GYRO_STEP))
         .collect();
-    writer.append_gyro(&before_loss).unwrap();
-    writer.record_gyro_loss(at(ms_time(600)), 80).unwrap();
-    writer.append_gyro(&after_loss).unwrap();
+    let mut gyro = TestSensor::open(&mut writer, SensorKind::Gyroscope);
+    gyro.append(&mut writer, &gyro_as_samples(&before_loss));
+    gyro.lose(&mut writer, at(ms_time(600)), 80);
+    gyro.append(&mut writer, &gyro_as_samples(&after_loss));
     finish_stopped(writer, &scene);
 
     let reader = open_reader(&scene);
-    let lines: Vec<SensorLine<GyroSample>> = reader.gyro_lines().map(Result::unwrap).collect();
+    let lines: Vec<SensorLine> = reader.gyro_lines().map(Result::unwrap).collect();
     assert_eq!(lines.len(), 161 + 1 + 161);
     let loss = SensorLoss {
         after: Some(at(ms_time(400))),
         before: at(ms_time(600)),
-        samples: 80,
+        samples: Some(80),
     };
     assert_eq!(
         lines[161],
@@ -246,12 +258,18 @@ fn gyro_loss_is_visible_as_a_line_and_as_a_coverage_gap() {
 
     let report = verify_scene(&scene).unwrap();
     assert!(report.is_usable(), "{:?}", report.problems);
-    assert_eq!(report.gyro.samples, 322);
-    assert_eq!(report.gyro.lost_samples, 80);
-    assert_eq!(report.gyro.largest_gap_nanos, Some(200_000_000));
+    let gyro_report = report
+        .sensors
+        .iter()
+        .find(|sensor| sensor.file == "gyro.jsonl")
+        .expect("гироскоп в отчёте");
+    assert_eq!(gyro_report.summary.samples, 322);
+    assert_eq!(gyro_report.summary.lost_samples, 80);
+    assert_eq!(gyro_report.summary.largest_gap_nanos, Some(200_000_000));
     assert!(report.warnings.contains(&SceneVerifyWarning::SensorSamplesLost {
-        file: "gyro.jsonl",
-        samples: 80
+        file: "gyro.jsonl".to_owned(),
+        samples: 80,
+        losses: 1,
     }));
     let uncovered = SceneVerifyWarning::GyroNotCovering {
         coverage: slice.coverage,
@@ -282,9 +300,10 @@ fn gravity_between_gives_the_neighbours_around_the_interval() {
         .filter(|index| !(21..25).contains(index))
         .map(|i| gravity_sample(time(i)))
         .collect();
-    writer.append_gravity(&present[..21]).unwrap();
-    writer.record_gravity_loss(at(time(25)), 4).unwrap();
-    writer.append_gravity(&present[21..]).unwrap();
+    let mut gravity = TestSensor::open(&mut writer, SensorKind::Gravity);
+    gravity.append(&mut writer, &gravity_as_samples(&present[..21]));
+    gravity.lose(&mut writer, at(time(25)), 4);
+    gravity.append(&mut writer, &gravity_as_samples(&present[21..]));
     finish_stopped(writer, &scene);
 
     let reader = open_reader(&scene);
@@ -476,8 +495,7 @@ fn synthetic_scene_audio_and_sensor_gaps_come_back_named_and_every_block_checks_
         "{gaps:?}"
     );
     // По сценарию кольцо гироскопа теряет показания один раз, гравитация не теряется.
-    let losses =
-        |lines: Vec<SensorLine<GyroSample>>| lines.iter().filter(|line| matches!(line, SensorLine::Lost(_))).count();
+    let losses = |lines: Vec<SensorLine>| lines.iter().filter(|line| matches!(line, SensorLine::Lost(_))).count();
     assert_eq!(losses(reader.gyro_lines().map(Result::unwrap).collect()), 1);
     assert!(
         reader

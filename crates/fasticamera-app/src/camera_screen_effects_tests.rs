@@ -35,6 +35,8 @@ mod flight_recorder;
 mod haptic_ring;
 #[path = "camera_screen_effects_look_tests.rs"]
 mod look;
+#[path = "camera_screen_effects_scene_tests.rs"]
+mod scene_tests;
 #[path = "camera_screen_effects_scopes_tests.rs"]
 mod scopes;
 #[path = "camera_screen_effects_shot_tests.rs"]

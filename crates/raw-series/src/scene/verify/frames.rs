@@ -11,6 +11,7 @@ use crate::scene::files::{ScenePlace, frame_index_name, segment_header_name};
 use crate::scene::frame::FrameBytes;
 use crate::scene::frame_line::SceneFrameLine;
 use crate::scene::line_file::LineFile;
+use crate::scene::raw_result::{RawResultBlob, ResultsFile};
 use crate::scene::segment::{FrameSpan, SceneStream, SegmentFacts, SegmentHeader, SegmentOpening};
 use crate::scene::tables::{FrameLineChecker, open_frames_file, read_segment_header};
 
@@ -51,6 +52,7 @@ impl StreamWalk {
     ) -> Result<(), SceneReadError> {
         self.frames += facts.frames;
         self.camera_lost_frames += facts.camera_lost_frames;
+        self.check_unrecorded_frames_follow_previous(facts, findings);
         if facts.opening != SegmentOpening::FileSizeLimit {
             self.previous_sequence = None;
         }
@@ -71,6 +73,30 @@ impl StreamWalk {
         Ok(())
     }
 
+    /// Выброшенные при смене потока кадры названы своими номерами: они позже последнего записанного кадра
+    /// прошлого сегмента (номера камеры растут и через смену потока). Иначе пропуск назван неверно.
+    fn check_unrecorded_frames_follow_previous(&self, facts: &SegmentFacts, findings: &mut Findings) {
+        let SegmentOpening::StreamChanged {
+            frames_not_recorded_before: Some(unrecorded),
+            ..
+        } = &facts.opening
+        else {
+            return;
+        };
+        let Some(previous) = self.previous_sequence else {
+            return;
+        };
+        if unrecorded.first_sequence.0 <= previous {
+            findings.problems.push(SceneProblem::Disagreement {
+                place: ScenePlace::whole(segment_header_name(facts.segment)),
+                detail: format!(
+                    "выброшенные при смене потока кадры начинаются с номера {}, а последний записанный кадр прошлого сегмента — {previous}",
+                    unrecorded.first_sequence.0
+                ),
+            });
+        }
+    }
+
     /// Проверяет строки индекса и байты каждого кадра. Испорченная строка кадр не останавливает: следующие
     /// строки самостоятельны.
     fn check_frames(
@@ -82,6 +108,7 @@ impl StreamWalk {
     ) -> Result<Vec<SceneFrameLine>, SceneReadError> {
         let opened = LineFile::open(directory, &frame_index_name(header.segment))
             .and_then(|index| Ok((index, open_frames_file(directory, header)?)));
+        let results_file = ResultsFile::open(directory, header.segment)?;
         let (index, frames_file) = match opened {
             Ok(opened) => opened,
             Err(error) => {
@@ -94,6 +121,8 @@ impl StreamWalk {
         };
         let mut checker = FrameLineChecker::new(header);
         let mut lines = Vec::new();
+        // Капли лежат в файле подряд в порядке кадров: следующая начинается там, где кончилась прошлая.
+        let mut next_raw_result_offset = 0u64;
         for raw in index.lines() {
             let raw = raw?;
             let frame = FrameIndex(checker.next_index());
@@ -118,6 +147,20 @@ impl StreamWalk {
                 }
             };
             self.check_frame_bytes(&FrameBytes::new(&frames_file, self.stream, &line), frame, findings)?;
+            if let Some(reference) = line.raw_result {
+                if reference.offset != next_raw_result_offset {
+                    findings.problems.push(SceneProblem::Disagreement {
+                        place: raw.place.clone(),
+                        detail: format!(
+                            "ответ камеры на кадр лежит со смещения {}, а предыдущий кончился на {next_raw_result_offset}",
+                            reference.offset
+                        ),
+                    });
+                }
+                next_raw_result_offset = reference.offset.saturating_add(reference.length);
+                let blob = RawResultBlob::new(&results_file, reference, self.stream, frame);
+                self.check_raw_result(&blob, frame, findings)?;
+            }
             self.check_sequence(&line, findings);
             lines.push(line);
         }
@@ -155,6 +198,29 @@ impl StreamWalk {
                 Ok(())
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// Читает каплю ответа камеры: цела ли она и лежит ли в файле.
+    fn check_raw_result(
+        &mut self,
+        blob: &RawResultBlob,
+        frame: FrameIndex,
+        findings: &mut Findings,
+    ) -> Result<(), SceneReadError> {
+        match blob.read() {
+            Ok(_) => Ok(()),
+            Err(error @ (SceneReadError::RawResultDamaged { .. } | SceneReadError::RawResultOutsideFile { .. })) => {
+                findings.problems.push(SceneProblem::RawResultDamaged {
+                    stream: self.stream,
+                    frame,
+                    place: blob.place(),
+                    detail: error.to_string(),
+                });
+                Ok(())
+            }
+            // Пропавший файл ответов называется один раз, отказ накопителя — ошибка проверки.
+            Err(error) => findings.note(error),
         }
     }
 
@@ -240,6 +306,22 @@ fn check_segment_facts(
     };
     if header.run != facts.run || header.opening != facts.opening || header.first_frame != facts.first_frame {
         disagree("заголовок сегмента расходится с манифестом сцены".to_owned());
+    }
+    if let SegmentOpening::StreamChanged {
+        frames_not_recorded_before: Some(unrecorded),
+        ..
+    } = &header.opening
+    {
+        if let Err(error) = unrecorded.check() {
+            disagree(format!("выброшенные при смене потока кадры названы неверно: {error}"));
+        }
+        // Первый записанный кадр нового потока идёт после выброшенных.
+        if let Some(first) = lines.first().filter(|first| first.sequence <= unrecorded.last_sequence) {
+            disagree(format!(
+                "выброшенные при смене потока кадры доходят до номера {}, а первый записанный кадр — {}",
+                unrecorded.last_sequence.0, first.sequence.0
+            ));
+        }
     }
     if lines.len() as u64 != facts.frames {
         // Пропавшие и испорченные строки уже названы поштучно; сверять по остатку нечего.

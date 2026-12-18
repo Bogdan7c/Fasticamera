@@ -252,3 +252,86 @@ fn lens_echo_reaches_the_frame_passport_meta_and_is_absent_without_the_keys() {
     );
     assert!(without_echo.meta.three_a.lens_echo.is_unreported());
 }
+
+fn parsed_color(source: &FakeMetadata) -> ParsedCaptureResult {
+    parse_capture_result(
+        source,
+        FrameNumber(1),
+        RequestIdentity::without_stamp(RequestOrigin::Repeating),
+    )
+}
+
+#[test]
+fn white_balance_gains_that_are_not_numbers_never_reach_the_passport() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let source = full_color_result().floats(tags::COLOR_CORRECTION_GAINS, &[2.0, bad, 1.0, 1.5]);
+        let parsed = parsed_color(&source);
+        assert_eq!(
+            parsed.color.color_gains, None,
+            "значение {bad} не должно попасть в паспорт"
+        );
+        assert_eq!(parsed.unreadable_color_keys, vec![ColorHintKey::ColorCorrectionGains]);
+        // Соседние подсказки целы: порча одного ключа не роняет остальные.
+        assert_eq!(parsed.color.dynamic_white_level, Some(1023));
+        assert!(parsed.color.neutral_color_point.is_some());
+    }
+}
+
+#[test]
+fn dynamic_black_level_that_is_not_a_number_is_dropped_and_listed() {
+    let source = full_color_result().floats(tags::DYNAMIC_BLACK_LEVEL, &[64.0, f32::NAN, 65.0, 64.25]);
+    let parsed = parsed_color(&source);
+    assert_eq!(parsed.color.dynamic_black_level, None);
+    assert_eq!(parsed.unreadable_color_keys, vec![ColorHintKey::DynamicBlackLevel]);
+    assert!(parsed.color.color_gains.is_some());
+}
+
+#[test]
+fn neutral_point_with_a_zero_denominator_is_dropped_and_listed() {
+    let source = full_color_result().with(
+        tags::NEUTRAL_COLOR_POINT,
+        crate::entry::EntryValue::Rationals(vec![
+            Rational {
+                numerator: 1,
+                denominator: 2,
+            },
+            Rational {
+                numerator: 1,
+                denominator: 0,
+            },
+            Rational {
+                numerator: 3,
+                denominator: 4,
+            },
+        ]),
+    );
+    let parsed = parsed_color(&source);
+    assert_eq!(parsed.color.neutral_color_point, None);
+    assert_eq!(parsed.unreadable_color_keys, vec![ColorHintKey::NeutralColorPoint]);
+}
+
+#[test]
+fn finite_values_including_zero_and_negative_gains_still_pass_untouched() {
+    // Проверка только на «не число»: нулевое и отрицательное, но конечное значение — решение потребителя, не разбора.
+    let source = full_color_result()
+        .floats(tags::COLOR_CORRECTION_GAINS, &[0.0, -1.0, 1.0, 1.5])
+        .floats(tags::DYNAMIC_BLACK_LEVEL, &[0.0, 0.0, 0.0, 0.0]);
+    let parsed = parsed_color(&source);
+    assert_eq!(
+        parsed.color.color_gains,
+        Some(ColorCorrectionGains([0.0, -1.0, 1.0, 1.5]))
+    );
+    assert_eq!(parsed.color.dynamic_black_level, Some([0.0; 4]));
+    assert_eq!(parsed.unreadable_color_keys, Vec::new());
+}
+
+#[test]
+fn noise_profile_that_is_not_a_number_is_listed_like_the_other_color_keys() {
+    let source = full_color_result().with(
+        tags::NOISE_PROFILE,
+        crate::entry::EntryValue::Doubles(vec![1e-5, 1e-6, 1e-5, f64::NAN, 1e-5, 1e-6, 1e-5, 1e-6]),
+    );
+    let parsed = parsed_color(&source);
+    assert_eq!(parsed.color.noise_profile, None);
+    assert_eq!(parsed.unreadable_color_keys, vec![ColorHintKey::NoiseProfile]);
+}

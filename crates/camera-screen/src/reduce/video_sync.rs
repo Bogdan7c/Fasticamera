@@ -14,8 +14,8 @@ use crate::outcome::ActionOutcome;
 use crate::shutter::ShutterState;
 use crate::video::ledger::SnapshotFreshness;
 use crate::video::{
-    QuickTakePhase, RecordingEndCause, RecordingEndResult, VideoAlert, VideoCommandId, VideoCommandKind,
-    VideoCommandOutcome, VideoCommandSubmission, VideoFacts, VideoFactsSnapshot, VideoRecorderEvent,
+    QuickTakePhase, RawSceneEndReason, RecordingEndCause, RecordingEndResult, VideoAlert, VideoCommandId,
+    VideoCommandKind, VideoCommandOutcome, VideoCommandSubmission, VideoFacts, VideoFactsSnapshot, VideoRecorderEvent,
     VideoRecorderUpdate, VideoSubmitRejection,
 };
 
@@ -65,7 +65,8 @@ pub(super) fn on_recorder_updated(ctx: &mut Ctx<'_>, update: VideoRecorderUpdate
 /// Снимок без номера от стенда или golden-кадра: верится целиком (служба видеозаписи не участвует).
 pub(super) fn on_unsequenced_facts(ctx: &mut Ctx<'_>, facts: VideoFacts) -> ActionOutcome {
     reconcile_shutter_with(ctx, &facts);
-    ctx.state.video.facts = facts;
+    let now = ctx.state.last_time;
+    ctx.state.video.accept_facts(facts, now);
     ActionOutcome::Applied
 }
 
@@ -73,6 +74,7 @@ fn apply_event(ctx: &mut Ctx<'_>, event: VideoRecorderEvent) {
     match event {
         VideoRecorderEvent::CommandFinished { id, kind, outcome } => on_command_finished(ctx, id, kind, outcome),
         VideoRecorderEvent::RecordingEnded { cause, result } => on_recording_ended(ctx, &cause, &result),
+        VideoRecorderEvent::RawSceneEnded { reason } => on_raw_scene_ended(ctx, reason),
         VideoRecorderEvent::ControlLost => {
             ctx.state.video.commands.forget_pending();
             super::video_sync_arming::on_control_lost(ctx);
@@ -130,6 +132,29 @@ fn on_recording_ended(ctx: &mut Ctx<'_>, cause: &RecordingEndCause, result: &Rec
     }
 }
 
+/// Сцена кончилась. Не по кнопке — затвор экрана возвращается в покой (человек стоп не нажимал); сцена, оборванная
+/// на старте, откатывает оптимистичный затвор так же. Баннер даёт причина; нормальный конец (предел объёма) — без
+/// вибро ошибки: сцена целая.
+fn on_raw_scene_ended(ctx: &mut Ctx<'_>, reason: RawSceneEndReason) {
+    // Сцена, не начавшись, не пришлёт подтверждения старта: ждать его больше нечего. Для остальных концов команды
+    // затвора не трогаем: стоп человека ещё должен отсеивать запоздавшие снимки «идёт запись».
+    if reason == RawSceneEndReason::StartFailed {
+        ctx.state.video.commands.forget_pending();
+    }
+    if reason.is_automatic() {
+        reset_shutter_to_idle(ctx);
+    }
+    let Some(alert) = reason.alert() else {
+        return;
+    };
+    if reason.is_normal_end() {
+        ctx.state.look.raise_local_problem(ProblemKind::Video(alert));
+        ctx.emit(crate::effect::Effect::Haptic(HapticPattern::Warning));
+    } else {
+        raise_video_alert(ctx, alert);
+    }
+}
+
 fn apply_snapshot(ctx: &mut Ctx<'_>, snapshot: VideoFactsSnapshot) {
     match ctx.state.video.commands.classify_snapshot(&snapshot) {
         SnapshotFreshness::Outdated => {}
@@ -142,10 +167,14 @@ fn apply_snapshot(ctx: &mut Ctx<'_>, snapshot: VideoFactsSnapshot) {
             facts.video_still_in_flight = snapshot.facts.video_still_in_flight;
             facts.active_torch = snapshot.facts.active_torch;
             facts.assistant_overlays = snapshot.facts.assistant_overlays;
+            // Что снимет следующая запись — свойство покоя (как носитель), а не состояния затвора; факты идущей
+            // сцены, наоборот, как состояние записи ждут свежего снимка.
+            facts.raw_scene_readiness = snapshot.facts.raw_scene_readiness;
         }
         SnapshotFreshness::Fresh => {
             reconcile_shutter_with(ctx, &snapshot.facts);
-            ctx.state.video.facts = snapshot.facts;
+            let now = ctx.state.last_time;
+            ctx.state.video.accept_facts(snapshot.facts, now);
         }
     }
 }

@@ -43,7 +43,7 @@ fn full_cycle_file_matches_what_was_emitted() {
     let lines = read_lines(&path);
     let header = &lines[0];
     assert_eq!(header["k"], "header");
-    assert_eq!(header["schema"], 1);
+    assert_eq!(header["schema"], 2);
     assert_eq!(header["layers"], serde_json::json!([]));
     assert_eq!(header["prehistory_records"], 0);
     assert_eq!(header["mode"], "video");

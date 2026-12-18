@@ -28,6 +28,8 @@ mod video_text;
 #[path = "content_tests.rs"]
 mod content_tests;
 #[cfg(test)]
+mod debug_raw_scene_tests;
+#[cfg(test)]
 mod debug_tests;
 #[cfg(test)]
 mod denoise_tests;
@@ -44,7 +46,7 @@ mod video_stabilization_availability_tests;
 #[cfg(test)]
 mod video_tests;
 
-pub use config::{HeifQualityRow, RecorderRows, SettingsPageConfig, SettingsPageConfigError};
+pub use config::{HeifQualityRow, SettingsPageConfig, SettingsPageConfigError};
 pub use content::{GroupContent, PageContent, RowContent, RowIntent, SafPickerTarget, ToggleTarget};
 pub use debug_text::DebugSettingsText;
 pub use notice::{NumericNotice, NumericNoticeKind, SafNotice};
@@ -82,6 +84,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::PreserveExposure => &items.preserve_exposure,
         SettingItem::Haptics => &items.haptics,
         SettingItem::FlightRecorder => &text.debug.flight_recorder,
+        SettingItem::DebugRawScene => &text.debug.raw_scene,
         SettingItem::DebugAllLayers => &text.debug.all_layers,
         SettingItem::DebugSummaryGrid => &text.debug.summary_grid,
         SettingItem::JpegQuality => &items.jpeg_quality,
@@ -89,7 +92,6 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::Metering => &items.metering,
         SettingItem::MeteringPeriod => &items.metering_period,
         SettingItem::MediaFolder => &items.media_folder,
-        SettingItem::SeriesLength => &items.series_length,
         SettingItem::DenoisePolicy => &items.denoise_policy,
         SettingItem::DenoiseAutoPreset => &items.denoise_auto_preset,
         SettingItem::DenoisePreviewMode => &items.denoise_preview_mode,
@@ -201,6 +203,6 @@ pub fn current_page(state: &crate::state::ScreenState, config: &SettingsPageConf
     };
     let mut content = build_page(page, route.parent(), &inputs);
     // Подтверждение очистки журналов — состояние экрана, а не настройка: подпись строки меняется здесь.
-    debug::show_clear_confirmation(&mut content, state.settings_view().clear_journals(), &config.text);
+    debug::show_clear_confirmation(&mut content, state.settings_view().clear_confirmation(), &config.text);
     Some(content)
 }

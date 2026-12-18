@@ -14,6 +14,7 @@ mod facts;
 mod finalize;
 pub(crate) mod frame_policy;
 mod push_report;
+mod scene_start;
 
 pub use self::facts::{GridSource, StabilizationFacts};
 pub use self::push_report::{GravityGate, GyroCoverage, PushReport};
@@ -83,6 +84,10 @@ struct BufferedFramePayload {
     rs_lut: FrameRollingShutterLut,
     /// Оценка вертикали «вверх» в осях устройства на момент ЭТОГО кадра (без сдвига на look-ahead!).
     world_up_in_device: Option<Vec3>,
+    /// Кадр — первый кадр сцены ([`VideoStabilizer::reset_drift_memory`]): память выдачи (ограничитель, автозум,
+    /// включение горизонта) обнуляется перед его выдачей, а не перед подачей, чтобы кадры, уже стоящие в очереди,
+    /// вышли с прежней памятью.
+    starts_scene: bool,
 }
 
 impl BufferedFramePayload {
@@ -212,6 +217,8 @@ pub struct VideoStabilizer {
     last_facing: Option<LensFacing>,
     /// Факты подачи кадра, поданного последним вызовом `push_frame`.
     last_push_report: Option<PushReport>,
+    /// [`Self::reset_drift_memory`] вызван, а кадра сцены ещё не подавали: ближайший поданный кадр — первый кадр сцены.
+    scene_start_pending: bool,
     /// Только для повтора: после восстановления памяти ближайший кадр «прикрепляется» к потоку без сброса
     /// модели OIS (ключ потока в память не входит, а сброс при первом кадре стёр бы восстановленное).
     #[cfg(feature = "replay")]
@@ -238,6 +245,7 @@ impl VideoStabilizer {
             last_stream: None,
             last_facing: None,
             last_push_report: None,
+            scene_start_pending: false,
             #[cfg(feature = "replay")]
             restored_awaiting_stream: false,
         }
@@ -419,7 +427,13 @@ impl VideoStabilizer {
         #[cfg(not(feature = "replay"))]
         let keep_ois_on_attach = false;
 
+        let starts_scene = std::mem::take(&mut self.scene_start_pending);
         if self.config.settings().mode == StabilizationMode::Off && self.planner.pending_len() == 0 {
+            // Очереди нет: кадр выходит сразу, поэтому память выдачи обнуляется здесь же.
+            if starts_scene {
+                self.reset_issue_side_memory();
+                self.planner.forget_past();
+            }
             let (world_up_in_device, report) = self.update_timing_without_stab(&input, gravity);
             self.last_push_report = Some(report);
             let grid = match input.user_zoom_crop {
@@ -584,7 +598,13 @@ impl VideoStabilizer {
             gyro_step_available: coverage,
             rs_lut,
             world_up_in_device,
+            starts_scene,
         };
+        if starts_scene {
+            // Прошлые позы окна забываются перед сглаживанием именно этого кадра, а не сейчас: впереди него в очереди
+            // стоят кадры до сцены, им прошлое ещё нужно.
+            self.planner.start_fresh_window_at_next_frame();
+        }
 
         let look_ahead = self.config.look_ahead_window();
         let target_depth = look_ahead.max_frames;

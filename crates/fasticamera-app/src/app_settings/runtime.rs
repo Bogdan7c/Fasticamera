@@ -22,9 +22,11 @@
 use std::sync::Arc;
 
 use camera_core::StreamingPause;
-use camera_screen::{CameraActivityWish, ScreenAction};
+use camera_screen::{CameraActivityWish, DebugBadgeVisibility, ScreenAction};
 use render_loop::viewfinder::{VideoProbeCommand, ViewfinderCommand};
-use settings_contract::{AppSettings, DebugSettings, Haptics, SettingChange, SettingsSnapshot, ShootingMemory};
+use settings_contract::{
+    AppSettings, DebugSettings, Haptics, RawSceneSwitch, SettingChange, SettingsSnapshot, ShootingMemory,
+};
 
 use app_config::{ChangeOutcome, PersistenceOutcome, RememberOutcome, SettingsStore};
 
@@ -38,6 +40,7 @@ use super::translate::{
     still_plan_settings_of, video_auto_low_light_fps_of, video_view_assist_of,
 };
 use crate::flight_recorder::{FlightRecorderLink, PostOutcome};
+use crate::scene_platform::{RawSceneStreamPort, ReconcileOutcome};
 use crate::still_plan_settings::StillPlanSettingsSource;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
 use camera_contract::control::ExposureTime;
@@ -60,6 +63,9 @@ pub struct SettingsWiring {
     pub still_plan: StillPlanSettingsSource,
     /// Журнал «чёрный ящик»: тумблер настроек доносится до него через управляющий поток (не на потоке рендера).
     pub flight_recorder: FlightRecorderLink,
+    /// Потоки кадров сцены: тумблер «RAW Scene» доносится до них здесь (флаг чтения процессором, очередь рекордера,
+    /// перезапуск потока при закрытии настроек). `None` — сборка без службы сцены: тумблер ничего не меняет.
+    pub scene_stream: Option<Arc<dyn RawSceneStreamPort>>,
 }
 
 impl SettingsWiring {
@@ -79,6 +85,7 @@ impl SettingsWiring {
             store: self.store.clone(),
             still_plan: self.still_plan.clone(),
             flight_recorder: self.flight_recorder.clone(),
+            scene_stream: self.scene_stream.clone(),
             engine,
             render,
             seen_snapshot: None,
@@ -99,6 +106,9 @@ impl SettingsWiring {
             video_motion_shutter_cap: AcknowledgedLevel::new("потолок выдержки видео ради резкости"),
             video_view_assist: AcknowledgedLevel::new("LOG View Assist видоискателя"),
             debug_settings: AcknowledgedLevel::new("настройки журнала Flight Recorder (тумблер, слои, сетка)"),
+            raw_scene: AcknowledgedLevel::new("тумблер RAW Scene (потоки кадров сцены)"),
+            debug_badge: AcknowledgedLevel::new("значок Debug на экране камеры"),
+            stream_reconcile_pending: false,
             counters: SettingsCounters::default(),
         }
     }
@@ -117,12 +127,16 @@ pub struct SettingsRuntime {
     store: SettingsStore,
     still_plan: StillPlanSettingsSource,
     flight_recorder: FlightRecorderLink,
+    scene_stream: Option<Arc<dyn RawSceneStreamPort>>,
     engine: Box<dyn EngineSettingsPort>,
     render: Arc<dyn RenderControl>,
     /// Снимок, о котором экран уже знает; `None` — экрану ещё ничего не отправляли.
     seen_snapshot: Option<Arc<SettingsSnapshot>>,
     /// Запомненная съёмка этому экрану уже отправлена (один раз за экран).
     restore_sent: bool,
+    /// Потоки кадров надо сверить с тумблером «RAW Scene» (перезапуск, если собраны иначе): взводится, когда
+    /// настройки закрылись, и снимается, когда сверка дошла до движка (или ничего не расходилось).
+    stream_reconcile_pending: bool,
     flicker: AcknowledgedLevel<FlickerProtectionSetting>,
     low_light_priority: AcknowledgedLevel<LowLightPriority>,
     low_light_max_shutter: AcknowledgedLevel<ExposureTime>,
@@ -140,6 +154,9 @@ pub struct SettingsRuntime {
     video_motion_shutter_cap: AcknowledgedLevel<MotionShutterCap>,
     video_view_assist: AcknowledgedLevel<ViewAssistMode>,
     debug_settings: AcknowledgedLevel<DebugSettings>,
+    raw_scene: AcknowledgedLevel<RawSceneSwitch>,
+    /// Значок «Debug», как его видит экран: по ДЕЙСТВУЮЩЕЙ группе (закреп запуска поверх выбора человека).
+    debug_badge: AcknowledgedLevel<DebugBadgeVisibility>,
     counters: SettingsCounters,
 }
 
@@ -176,6 +193,16 @@ impl SettingsRuntime {
         self.store.snapshot().settings.video.clone()
     }
 
+    /// Тумблер «RAW Scene» (Настройки → Debug): включён — запись в режиме ВИДЕО снимает сцену.
+    ///
+    /// Возвращает ДЕЙСТВУЮЩЕЕ значение: закреп запуска (`--raw-scene` приёмки) сильнее выбора человека, как у
+    /// частоты замера; снимок и `settings.json` закреп не содержат.
+    pub fn raw_scene_switch(&self) -> settings_contract::RawSceneSwitch {
+        self.store
+            .launch_pins()
+            .raw_scene_over(self.store.snapshot().settings.debug.raw_scene)
+    }
+
     /// Формат фото по настройкам пользователя (`HEIF` / `JPEG`).
     pub fn photo_format(&self) -> settings_contract::PhotoFormat {
         self.store.snapshot().settings.photo.format
@@ -206,10 +233,53 @@ impl SettingsRuntime {
             self.counters.shooting_restores_sent += 1;
             actions.push(ScreenAction::ShootingRestored(self.store.restored_shooting()));
         }
+        self.drive_debug_badge(&snapshot.settings.debug, &mut actions);
         self.drive_receivers(&snapshot.settings);
+        let paused_before = self.pause.acknowledged() == Some(StreamingPause::Paused);
         self.pause
             .drive(streaming_pause_of(wish), |pause| self.engine.set_streaming_pause(pause));
+        self.reconcile_scene_stream_after_settings(wish, paused_before);
         actions
+    }
+
+    /// Действующая группа «Debug»: закреп запуска поверх выбора человека. Одна точка для всех, кто должен видеть
+    /// действующие тумблеры (журнал, значок на экране).
+    fn effective_debug(&self, chosen: DebugSettings) -> DebugSettings {
+        self.store.launch_pins().debug_over(chosen)
+    }
+
+    /// Сообщает экрану, нужен ли значок «Debug». Решает приложение, а не снимок: закреп `--raw-scene on` показывает
+    /// значок, которого выбор человека не просит, а `off` скрывает значок при выбранном «вкл». Новый экран
+    /// получает значение на первом кадре (запись о принятом у каждого экрана своя).
+    fn drive_debug_badge(&mut self, chosen: &DebugSettings, actions: &mut Vec<ScreenAction>) {
+        let wanted = DebugBadgeVisibility::of_effective(self.effective_debug(*chosen));
+        self.debug_badge.drive(wanted, |visibility| {
+            actions.push(ScreenAction::DebugBadgeFactChanged(visibility));
+            Delivery::Accepted
+        });
+    }
+
+    /// Настройки закрылись (пауза камеры снята): потоки кадров собираются под тумблер «RAW Scene». Перезапуск
+    /// ставится в очередь движка ПОСЛЕ команды снять паузу, а во время самой паузы поток не трогается: человек ещё в
+    /// настройках и может передумать. Расхождение, которое не удалось исправить сейчас (очередь полна), повторится на
+    /// следующем кадре.
+    fn reconcile_scene_stream_after_settings(&mut self, wish: CameraActivityWish, paused_before: bool) {
+        let Some(port) = &self.scene_stream else {
+            return;
+        };
+        if wish == CameraActivityWish::Live && paused_before {
+            self.stream_reconcile_pending = true;
+        }
+        if !self.stream_reconcile_pending || wish != CameraActivityWish::Live {
+            return;
+        }
+        match port.reconcile() {
+            ReconcileOutcome::AlreadyMatches | ReconcileOutcome::RestartRequested => {
+                self.stream_reconcile_pending = false;
+            }
+            // Движок не принял: оставляем взведённым, следующий кадр повторит (причина уже в логе порта).
+            ReconcileOutcome::RestartNotPossible(_) => {}
+        }
     }
 
     /// Экран ещё не видел именно этот снимок.
@@ -282,10 +352,21 @@ impl SettingsRuntime {
         self.video_view_assist.drive(settings.video.view_assist, |mode| {
             deliver_video_view_assist(render, mode)
         });
-        // Журнал: просьба уходит в почтовый ящик управляющего потока, службу на потоке рендера не зовём.
+        // Потоки кадров сцены: желание (флаг чтения и очередь рекордера) ставится сразу, а пересборка идущего потока —
+        // позже, при закрытии настроек. Действующее значение: закреп запуска сильнее выбора человека.
+        if let Some(port) = &self.scene_stream {
+            let scene_switch = self.store.launch_pins().raw_scene_over(settings.debug.raw_scene);
+            self.raw_scene.drive(scene_switch, |switch| {
+                port.set_wanted(switch);
+                Delivery::Accepted
+            });
+        }
+        // Журнал: просьба уходит в почтовый ящик управляющего потока, службу на потоке рендера не зовём. Группа идёт
+        // с ДЕЙСТВУЮЩИМ тумблером сцены (закреп запуска поверх выбора): журнал сцены решает по нему (FR43).
         let journal = &self.flight_recorder;
+        let effective_debug = self.effective_debug(settings.debug);
         self.debug_settings
-            .drive(settings.debug, |debug| deliver_debug_settings(journal, debug));
+            .drive(effective_debug, |debug| deliver_debug_settings(journal, debug));
     }
 
     /// Исходы записей `settings.json`: неудачные считаем (предупреждение `SaveFailed` уже лежит в снимке).

@@ -25,6 +25,7 @@ mod point_release;
 mod recovery;
 mod recovery_limits;
 mod request_tickets;
+mod restart_stream;
 mod standby_demand;
 mod standby_failures;
 mod standby_promotion;

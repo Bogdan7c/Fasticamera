@@ -14,6 +14,7 @@
 //! Проверка не останавливается на первой находке: испорченная строка индекса не мешает проверить остальные.
 
 mod frames;
+mod references;
 mod report;
 
 use std::path::Path;
@@ -22,15 +23,15 @@ use shell_contract::clock::BoottimeNanos;
 
 use self::frames::StreamWalk;
 use self::report::Findings;
-pub use self::report::{SceneProblem, SceneVerifyReport, SceneVerifyWarning, StreamReport};
+pub use self::report::{SceneProblem, SceneVerifyReport, SceneVerifyWarning, SensorReport, StreamReport};
 use super::audio_line::{AudioLine, AudioTrackSummary};
 use super::error::SceneReadError;
-use super::files::{AUDIO_INDEX_FILE_NAME, GRAVITY_FILE_NAME, GYRO_FILE_NAME, ScenePlace};
+use super::files::{AUDIO_INDEX_FILE_NAME, ScenePlace};
 use super::manifest::{DataSync, JournalLink, SceneManifest};
 use super::reader::{SceneCompletion, SceneReader, SceneWarning, check_file_seal};
 use super::recovery::segments_in_directory;
 use super::segment::{FrameSpan, SegmentId};
-use super::sensor_line::{SensorLine, SensorTrackSummary, TimedSample};
+use super::sensor_line::{SensorLine, SensorTrackSummary};
 use super::sensor_reader::SensorLines;
 use crate::gyro::{GyroCoverage, GyroPolicy};
 use crate::place::MANIFEST_FILE_NAME;
@@ -38,7 +39,7 @@ use crate::place::MANIFEST_FILE_NAME;
 /// Проверяет сцену версии 2. `Err` — сцена не читается вообще: испорчен манифест, неизвестная версия, отказал
 /// накопитель. Всё, что найдено в читаемой сцене, — в [`SceneVerifyReport::problems`].
 pub fn verify_scene(directory: &Path) -> Result<SceneVerifyReport, SceneReadError> {
-    let reader = SceneReader::open(directory)?;
+    let mut reader = SceneReader::open(directory)?;
     let mut findings = Findings::default();
     if reader.completion() == &SceneCompletion::AbandonedWithoutOutcome {
         findings.problems.push(SceneProblem::AbandonedWithoutOutcome);
@@ -48,14 +49,14 @@ pub fn verify_scene(directory: &Path) -> Result<SceneVerifyReport, SceneReadErro
     if streams.iter().all(|stream| stream.frames == 0) {
         findings.problems.push(SceneProblem::NoFramesWritten);
     }
-    let gyro = check_sensor(reader.gyro_lines(), GYRO_FILE_NAME, &mut findings)?;
-    let gravity = check_sensor(reader.gravity_lines(), GRAVITY_FILE_NAME, &mut findings)?;
+    let sensors = check_sensors(&reader, &mut findings)?;
     check_gyro_coverage(&reader, &mut findings)?;
     let audio = check_audio(&reader, &mut findings)?;
     if let Some(manifest) = reader.closed_manifest() {
-        check_totals(manifest, &streams, (gyro, gravity, audio), &mut findings);
+        check_totals(manifest, &streams, (&sensors, audio), &mut findings);
         check_unlisted_segments(directory, &reader, &mut findings)?;
     }
+    references::check_frame_references(&mut reader, &mut findings)?;
     for warning in reader.warnings() {
         match warning {
             SceneWarning::FileMissing { file } => findings.push_missing_file(file),
@@ -69,8 +70,7 @@ pub fn verify_scene(directory: &Path) -> Result<SceneVerifyReport, SceneReadErro
         scene_id: reader.facts().scene_id.clone(),
         completion: reader.completion().clone(),
         streams,
-        gyro,
-        gravity,
+        sensors,
         audio,
         problems: findings.problems,
         warnings: findings.warnings,
@@ -114,15 +114,22 @@ fn check_streams(
     Ok(reports)
 }
 
-/// Проходит файл датчика: каждая строка цела, время растёт.
-fn check_sensor<Sample>(
-    lines: SensorLines<Sample>,
-    file: &'static str,
-    findings: &mut Findings,
-) -> Result<SensorTrackSummary, SceneReadError>
-where
-    Sample: TimedSample + serde::de::DeserializeOwned,
-{
+/// Проходит файлы всех датчиков: каждая строка цела, время растёт.
+fn check_sensors(reader: &SceneReader, findings: &mut Findings) -> Result<Vec<SensorReport>, SceneReadError> {
+    let mut reports = Vec::new();
+    for (id, sensor) in reader.sensors() {
+        let summary = check_sensor(reader.sensor_lines(id)?, &sensor.file, findings)?;
+        reports.push(SensorReport {
+            file: sensor.file.clone(),
+            kind: sensor.kind,
+            summary,
+        });
+    }
+    Ok(reports)
+}
+
+/// Проходит файл одного датчика.
+fn check_sensor(lines: SensorLines, file: &str, findings: &mut Findings) -> Result<SensorTrackSummary, SceneReadError> {
     let mut summary = SensorTrackSummary::default();
     for line in lines {
         let line = match line {
@@ -133,19 +140,20 @@ where
             }
         };
         if let SensorLine::Sample(sample) = &line
-            && summary.last.is_some_and(|last| sample.time() <= last)
+            && summary.last.is_some_and(|last| sample.time <= last)
         {
             findings.problems.push(SceneProblem::Disagreement {
                 place: ScenePlace::whole(file),
-                detail: format!("метка {} не позже предыдущей", sample.time().as_nanos()),
+                detail: format!("метка {} не позже предыдущей", sample.time.as_nanos()),
             });
         }
         summary.observe(&line);
     }
-    if summary.lost_samples > 0 {
+    if summary.loss_events > 0 {
         findings.warnings.push(SceneVerifyWarning::SensorSamplesLost {
-            file,
+            file: file.to_owned(),
             samples: summary.lost_samples,
+            losses: summary.loss_events,
         });
     }
     Ok(summary)
@@ -230,7 +238,7 @@ fn check_audio(reader: &SceneReader, findings: &mut Findings) -> Result<AudioTra
 fn check_totals(
     totals: &SceneManifest,
     streams: &[StreamReport],
-    tracks: (SensorTrackSummary, SensorTrackSummary, AudioTrackSummary),
+    tracks: (&[SensorReport], AudioTrackSummary),
     findings: &mut Findings,
 ) {
     let written: u64 = streams.iter().map(|stream| stream.frames).sum();
@@ -244,12 +252,10 @@ fn check_totals(
     if totals.counters.written != written || totals.counters.camera_lost_frames != camera_lost {
         disagree("счётчики кадров");
     }
-    let (gyro, gravity, audio) = tracks;
-    if totals.gyro != gyro {
-        disagree("гироскоп");
-    }
-    if totals.gravity != gravity {
-        disagree("гравитация");
+    let (sensors, audio) = tracks;
+    let manifest_sensors = totals.sensors.iter().map(|record| (&record.file, &record.summary));
+    if !manifest_sensors.eq(sensors.iter().map(|sensor| (&sensor.file, &sensor.summary))) {
+        disagree("датчики");
     }
     if totals.audio != audio {
         disagree("звук");

@@ -10,6 +10,7 @@ use std::time::Instant;
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::frame_passport::{FrameCaptureDetails, FrameSequence, StreamPassport};
 use camera_contract::raw_format::RawFormat;
+use camera_contract::raw_metadata::FullCaptureResultHandle;
 use shell_contract::sync_fence::GpuWaitFence;
 
 use super::camera_loss_watch::CameraLossWatch;
@@ -20,6 +21,7 @@ use super::viewfinder_cell::{PrimingAfterFlush, ViewfinderCell};
 use super::{StreamEpoch, StreamStart};
 use crate::config::RawFrameStreamConfig;
 use crate::counters::{CameraLossBeforeFrame, StreamAccounting};
+use crate::cpu_read::{CpuRead, CpuReadWanted};
 use crate::lease::RawFrameLease;
 use crate::pool::{PoolPlan, ReaderPool};
 use crate::producer_frame::ProducerFrame;
@@ -39,6 +41,9 @@ pub(super) struct PendingFrame {
 pub(super) struct BufferedResult {
     pub(super) sensor_timestamp: SensorTimestamp,
     pub(super) details: FrameCaptureDetails,
+    /// Ручка полного ответа камеры (сцена, E97); `None`, пока копия не включена. Едет рядом с `details`,
+    /// а не внутри: `FrameCaptureDetails` остаётся `Copy`.
+    pub(super) full_result: Option<FullCaptureResultHandle>,
 }
 
 pub(super) struct HubState {
@@ -71,6 +76,12 @@ pub(super) struct HubState {
     pub(super) lossless: LosslessQueues,
     /// Опора темпа показываемой эпохи для счёта потерь камеры (см. `camera_loss_watch.rs`).
     pub(super) camera_loss_watch: CameraLossWatch,
+    /// Желание «читать кадры процессором»: решается в ответе каждого `begin_stream` (см. `cpu_read.rs`).
+    pub(super) cpu_read_wanted: CpuReadWanted,
+    /// Решение о чтении процессором, с которым начата ПОКАЗЫВАЕМАЯ эпоха (то, что вернул её `begin_stream`; у
+    /// эпохи, ставшей показываемой обменом с тёплой, — решение её собственного `begin_standby_stream`). Нужно
+    /// владельцу потока, чтобы узнать, собран ли идущий поток с тем, чего он хочет сейчас (E100).
+    pub(super) shown_cpu_read: CpuRead,
 }
 
 /// Размер одного RAW-кадра в байтах для расчёта бюджета кольца.
@@ -102,6 +113,8 @@ impl HubState {
             ring_capacity: 0,
             lossless: LosslessQueues::default(),
             camera_loss_watch: CameraLossWatch::default(),
+            cpu_read_wanted: CpuReadWanted::default(),
+            shown_cpu_read: CpuRead::default(),
         }
     }
 
@@ -125,9 +138,12 @@ impl HubState {
         self.viewfinder
             .set_every_frame_capacity(usize::try_from(self.config.every_frame_queue_cells()).unwrap_or(usize::MAX));
         self.reader_pool = Some(ReaderPool::of_plan(self.epoch, &pool));
+        let cpu_read = CpuRead::decided_for(self.cpu_read_wanted);
+        self.shown_cpu_read = cpu_read;
         StreamStart {
             epoch: self.epoch,
             pool,
+            cpu_read,
         }
     }
 

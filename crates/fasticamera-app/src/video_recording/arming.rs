@@ -52,6 +52,7 @@ use super::arming_plan::{
     plan_arm,
 };
 use super::arming_pool::{PoolDemandEffect, PoolDemandHold, PoolShortfallCause, StreamChange};
+use super::arming_scene::SceneStreamGate;
 use super::arming_support::{camera_rejected, same_chain_ignoring_orientation, same_readout_and_rate, streaming_mode};
 use super::pool_demand::{VideoPoolPlan, armed_pool_demand};
 use super::render_confirm::{
@@ -242,6 +243,8 @@ pub struct VideoArming {
     render_status: Option<Arc<dyn RenderStatusSource>>,
     camera: Option<CameraHandle>,
     pool: PoolDemandHold,
+    /// Потоки кадров сцены: взвод пересобирает поток под тумблер «RAW Scene», если он собран иначе.
+    scene_stream: SceneStreamGate,
     /// Вступила ли потребность пула в силу после последнего применённого плана.
     pool_effect: PoolDemandEffect,
     rear_ois_mode: OisCompensationMode,
@@ -264,6 +267,7 @@ impl VideoArming {
             render_status: None,
             camera: None,
             pool: PoolDemandHold::new(VideoPoolPlan::default().photo_baseline()),
+            scene_stream: SceneStreamGate::default(),
             pool_effect: PoolDemandEffect::InEffect,
             rear_ois_mode: OisCompensationMode::HybridWithOis,
             pool_plan: VideoPoolPlan::default(),
@@ -276,6 +280,10 @@ impl VideoArming {
 
     pub(super) fn set_camera(&mut self, camera: CameraHandle) {
         self.camera = Some(camera);
+    }
+
+    pub(super) fn set_scene_stream(&mut self, port: Arc<dyn crate::scene_platform::RawSceneStreamPort>) {
+        self.scene_stream.connect(port);
     }
 
     pub(super) fn set_pool_demand_control(&mut self, control: Arc<dyn VideoPoolDemandControl>) {
@@ -504,7 +512,8 @@ impl VideoArming {
         };
         let status = self.wait_for_streaming(camera)?;
         if streaming_mode(&status).is_some_and(|current| same_readout_and_rate(current, wanted)) {
-            return Ok(StreamChange::KeptAsIs);
+            // Режим нужный, но поток мог быть собран без чтения кадров процессором, а тумблер «RAW Scene» включён.
+            return self.settle_scene_stream(camera);
         }
         camera
             .configure(wanted)
@@ -515,6 +524,16 @@ impl VideoArming {
             })
             .map(|_| StreamChange::Restarted)
             .ok_or(VideoArmFailure::CameraModeTimeout { wanted })
+    }
+
+    /// Поток уже нужного режима: пересобирает его под тумблер «RAW Scene», если собран иначе, и дожидается камеры.
+    fn settle_scene_stream(&self, camera: &CameraHandle) -> Result<StreamChange, VideoArmFailure> {
+        let change = self.scene_stream.settle_matching_stream();
+        if change == StreamChange::Restarted {
+            // Новый поток начат: дальше взвод работает с уже идущей камерой.
+            self.wait_for_streaming(camera)?;
+        }
+        Ok(change)
     }
 
     fn apply_optical_stabilization(&mut self, wanted: OpticalStabilizationControl) -> Result<(), VideoArmFailure> {

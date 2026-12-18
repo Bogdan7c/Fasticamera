@@ -177,6 +177,19 @@ fn focus_and_stamp_events_are_exact() {
         }),
         r#"{"k":"event","event":"white_take_refused","reason":"not_streaming"}"#
     );
+    // Отказы «перезапусти поток» названы собственными словами, а не чужими причинами (сцена RAW, E100).
+    assert_eq!(
+        event(EventRecord::WhiteTakeRefused {
+            reason: CommandRefusal::NothingToRestart
+        }),
+        r#"{"k":"event","event":"white_take_refused","reason":"nothing_to_restart"}"#
+    );
+    assert_eq!(
+        event(EventRecord::WhiteTakeRefused {
+            reason: CommandRefusal::RestartForbiddenDuringRecording
+        }),
+        r#"{"k":"event","event":"white_take_refused","reason":"restart_forbidden_during_recording"}"#
+    );
     assert_eq!(
         event(EventRecord::AeMeasurementFailed {
             seq: Some(12),

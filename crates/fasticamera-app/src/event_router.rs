@@ -141,6 +141,8 @@ pub struct RouterParts {
     pub look: Option<LookHandle>,
     /// Настройки пользователя (`None` — сборка без хранилища настроек: ПК-сценарии и тесты).
     pub settings: Option<SettingsWiring>,
+    /// Платформа RAW-сцен (sim-04): `None` — сцен нет (нет каталога в конфиге запуска, ПК-сценарии, тесты).
+    pub scene_recording: Option<crate::scene_recording::SceneRecordingWiring>,
 }
 
 /// Итог одного шага маршрутизатора.
@@ -213,8 +215,12 @@ impl EventRouter {
                 Some(look) => service.with_look(look),
                 None => service,
             };
-            match parts.settings {
+            let service = match parts.settings {
                 Some(settings) => service.with_settings(settings),
+                None => service,
+            };
+            match parts.scene_recording {
+                Some(scene) => service.with_scene_recording(scene),
                 None => service,
             }
         };

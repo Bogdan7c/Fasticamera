@@ -3,13 +3,16 @@
 
 mod camera_losses;
 mod concurrency;
+mod cpu_read;
 mod distribution;
 mod epochs;
 mod every_frame;
+mod full_result;
 mod jitter_buffer;
 mod jitter_buffer_property;
 mod journal;
 mod journal_layers;
+mod lock_timing;
 mod lossless_intake;
 mod pairing;
 mod pool_and_flow;

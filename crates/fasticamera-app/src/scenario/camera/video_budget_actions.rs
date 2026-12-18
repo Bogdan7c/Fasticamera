@@ -75,6 +75,37 @@ pub fn recorder_problem(obs: &TickObs, pause_expected: bool) -> Option<String> {
     }
 }
 
+/// Чем подтверждается пауза и продолжение записи.
+///
+/// У видео пауза видна рендеру (`probe.paused`: кодер перестал получать кадры). У RAW-сцены кодера нет, рендер остаётся
+/// во взведённом состоянии и паузы не показывает: её видно по затвору и по фазе рекордера (`Paused`/`Recording`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PauseProof {
+    /// Затвор и флаг `paused` видеопути рендера.
+    #[default]
+    ShutterAndRenderProbe,
+    /// Затвор и фаза рекордера: запись RAW-сцены.
+    ShutterAndRecorderPhase,
+}
+
+impl PauseProof {
+    /// Запись стоит на паузе по этому доказательству.
+    fn shows_paused(self, obs: &TickObs) -> bool {
+        match self {
+            Self::ShutterAndRenderProbe => obs.probe.as_ref().is_some_and(|probe| probe.paused),
+            Self::ShutterAndRecorderPhase => obs.screen.state.video_recorder_phase == VideoRecorderPhase::Paused,
+        }
+    }
+
+    /// Запись снова идёт по этому доказательству (не на паузе).
+    fn shows_resumed(self, obs: &TickObs) -> bool {
+        match self {
+            Self::ShutterAndRenderProbe => !self.shows_paused(obs),
+            Self::ShutterAndRecorderPhase => obs.screen.state.video_recorder_phase == VideoRecorderPhase::Recording,
+        }
+    }
+}
+
 /// Стадия действия.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -110,11 +141,24 @@ pub struct ActionRun {
     zoom_target_milli: u32,
     /// Исполнение действия управления кадром (тап, блокировка, EV, ручная экспозиция, белое); `None` у прежних четырёх.
     control: Option<ControlRun>,
+    /// Чем подтверждается пауза (у видео и у RAW-сцены разное).
+    pause_proof: PauseProof,
 }
 
 impl ActionRun {
+    /// Действие в записи видео.
     pub fn new(action: BudgetAction) -> Self {
+        Self::with_pause_proof(action, PauseProof::ShutterAndRenderProbe)
+    }
+
+    /// Действие в записи RAW-сцены: пауза подтверждается фазой рекордера, а не рендером.
+    pub fn for_scene(action: BudgetAction) -> Self {
+        Self::with_pause_proof(action, PauseProof::ShutterAndRecorderPhase)
+    }
+
+    fn with_pause_proof(action: BudgetAction, pause_proof: PauseProof) -> Self {
         Self {
+            pause_proof,
             action,
             phase: Phase::Begin,
             stills_before: 0,
@@ -200,14 +244,15 @@ impl ActionRun {
     }
 
     fn poll_pause(&mut self, obs: &TickObs, cmds: &mut Cmds) -> ActionPoll {
-        let probe_paused = obs.probe.as_ref().is_some_and(|probe| probe.paused);
+        let proof_paused = self.pause_proof.shows_paused(obs);
+        let proof_resumed = self.pause_proof.shows_resumed(obs);
         match self.phase {
             Phase::Begin => {
                 cmds.actions.push(ScreenAction::VideoPauseResumeTapped { at: obs.ts });
                 self.phase = Phase::WaitPaused;
             }
             Phase::WaitPaused => {
-                if obs.screen.state.shutter_activity == ShutterActivity::Paused && probe_paused {
+                if obs.screen.state.shutter_activity == ShutterActivity::Paused && proof_paused {
                     self.phase = Phase::Paused { since: obs.now };
                 }
             }
@@ -218,7 +263,7 @@ impl ActionRun {
                 }
             }
             Phase::WaitResumed => {
-                if obs.screen.state.shutter_activity == ShutterActivity::Recording && !probe_paused {
+                if obs.screen.state.shutter_activity == ShutterActivity::Recording && proof_resumed {
                     return ActionPoll::Done("пауза и продолжение подтверждены затвором и рендером".to_owned());
                 }
             }

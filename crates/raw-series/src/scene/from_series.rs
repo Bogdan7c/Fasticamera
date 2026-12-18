@@ -11,10 +11,12 @@ use std::sync::Arc;
 use super::error::SceneReadError;
 use super::frame::FramesFile;
 use super::frame_line::{CameraLossBefore, SceneFrameLine};
-use super::manifest::GpuMemoryAtStart;
+use super::memory::SceneMemory;
+use super::raw_result::ResultsFile;
 use super::reader::{SceneCompletion, SceneFacts, SceneWarning};
 use super::segment::{FrameSpan, SceneStream, SegmentFacts, SegmentId, SegmentOpening};
 use super::tables::{LoadedSegment, SegmentEntry, StreamTable};
+use super::warm_up::SceneWarmUp;
 use crate::events::{FrameIndex, WrittenFrame};
 use crate::manifest::FORMAT_VERSION;
 use crate::place::FRAMES_FILE_NAME;
@@ -64,7 +66,9 @@ fn facts_of(reader: &SeriesReader) -> SceneFacts {
         start_facts: manifest.start_facts.clone(),
         end_facts: manifest.end_facts.clone(),
         limits: None,
-        gpu_memory: GpuMemoryAtStart::NotRecorded,
+        memory: SceneMemory::NotRecorded,
+        warm_up: SceneWarmUp::NotRecorded,
+        cameras: Vec::new(),
         completion: match reader.completion() {
             SeriesCompletion::Finished(outcome) => SceneCompletion::SeriesEnded(outcome),
             SeriesCompletion::AbandonedWithoutOutcome => SceneCompletion::AbandonedWithoutOutcome,
@@ -115,6 +119,7 @@ fn load_single_segment(directory: &Path, reader: &SeriesReader) -> Result<Loaded
             file: Arc::new(file),
             regions: Arc::from(manifest.regions.clone()),
         },
+        results_file: ResultsFile::none_for_series(),
         lines: written.iter().map(line_of).collect(),
         named_skips,
     })
@@ -131,5 +136,6 @@ fn line_of(frame: &WrittenFrame) -> SceneFrameLine {
         crc32c: Checksum(frame.crc32c),
         camera_loss_before: CameraLossBefore::NotJudged,
         capture: frame.capture,
+        raw_result: None,
     }
 }

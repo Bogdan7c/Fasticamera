@@ -40,13 +40,12 @@ pub struct RecorderIdentity {
 }
 
 impl RecorderIdentity {
-    /// Кто записывает, по конфигу запуска: версия crate-а, тип сборки (`debug`/`release`/`rec`) и модель телефона
+    /// Кто записывает, по конфигу запуска: версия crate-а, тип сборки (`debug`/`release`) и модель телефона
     /// (Kotlin присылает её секцией `device`; нет секции — честное `unknown`, а не выдуманное значение).
     pub fn from_config(config: &RuntimeConfig) -> Self {
         let build_type = match config.build_type() {
             BuildType::Debug => "debug",
             BuildType::Release => "release",
-            BuildType::Rec => "rec",
         };
         Self {
             app: AppInfo {

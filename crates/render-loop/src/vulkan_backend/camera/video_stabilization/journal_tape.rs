@@ -16,6 +16,8 @@
 //!    переживает смену кольца: оба кольца — один датчик на одной шкале времени.
 //! 4. `gyro_hwm_ns` («высокая вода») = время последнего отсчёта, поданного стабилизатору. Курсор записи и высокая
 //!    вода — одно число, потому что пишутся именно те отсчёты, что ушли в стабилизатор (одно чтение кольца на кадр).
+//! 5. Во время RAW-сцены хозяин сырых отсчётов — файлы сцены (E80): курсор и высокая вода идут как обычно, а сами
+//!    отсчёты в журнал не пишутся ([`GyroSamplesJournaling::KeptInSceneFiles`]).
 
 mod input;
 mod labels;
@@ -60,6 +62,17 @@ impl FrameKey {
     }
 }
 
+/// Кто хранит сырые отсчёты гироскопа: журнал (обычно) или файлы RAW-сцены (E80, E47: у каждого входа один хозяин).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::vulkan_backend::camera) enum GyroSamplesJournaling {
+    /// Отсчёты пишет слой «Stabilization & Gyro» (правило E27: каждый отсчёт ровно один раз).
+    #[default]
+    Written,
+    /// Идёт RAW-сцена: отсчёты лежат в файлах сцены, журнал их не пишет. Отметка «до какого отсчёта прочитал»
+    /// (`gyro_hwm`) двигается как обычно: это вход алгоритма, а не отсчёт.
+    KeptInSceneFiles,
+}
+
 /// Что журнал хочет от стабилизатора на текущем кадре. Снимается один раз на кадр.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JournalActivity {
@@ -84,6 +97,8 @@ pub(super) struct StabilizerJournalTape {
     /// не тот, что подан последним, а его паспорт к моменту выхода уже не в руках стабилизатора.
     frame_keys: VecDeque<(u64, FrameKey)>,
     frame_keys_capacity: usize,
+    /// Кто сейчас хранит сырые отсчёты гироскопа.
+    gyro_samples: GyroSamplesJournaling,
 }
 
 impl Default for StabilizerJournalTape {
@@ -116,7 +131,14 @@ impl StabilizerJournalTape {
             gyro_cursor,
             frame_keys: VecDeque::with_capacity(frame_keys_capacity),
             frame_keys_capacity,
+            gyro_samples: GyroSamplesJournaling::default(),
         }
+    }
+
+    /// Кто хранит сырые отсчёты гироскопа с этого момента. Идемпотентно: сессия ставит значение на каждом кадре, поэтому
+    /// пересозданный стабилизатор не теряет состояние сцены.
+    pub(super) fn set_gyro_samples_journaling(&mut self, journaling: GyroSamplesJournaling) {
+        self.gyro_samples = journaling;
     }
 
     /// Начало подачи кадра: ЕДИНСТВЕННЫЙ вопрос к приёмнику на кадр. Дальше весь кадр работает по этому снимку.
@@ -158,7 +180,8 @@ impl StabilizerJournalTape {
         self.frame_keys.clear();
     }
 
-    /// Пачка отсчётов гироскопа, ПОДАННАЯ стабилизатору: пишет в журнал те, которых там ещё нет.
+    /// Пачка отсчётов гироскопа, ПОДАННАЯ стабилизатору: пишет в журнал те, которых там ещё нет (во время RAW-сцены —
+    /// не пишет, только двигает курсор: [`GyroSamplesJournaling::KeptInSceneFiles`]).
     ///
     /// Окна соседних кадров перекрываются (запас назад 120 мс), поэтому один и тот же отсчёт приходит многократно;
     /// в журнал он попадает один раз — по курсору времени. Слой выключен — курсор не двигается и копий нет.
@@ -178,6 +201,9 @@ impl StabilizerJournalTape {
                 continue;
             }
             self.gyro_cursor.note_written(time_ns);
+            if self.gyro_samples == GyroSamplesJournaling::KeptInSceneFiles {
+                continue;
+            }
             pending[pending_len] = JournalGyroSample {
                 t_ns: time_ns,
                 x: sample.velocity.x_rad_per_s,

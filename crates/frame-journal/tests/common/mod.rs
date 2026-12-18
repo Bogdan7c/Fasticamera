@@ -19,8 +19,8 @@ use frame_journal::record::{
 use frame_journal::{
     AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalLayer,
     JournalService, JournalSummaryGrid, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
-    RecordingSummary, SettingsSnapshot, ShaderSummaryRecord, SummaryExtent, SummaryFrameKey, SummaryShape,
-    SummaryShapeError, SummaryUnit, VideoInfo,
+    RecordingSummary, SceneJournalStart, SettingsSnapshot, ShaderSummaryRecord, SummaryExtent, SummaryFrameKey,
+    SummaryShape, SummaryShapeError, SummaryUnit, VideoInfo,
 };
 use serde_json::Value;
 
@@ -140,6 +140,25 @@ pub fn start_for(file_name: &str) -> RecordingJournalStart {
         thermal_at_start: None,
         power_at_start: None,
         performance_hint: None,
+    }
+}
+
+/// Старт журнала сцены `scene_id` в каталоге `scene_directory` (каталог должен существовать).
+pub fn scene_start_for(scene_directory: &Path, scene_id: &str) -> SceneJournalStart {
+    SceneJournalStart {
+        app: AppInfo {
+            version: "0.1.0".to_owned(),
+            build_type: "release".to_owned(),
+        },
+        device: DeviceInfo {
+            model: "test-phone".to_owned(),
+        },
+        settings: SettingsSnapshot::new().with_flag("raw_scene", true),
+        thermal_at_start: None,
+        power_at_start: None,
+        performance_hint: None,
+        scene_id: frame_journal::record::SceneJournalId::new(scene_id).unwrap(),
+        scene_directory: scene_directory.to_path_buf(),
     }
 }
 

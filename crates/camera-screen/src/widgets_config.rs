@@ -11,6 +11,7 @@ use ui_draw::color::DisplayColor;
 use crate::debug_badge_layout::DebugBadgeLayout;
 use crate::manual_exposure_layout::ManualExposureCardLayout;
 use crate::video::layout::{VideoUiLayout, VideoUiLayoutError};
+use crate::video::raw_scene_bar::{RawSceneBarText, RawSceneBarTextError};
 use crate::white_button_layout::WhiteButtonLayout;
 use crate::white_layout::WhiteCardLayout;
 
@@ -47,6 +48,9 @@ pub enum WidgetConfigError {
     /// Раскладка видеорежима и QuickTake (сессия 10).
     #[error("видеорежим: {0}")]
     VideoLayout(#[from] VideoUiLayoutError),
+    /// Тексты панели RAW-сцены (`sim-04`).
+    #[error("панель RAW-сцены: {0}")]
+    RawSceneBar(#[from] RawSceneBarTextError),
 }
 
 /// Ряд значков над кадром.
@@ -445,6 +449,8 @@ pub struct WidgetLayoutConfig {
     pub manual_exposure_card: ManualExposureCardLayout,
     /// Элементы режима `VIDEO` и `QuickTake` (`video/layout.rs`, сессия 10).
     pub video: VideoUiLayout,
+    /// Подписи RAW-сцены в верхней панели видео: плашка готовности и капсулы разгона и записи (`sim-04`, FR85).
+    pub raw_scene_bar: RawSceneBarText,
     pub focus: FocusLayout,
     pub overlay: OverlayLayout,
     /// Значок «Debug» над кадром, пока журнал включён (`debug_badge_layout.rs`, FR18).
@@ -472,6 +478,7 @@ impl Default for WidgetLayoutConfig {
             white_button: WhiteButtonLayout::default(),
             manual_exposure_card: ManualExposureCardLayout::default(),
             video: VideoUiLayout::default(),
+            raw_scene_bar: RawSceneBarText::default(),
             focus: FocusLayout::default(),
             overlay: OverlayLayout::default(),
             debug_badge: DebugBadgeLayout::default(),
@@ -663,6 +670,7 @@ impl WidgetLayoutConfig {
         self.debug_badge.validate()?;
         self.manual_exposure_card.validate(card)?;
         self.video.validate(bottom, card)?;
+        self.raw_scene_bar.validate()?;
         positive("stage_rebuild_backoff_ms", self.stage_rebuild_backoff_ms)?;
         if !strip.raw_strike_angle_rad.is_finite() {
             return Err(WidgetConfigError::NotFinite {

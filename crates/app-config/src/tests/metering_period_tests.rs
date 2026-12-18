@@ -100,6 +100,7 @@ fn a_launch_pin_beats_the_stored_choice_but_never_reaches_the_snapshot_or_the_fi
     let pinned = StoreConfig {
         launch_pins: LaunchPins {
             metering_period: Some(period(1)),
+            ..LaunchPins::default()
         },
         ..fast_config()
     };

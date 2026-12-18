@@ -264,7 +264,7 @@ fn budget_of(plan: &VideoBudgetPlan, clip: Option<&ClipRecord>, timing: &TimingR
 }
 
 /// Тепло с обрезанным текстом ошибки.
-fn clip_heat(heat: ThermalSnapshot) -> ThermalSnapshot {
+pub(super) fn clip_heat(heat: ThermalSnapshot) -> ThermalSnapshot {
     ThermalSnapshot {
         error: heat.error.map(|error| clip_text(&error)),
         ..heat

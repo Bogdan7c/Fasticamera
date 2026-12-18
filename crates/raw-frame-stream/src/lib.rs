@@ -30,7 +30,9 @@
 
 mod config;
 mod counters;
+mod cpu_read;
 mod lease;
+mod lock_timing;
 mod pool;
 mod producer_frame;
 mod ring_pick;
@@ -42,7 +44,9 @@ pub use config::{
     VideoQueueDemand,
 };
 pub use counters::{CameraLossBeforeFrame, CameraLossCounters, RawStreamCounters};
+pub use cpu_read::{CpuRead, CpuReadWanted};
 pub use lease::RawFrameLease;
+pub use lock_timing::{HubLockCounters, LOCK_HISTOGRAM_BUCKETS, LockTimeCounters};
 pub use pool::{PoolPlan, ReaderPool, VideoPoolDemand};
 pub use producer_frame::{ProducerFrame, ReleaseFences};
 pub use ring_pick::{

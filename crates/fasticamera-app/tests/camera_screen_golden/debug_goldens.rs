@@ -10,7 +10,7 @@
 //! Эталоны снимаются с зонами жестов телефона владельца (156 / 132 px), как у раздела калибровки: без них стенд
 //! врёт про верх экрана.
 
-use camera_screen::{ScreenAction, ScreenConfig, SettingsPage};
+use camera_screen::{DebugBadgeVisibility, ScreenAction, ScreenConfig, SettingsPage};
 use settings_contract::{DebugLayer, FlightRecorderSwitch, LayerSwitch, SettingItem, SummaryGridSetting};
 use shell_contract::edge_insets::RawEdgeInsetsPx;
 use shell_contract::safe_area::SafeAreaInsets;
@@ -45,6 +45,11 @@ fn with_owner_insets(driver: &mut ScreenDriver) {
         SafeAreaInsets::try_from_insets(OWNER_INSETS).expect("зона"),
     ));
     driver.run(SETTLE_MS);
+}
+
+/// Слово приложения о значке «Debug».
+fn badge_fact(visibility: DebugBadgeVisibility) -> ScreenAction {
+    ScreenAction::DebugBadgeFactChanged(visibility)
 }
 
 fn recorder_snapshot(switch: FlightRecorderSwitch) -> ScreenAction {
@@ -109,6 +114,7 @@ fn the_debug_badge_on_the_photo_screen_is_a_small_pill_under_the_system_bar_and_
         let mut on = ScreenDriver::new();
         with_owner_insets(&mut on);
         on.act(recorder_snapshot(FlightRecorderSwitch::On));
+        on.act(badge_fact(DebugBadgeVisibility::Shown));
         on.run(SETTLE_MS);
         let on_shot = render(rig, &on);
 
@@ -137,6 +143,7 @@ fn the_debug_badge_on_the_video_screen_sits_above_the_format_pill() {
 
         // Журнал включается тем же снимком, что и формат `4K · 60 · LOG`: плашка формата остаётся прежней.
         let mut on = video_idle_driver_with(|settings| settings.debug.flight_recorder = FlightRecorderSwitch::On);
+        on.act(badge_fact(DebugBadgeVisibility::Shown));
         with_owner_insets(&mut on);
         let on_shot = render_video(rig, &on);
 
@@ -153,6 +160,38 @@ fn the_debug_badge_on_the_video_screen_sits_above_the_format_pill() {
             "значок {badge_bottom} px выше плашки формата {pill_top_px} px с зазором"
         );
         check_golden("debug_badge_video_idle", &on_shot);
+    });
+}
+
+/// Закреп запуска `--raw-scene on` (выбор человека «выкл») рисует тот же значок на кадре, а закреп `off` при
+/// выбранном «вкл» его не рисует: на экране решает слово приложения, не снимок.
+#[test]
+fn the_drawn_badge_follows_the_apps_word_over_the_snapshot_choice() {
+    with_rig(|rig| {
+        let mut quiet = ScreenDriver::new();
+        with_owner_insets(&mut quiet);
+        let quiet_shot = render(rig, &quiet);
+
+        let mut pinned_on = ScreenDriver::new();
+        with_owner_insets(&mut pinned_on);
+        pinned_on.act(recorder_snapshot(FlightRecorderSwitch::Off));
+        pinned_on.act(badge_fact(DebugBadgeVisibility::Shown));
+        pinned_on.run(SETTLE_MS);
+        let pinned_on_shot = render(rig, &pinned_on);
+
+        let mut pinned_off = ScreenDriver::new();
+        with_owner_insets(&mut pinned_off);
+        pinned_off.act(recorder_snapshot(FlightRecorderSwitch::On));
+        pinned_off.act(badge_fact(DebugBadgeVisibility::Hidden));
+        pinned_off.run(SETTLE_MS);
+        let pinned_off_shot = render(rig, &pinned_off);
+
+        assert_badge_only_change(&quiet_shot, &pinned_on_shot, "PHOTO pin on");
+        assert_eq!(
+            changed_bounds(&quiet_shot, &pinned_off_shot),
+            None,
+            "закреп выключил значок: кадр тот же, что без журнала, хотя выбор человека «вкл»"
+        );
     });
 }
 

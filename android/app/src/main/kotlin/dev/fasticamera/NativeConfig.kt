@@ -62,6 +62,17 @@ import org.json.JSONObject
  * без закрепления настройка по умолчанию (4) молча затёрла бы флаг. Число уходит числом, нечисловая строка — как есть;
  * границы проверяет Rust при initialize (вне 1…15 — отказ с названием поля).
  *
+ * `rawSceneDirectory` — внешний каталог сцен RAW (`getExternalFilesDir(null)/raw-scenes`, то есть
+ * `Android/data/<пакет>/files/raw-scenes`: папку забирают по USB и из release). Передаётся ВСЕМ сборкам, секция верхнего
+ * уровня `raw_scene` (`{"directory": ...}`). Внешнего каталога нет — секции нет, Rust сообщает «нет каталога», а камера
+ * работает и пишет видео как обычно.
+ *
+ * `rawScene` — закрепление тумблера «RAW Scene» на один запуск (intent-параметр `raw_scene`: `on` или `off`, поле
+ * `app_config.launch_pins.raw_scene`). Сильнее тумблера в настройках, в `settings.json` не пишется: приёмка на телефоне
+ * идёт с `settings_memory none`, и без закрепления тумблер по умолчанию молча затёр бы флаг. Регистр и пробелы по краям
+ * не важны (см. [RawSceneLaunchPin]); другое значение — громкое исключение при запуске. Закреп `on` сам включает
+ * журнал «чёрного ящика» даже при `flight_recorder off`.
+ *
  * `flightRecorderDirectory` — каталог журналов «чёрного ящика» (`getExternalFilesDir(null)/flight-recorder`, то есть
  * `Android/data/<пакет>/files/flight-recorder`: папку забирают по USB и из release). Передаётся ВСЕМ сборкам, поле
  * `flight_recorder.directory`. Внешнего каталога нет — поля нет, Rust сообщает «журнал недоступен» и камера работает.
@@ -118,16 +129,6 @@ import org.json.JSONObject
  * `saturation_warmup_ms`, секция `camera.scenarios.saturation`, 16a P4b). Имена работ Kotlin не разбирает, а передаёт
  * как есть: неизвестное имя и неверные числа Rust отвергает при initialize.
  *
- * `rawSeriesDirectory` — внешний каталог приложения (`getExternalFilesDir(null)` = `Android/data/<пакет>/files`), куда
- * сборка REC пишет серии RAW (denoise 01). Только в REC (`BuildConfig.BUILD_TYPE == "rec"`): в других сборках поля
- * нет, а строгий разбор Rust не знает секции `raw_series`. Вместе с каталогом REC просит у reader-а камеры чтение
- * буфера процессором (`camera.android.raw_reader_cpu_access = "gpu_and_cpu_read"`).
- *
- * `rawSeriesPlan` — план сценария `raw-series` одной строкой JSON (intent-параметр `raw_series_plan`, секция
- * `camera.scenarios.raw_series`, denoise 01). Kotlin разбирает строку только как JSON и кладёт объект как есть:
- * поля и значения плана проверяет Rust (неизвестное поле — отказ initialize). Невалидный JSON — громкое исключение
- * при запуске, а не молча пропущенный план.
- *
  * `stabBudgetStandardMs` / `stabBudgetActionMs` — бюджеты задержки видеостабилизатора на один запуск (intent-параметры
  * `stab_budget_standard_ms` и `stab_budget_action_ms`, секция `camera.video_stabilization.latency_budgets`, поля
  * `standard_ms` и `action_and_horizon_ms`): на сколько миллисекунд кадр показывается и пишется позже ради сглаживания
@@ -180,6 +181,8 @@ data class NativeConfig(
     val whiteMemory: String? = null,
     val settingsMemory: String? = null,
     val meteringPeriod: String? = null,
+    val rawScene: String? = null,
+    val rawSceneDirectory: String? = null,
     val flightRecorderDirectory: String? = null,
     val flightRecorder: String? = null,
     val flightRecorderLayers: String? = null,
@@ -198,8 +201,6 @@ data class NativeConfig(
     val stabBudgetStandardMs: String? = null,
     val stabBudgetActionMs: String? = null,
     val untrustedOpticalAxisCameras: List<String> = emptyList(),
-    val rawSeriesDirectory: String? = null,
-    val rawSeriesPlan: String? = null,
     val videoProbeDirectory: String? = null,
     val videoProbePlan: String? = null,
     val videoBudgetPlan: String? = null,
@@ -248,8 +249,6 @@ data class NativeConfig(
             scenarios.put("saturation", saturation)
         }
         val camera = JSONObject()
-        // План серии — в той же секции `camera.scenarios`, рядом с остальными сценариями (не затирает их).
-        rawSeriesPlan?.let { plan -> scenarios.put("raw_series", JSONObject(plan)) }
         val captureScenario = JSONObject()
         dngMode?.let { mode -> captureScenario.put("dng_mode", mode.trim()) }
         denoiseMode?.let { mode -> captureScenario.put("denoise_mode", mode.trim()) }
@@ -284,14 +283,9 @@ data class NativeConfig(
             val zoom = JSONObject().put("untrusted_optical_axis_cameras", JSONArray(untrustedOpticalAxisCameras))
             camera.put("engine", JSONObject().put("zoom", zoom))
         }
-        // Сборка REC: серии пишутся процессором из буфера камеры, значит reader обязан быть создан с CPU-usage.
-        rawSeriesDirectory?.let {
-            camera.put("android", JSONObject().put("raw_reader_cpu_access", "gpu_and_cpu_read"))
-        }
         if (camera.length() > 0) {
             json.put("camera", camera)
         }
-        rawSeriesDirectory?.let { directory -> json.put("raw_series", JSONObject().put("directory", directory)) }
         val tone = JSONObject()
         toneContrast?.let { value -> tone.put("contrast", numberOrRaw(value)) }
         toneDisplayMiddleGray?.let { value -> tone.put("display_middle_gray", numberOrRaw(value)) }
@@ -342,9 +336,16 @@ data class NativeConfig(
         meteringPeriod?.let { value ->
             appConfig.put("launch_pins", JSONObject().put("metering_period", numberOrRaw(value)))
         }
+        // Закрепление тумблера «RAW Scene» (уже нормализовано в `fromIntent`: `on` или `off`).
+        rawScene?.let { value ->
+            val pins = appConfig.optJSONObject("launch_pins") ?: JSONObject().also { appConfig.put("launch_pins", it) }
+            pins.put("raw_scene", value)
+        }
         if (appConfig.length() > 0) {
             json.put("app_config", appConfig)
         }
+        // Запись RAW-сцен: каталог есть у всех сборок (тумблер включает человек или приёмка, а не сборка).
+        rawSceneDirectory?.let { directory -> json.put("raw_scene", JSONObject().put("directory", directory)) }
         // Журнал «чёрный ящик»: каталог всем сборкам, переопределение тумблера — только если дан параметр запуска.
         val flightRecorderSection = JSONObject()
         flightRecorderDirectory?.let { directory -> flightRecorderSection.put("directory", directory) }
@@ -415,9 +416,6 @@ data class NativeConfig(
         /** Intent-параметр с числом пар A/B замера тока на строку (строка с целым числом). */
         const val EXTRA_AB_PAIRS = "ab_pairs"
 
-        /** Intent-параметр с планом сценария `raw-series` (одна строка JSON, только сборка REC). */
-        const val EXTRA_RAW_SERIES_PLAN = "raw_series_plan"
-
         /** Intent-параметр с планом сценария `video-probe` (одна строка JSON, проба 06a). */
         const val EXTRA_VIDEO_PROBE_PLAN = "video_probe_plan"
 
@@ -462,6 +460,12 @@ data class NativeConfig(
 
         /** Intent-параметр с частотой замера автоматики на один запуск: 1…15 кадров (границы проверяет Rust). */
         const val EXTRA_METERING_PERIOD = "metering_period"
+
+        /** Intent-параметр с закреплением тумблера «RAW Scene» на один запуск: `on` или `off` (разбор — [RawSceneLaunchPin]). */
+        const val EXTRA_RAW_SCENE = "raw_scene"
+
+        /** Подкаталог внешней папки приложения для сцен RAW. */
+        private const val RAW_SCENE_DIRECTORY_NAME = "raw-scenes"
 
         /** Intent-параметр с переопределением тумблера журнала «чёрный ящик» на один запуск: `on` или `off` (проверяет Rust). */
         const val EXTRA_FLIGHT_RECORDER = "flight_recorder"
@@ -558,6 +562,10 @@ data class NativeConfig(
             settingsMemory = intent.getStringExtra(EXTRA_SETTINGS_MEMORY),
             // Нет параметра — null, закрепления нет, частоту замера решает настройка.
             meteringPeriod = intent.getStringExtra(EXTRA_METERING_PERIOD),
+            // Нет параметра — null, закрепления нет, тумблер решает настройка; неверное значение — исключение.
+            rawScene = intent.getStringExtra(EXTRA_RAW_SCENE)?.let(RawSceneLaunchPin::normalize),
+            // Каталог сцен есть у всех сборок; нет внешней папки — null, секции в JSON нет.
+            rawSceneDirectory = externalFilesDirectory?.let { File(it, RAW_SCENE_DIRECTORY_NAME).absolutePath },
             // Каталог журналов есть у всех сборок; нет внешней папки — null, поле в JSON не попадает.
             flightRecorderDirectory = externalFilesDirectory?.let { File(it, FLIGHT_RECORDER_DIRECTORY_NAME).absolutePath },
             // Нет параметра — null, поле в JSON не попадает, решает тумблер настроек.
@@ -589,8 +597,6 @@ data class NativeConfig(
                 .split(',')
                 .map { it.trim() }
                 .filter { it.isNotEmpty() },
-            rawSeriesDirectory = rawSeriesDirectoryFor(externalFilesDirectory),
-            rawSeriesPlan = intent.getStringExtra(EXTRA_RAW_SERIES_PLAN),
             videoProbeDirectory = videoProbeDirectoryFor(intent, externalFilesDirectory),
             videoProbePlan = intent.getStringExtra(EXTRA_VIDEO_PROBE_PLAN),
             videoBudgetPlan = intent.getStringExtra(EXTRA_VIDEO_BUDGET_PLAN),
@@ -611,23 +617,6 @@ data class NativeConfig(
                 return null
             }
             return externalFilesDirectory?.let { File(it, "video-probe").absolutePath }
-        }
-
-        /** Сборка, которая пишет серии RAW (`rec`): единственная, чьему конфигу нужен каталог серий. */
-        private const val REC_BUILD_TYPE = "rec"
-
-        /**
-         * Каталог серий для сборки REC; для остальных сборок `null` (поля в JSON нет). Нет внешнего каталога у REC —
-         * громкий отказ запуска: записывать серии некуда, а молча работать без записи нельзя.
-         */
-        fun rawSeriesDirectoryFor(externalFilesDirectory: File?): String? {
-            if (BuildConfig.BUILD_TYPE != REC_BUILD_TYPE) {
-                return null
-            }
-            val directory = checkNotNull(externalFilesDirectory) {
-                "сборка REC: внешний каталог приложения недоступен (getExternalFilesDir вернул null), серии писать некуда"
-            }
-            return directory.absolutePath
         }
     }
 }

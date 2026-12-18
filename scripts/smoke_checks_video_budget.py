@@ -25,6 +25,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+import smoke_checks_raw_scene
 from smoke_checks import _report_problem
 from smoke_checks_capture_files import query_media_row
 from smoke_checks_video_clips import MIME_BY_CONTAINER, FpsPolicy, ToolRunner, inspect_clip_file, parse_plan
@@ -107,6 +108,9 @@ def check_video_budget(result: dict) -> list[str]:
     problems, report = _report_problem(result)
     if problems:
         return problems
+    if smoke_checks_raw_scene.is_scene_report(report):
+        # Режим RAW-сцены (``--raw-scene on``): файла нет, отчёт другого вида (smoke_checks_raw_scene).
+        return smoke_checks_raw_scene.check_raw_scene(result)
     if report.get("kind") != REPORT_KIND:
         return [f"неизвестный kind={report.get('kind')!r}, ожидалось {REPORT_KIND!r}"]
     violations = report.get("violations")
@@ -141,6 +145,8 @@ def video_budget_notes(result: dict) -> list[str]:
     report = result.get("report")
     if not isinstance(report, dict):
         return []
+    if smoke_checks_raw_scene.is_scene_report(report):
+        return smoke_checks_raw_scene.raw_scene_notes(result)
     losses = report.get("losses") if isinstance(report.get("losses"), dict) else {}
     budget = report.get("budget") if isinstance(report.get("budget"), dict) else {}
     recording = report.get("recording") if isinstance(report.get("recording"), dict) else {}
@@ -250,6 +256,8 @@ def video_budget_post_check(
         report = result.get("report")
         if not isinstance(report, dict):
             return CheckOutcome([])
+        if smoke_checks_raw_scene.is_scene_report(report):
+            return CheckOutcome([])  # у сцены нет видеофайла: разбирать нечего
         absent = _tools_missing(use_ffprobe, use_ffmpeg)
         if absent is not None:
             return CheckOutcome([f"video-budget: {absent}"])
@@ -433,11 +441,14 @@ def video_budget_cleanup(
     use_ffprobe = shutil.which("ffprobe") is not None if has_ffprobe is None else has_ffprobe
     use_ffmpeg = shutil.which("ffmpeg") is not None if has_ffmpeg is None else has_ffmpeg
     delete_files = video_ui_cleanup(serial, keep, package, run_adb)
+    delete_scene = smoke_checks_raw_scene.raw_scene_cleanup(serial, keep, run_adb)
 
     def cleanup(result: dict) -> CheckOutcome:
         report = result.get("report")
         if not isinstance(report, dict):
             return CheckOutcome([])
+        if smoke_checks_raw_scene.is_scene_report(report):
+            return delete_scene(result)  # сцена: удаляется только своя закрытая сцена, строка RAW_SCENE_ROW
         if "file_analysis" not in result and isinstance(report.get("clip"), dict):
             _analyse_for_row(result, report, serial, package, run_adb, run_adb_bytes, run_tool, use_ffprobe, use_ffmpeg, make_temp_dir)
         deleted = delete_files(result)

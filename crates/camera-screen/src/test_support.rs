@@ -296,6 +296,13 @@ pub(crate) fn settings_facts(edit: impl FnOnce(&mut settings_contract::AppSettin
     ScreenAction::SettingsFactsChanged(settings_snapshot(edit))
 }
 
+/// Факт приложения «значок Debug» по ДЕЙСТВУЮЩЕЙ группе `debug` (после закрепа запуска), а не по выбору в снимке.
+pub(crate) fn debug_badge_fact(effective_debug: settings_contract::DebugSettings) -> ScreenAction {
+    ScreenAction::DebugBadgeFactChanged(crate::settings_view::DebugBadgeVisibility::of_effective(
+        effective_debug,
+    ))
+}
+
 /// Действие «приложение вернуло запомненный EV» (старт с включённым «Сохранять EV»).
 pub(crate) fn restored_exposure(ev: f32) -> ScreenAction {
     ScreenAction::ShootingRestored(settings_contract::RestoredShooting {

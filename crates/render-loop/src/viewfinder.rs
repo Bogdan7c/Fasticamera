@@ -16,6 +16,8 @@
 
 pub mod auto_exposure;
 pub mod awb_feed;
+#[cfg(test)]
+mod command_log_scene_tests;
 pub mod continuity;
 pub mod control;
 pub mod denoise_diagnostics;
@@ -24,6 +26,7 @@ pub mod dual_cam;
 pub mod framing;
 pub mod headroom;
 pub mod horizon_board;
+pub mod scene_boundary;
 pub mod scope_diagnostics;
 pub mod stabilizer_health;
 pub mod statistics;
@@ -60,6 +63,10 @@ pub use framing::{
 };
 pub use headroom::{HeadroomBench, HeadroomBenchDiagnostics, HeadroomPassTime};
 pub use horizon_board::{BoardSequence, HorizonBoardRead, HorizonFactsBoard, HorizonReport};
+pub use scene_boundary::{
+    SceneFrameStamp, SceneMemoryOwner, SceneMemoryResetEvent, SceneMemoryStream, SceneOwnerReset, SceneRequestId,
+    SceneSecondaryResetEvent, SecondaryResetTiming,
+};
 pub use scope_diagnostics::{ScopeCounters, ScopeDiagnostics, ScopeEvents, ScopeResidency, ScopeResources};
 pub use statistics::StatisticsDiagnostics;
 pub use unchanged_frames::{DrawReason, UnchangedFrameCounters};
@@ -71,10 +78,11 @@ pub use video_path::{
     VideoWorkload,
 };
 pub use video_probe::{
-    ActiveWarpGridSlot, ActiveWarpSnapshot, VideoAssistantOverlayConfig, VideoDenoiseProfile, VideoProbeChainMode,
-    VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog, VideoProbeCommandOutcome,
-    VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp,
-    VideoProbeTargetExtent, VideoStabilizationAttachConfig, VideoViewAssistMode, VideoZoomPlanDiagnostics,
+    ActiveWarpGridSlot, ActiveWarpSnapshot, SceneStateMismatch, VideoAssistantOverlayConfig, VideoDenoiseProfile,
+    VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog,
+    VideoProbeCommandOutcome, VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics,
+    VideoProbeSubmittedStamp, VideoProbeTargetExtent, VideoStabilizationAttachConfig, VideoViewAssistMode,
+    VideoZoomPlanDiagnostics,
 };
 pub use video_still::{
     ABANDONED_WITHOUT_ANSWER, StillDelivery, StillResponder, VIDEO_STILL_REPLY_DEADLINE, VideoStillAnswer,

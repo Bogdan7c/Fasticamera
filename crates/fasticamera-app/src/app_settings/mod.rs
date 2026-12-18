@@ -40,3 +40,8 @@ mod runtime_video_tests;
 
 #[cfg(test)]
 mod runtime_flight_recorder_tests;
+
+#[cfg(test)]
+mod runtime_raw_scene_tests;
+#[cfg(test)]
+mod runtime_scene_stream_tests;

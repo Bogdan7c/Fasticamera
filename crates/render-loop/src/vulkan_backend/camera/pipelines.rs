@@ -419,6 +419,11 @@ impl CameraPipelines {
         self.mosaic_path.note_denoise_lifecycle_reset(cause);
     }
 
+    /// Начало RAW-сцены (E99): шумодав начинает память заново перед ближайшим подготовленным кадром.
+    pub(in crate::vulkan_backend::camera) fn note_denoise_scene_start(&mut self) {
+        self.mosaic_path.note_denoise_scene_start();
+    }
+
     /// Память GPU, удерживаемая шумодавом и пирамидами совмещения, байт.
     pub fn denoise_memory_bytes(&self) -> (u64, u64) {
         self.mosaic_path.denoise_memory_bytes()

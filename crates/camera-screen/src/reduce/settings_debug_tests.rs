@@ -6,7 +6,7 @@ use settings_contract::{FlightRecorderSwitch, SettingChange};
 use crate::action::ScreenAction;
 use crate::effect::Effect;
 use crate::outcome::{ActionOutcome, Rejection};
-use crate::settings_view::SettingsPage;
+use crate::settings_view::{ClearTarget, SettingsPage};
 use crate::test_support::{Screen, at_ms};
 use crate::tools::ToolId;
 
@@ -35,18 +35,34 @@ fn the_first_tap_arms_and_sends_nothing_to_the_owner_and_the_second_sends_one_cl
     let first = screen.step(ScreenAction::ClearJournalsTapped);
     assert_eq!(first.outcome, ActionOutcome::Applied);
     assert_eq!(clears(&first.effects), 0, "первое касание очистку не заказывает");
-    assert!(screen.state.settings_view().clear_journals().is_armed());
+    assert!(
+        screen
+            .state
+            .settings_view()
+            .clear_confirmation()
+            .is_armed_for(ClearTarget::Journals)
+    );
 
     let second = screen.step(ScreenAction::ClearJournalsTapped);
     assert_eq!(clears(&second.effects), 1, "второе касание заказывает очистку");
     assert!(
-        !screen.state.settings_view().clear_journals().is_armed(),
+        !screen
+            .state
+            .settings_view()
+            .clear_confirmation()
+            .is_armed_for(ClearTarget::Journals),
         "после подтверждения взвода нет"
     );
 
     let third = screen.step(ScreenAction::ClearJournalsTapped);
     assert_eq!(clears(&third.effects), 0, "третье касание снова только взводит");
-    assert!(screen.state.settings_view().clear_journals().is_armed());
+    assert!(
+        screen
+            .state
+            .settings_view()
+            .clear_confirmation()
+            .is_armed_for(ClearTarget::Journals)
+    );
 }
 
 #[test]
@@ -57,11 +73,23 @@ fn the_window_from_the_screen_config_decides_whether_the_second_tap_counts() {
 
     // Пока срок не вышел, взвод держится.
     screen.step(ScreenAction::Tick(at_ms(window_ms - 1)));
-    assert!(screen.state.settings_view().clear_journals().is_armed());
+    assert!(
+        screen
+            .state
+            .settings_view()
+            .clear_confirmation()
+            .is_armed_for(ClearTarget::Journals)
+    );
 
     // Срок вышел — взвод снят, второе касание уже не подтверждает.
     screen.step(ScreenAction::Tick(at_ms(window_ms)));
-    assert!(!screen.state.settings_view().clear_journals().is_armed());
+    assert!(
+        !screen
+            .state
+            .settings_view()
+            .clear_confirmation()
+            .is_armed_for(ClearTarget::Journals)
+    );
     let late = screen.step(ScreenAction::ClearJournalsTapped);
     assert_eq!(
         clears(&late.effects),
@@ -78,14 +106,22 @@ fn leaving_the_page_or_touching_another_row_cancels_the_armed_clear() {
         FlightRecorderSwitch::On,
     )));
     assert!(
-        !screen.state.settings_view().clear_journals().is_armed(),
+        !screen
+            .state
+            .settings_view()
+            .clear_confirmation()
+            .is_armed_for(ClearTarget::Journals),
         "касание тумблера отменило очистку"
     );
 
     screen.step(ScreenAction::ClearJournalsTapped);
     screen.step(ScreenAction::SettingsBackRequested);
     assert!(
-        !screen.state.settings_view().clear_journals().is_armed(),
+        !screen
+            .state
+            .settings_view()
+            .clear_confirmation()
+            .is_armed_for(ClearTarget::Journals),
         "уход со страницы отменил очистку"
     );
 }
@@ -100,6 +136,12 @@ fn a_clear_tap_outside_the_debug_page_is_rejected_and_arms_nothing() {
     screen.step(ScreenAction::ControlsItemSelected(ToolId::Settings));
     let on_main = screen.step(ScreenAction::ClearJournalsTapped);
     assert_eq!(on_main.outcome, ActionOutcome::Rejected(Rejection::SettingsPageClosed));
-    assert!(!screen.state.settings_view().clear_journals().is_armed());
+    assert!(
+        !screen
+            .state
+            .settings_view()
+            .clear_confirmation()
+            .is_armed_for(ClearTarget::Journals)
+    );
     assert_eq!(clears(&on_main.effects), 0);
 }

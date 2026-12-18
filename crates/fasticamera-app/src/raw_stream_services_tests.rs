@@ -10,6 +10,10 @@ impl RawStreamCounterSource for ScriptedCounters {
     fn counters(&self) -> RawStreamCounters {
         *self.0.lock().expect("замок")
     }
+
+    fn hub_lock_counters(&self) -> HubLockCounters {
+        HubLockCounters::default()
+    }
 }
 
 #[test]

@@ -1,10 +1,10 @@
-//! Страница `Debug`: тумблер журнала «чёрного ящика», слои, сетка зон сводки и очистка журналов
-//! (план `flight-recorder`, FR12, FR16–FR19, FR21).
+//! Страница `Debug`: тумблер журнала «чёрного ящика», тумблер записи RAW-сцены, слои, сетка зон сводки и очистка
+//! журналов и сцен (план `flight-recorder`, FR12, FR16–FR19, FR21, FR70).
 //!
 //! Страница — последняя строка главной (после «Advanced»). Значения берутся из снимка настроек. Порядок групп:
-//! журнал → слои («All Layers» и по строке на слой) → полная сетка искажения (тумблер «Full Warp Grid») → сетка зон
-//! → очистка. Строка очистки — действие, а не
-//! настройка: нажатие идёт через двойное касание ([`crate::settings_view::ClearJournalsConfirmation`]).
+//! журнал → «RAW Scene» → слои («All Layers» и по строке на слой) → полная сетка искажения (тумблер «Full Warp
+//! Grid») → сетка зон → очистка журналов → очистка сцен. Строки очистки — действия, а не настройки: нажатие идёт
+//! через двойное касание ([`crate::settings_view::ClearConfirmation`]), общее для обеих строк.
 //!
 //! Пока «All Layers» включён, строки слоёв показывают «включено» и не нажимаются (`RowIntent::Inert`): готового
 //! «серого» вида строки в `ui-kit` нет, а новый вид ради одной страницы не заводим. Причину объясняет сноска.
@@ -16,7 +16,7 @@ use super::content::{GroupContent, PageContent, RowContent, RowIntent, ToggleTar
 use super::debug_text::DebugSettingsText;
 use super::pages::{PageInputs, check_of, choice_row, group, switch_row};
 use super::text::SettingsPageText;
-use crate::settings_view::{ClearJournalsConfirmation, SettingsPage};
+use crate::settings_view::{ClearConfirmation, ClearTarget, SettingsPage};
 
 /// Строка входа на страницу `Debug` — отдельная группа без подписи, последняя на главной странице.
 pub(super) fn entry_group(text: &SettingsPageText) -> GroupContent {
@@ -32,8 +32,8 @@ pub(super) fn entry_group(text: &SettingsPageText) -> GroupContent {
     }
 }
 
-/// Группы страницы `Debug`: тумблер журнала и строка очистки (в покое; взведённую строку показывает
-/// [`show_clear_confirmation`]).
+/// Группы страницы `Debug`: тумблеры журнала и сцены, слои, сетки и строки очистки (в покое; взведённую строку
+/// показывает [`show_clear_confirmation`]).
 pub(super) fn debug_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
     let text = &inputs.config.text.debug;
     let recorder_on = inputs.settings.debug.flight_recorder.is_on();
@@ -46,6 +46,15 @@ pub(super) fn debug_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
                 ToggleTarget::FlightRecorder,
             )],
             Some(text.flight_recorder_footnote.clone()),
+        ),
+        group(
+            &text.raw_scene_group,
+            vec![switch_row(
+                &text.raw_scene,
+                inputs.settings.debug.raw_scene.is_on(),
+                ToggleTarget::DebugRawScene,
+            )],
+            Some(text.raw_scene_footnote.clone()),
         ),
         layers_group(inputs),
         group(
@@ -76,28 +85,43 @@ pub(super) fn debug_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
             }],
             Some(text.clear_journals_footnote.clone()),
         ),
+        group(
+            &text.scenes_group,
+            vec![RowContent {
+                label: text.clear_scenes.clone(),
+                value: None,
+                accessory: RowAccessory::None,
+                intent: RowIntent::ClearScenes,
+            }],
+            Some(text.clear_scenes_footnote.clone()),
+        ),
     ]
 }
 
-/// Подменяет подпись строки очистки на «Tap Again to Clear», пока ждём подтверждения.
+/// Подменяет подпись взведённой строки очистки на «Tap Again to Clear», пока ждём подтверждения. Другая строка
+/// очистки остаётся в покое: взведена может быть только одна ([`ClearConfirmation`]).
 ///
 /// Подтверждение — состояние экрана, а не снимок настроек, поэтому в [`PageInputs`] его нет (границу сборщика
 /// страниц не расширяем ради одной строки): к уже собранной странице его добавляет `current_page`.
 pub(super) fn show_clear_confirmation(
     content: &mut PageContent,
-    confirmation: ClearJournalsConfirmation,
+    confirmation: ClearConfirmation,
     text: &SettingsPageText,
 ) {
-    if !confirmation.is_armed() {
-        return;
-    }
+    let armed_intent = match confirmation {
+        ClearConfirmation::Idle => return,
+        ClearConfirmation::Armed { target, .. } => match target {
+            ClearTarget::Journals => RowIntent::ClearJournals,
+            ClearTarget::Scenes => RowIntent::ClearScenes,
+        },
+    };
     let armed_row = content
         .groups
         .iter_mut()
         .flat_map(|group| group.rows.iter_mut())
-        .find(|row| row.intent == RowIntent::ClearJournals);
+        .find(|row| row.intent == armed_intent);
     if let Some(row) = armed_row {
-        row.label = text.debug.clear_journals_confirm.clone();
+        row.label = text.debug.clear_confirm.clone();
     }
 }
 

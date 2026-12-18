@@ -14,6 +14,9 @@ mod arm_rig;
 )]
 mod audio_fakes;
 mod audio_mov;
+// Общий стенд рекордера; снятие предупреждений о неиспользуемом делает его собственный `#![allow]`.
+#[path = "../../../raw-series-recorder/tests/common/mod.rs"]
+mod common;
 mod control_contract;
 mod dual_cam;
 mod encoder_lost;
@@ -29,6 +32,15 @@ mod pool_demand;
 mod preview_arming;
 mod render_status_fakes;
 mod render_teardown;
+#[path = "../scene_recording_service/fakes.rs"]
+#[allow(dead_code, unused_imports, reason = "общие подделки платформы сцены")]
+mod scene_fakes;
+#[path = "../scene_recording_service/harness.rs"]
+#[allow(dead_code, unused_imports, reason = "общий стенд платформы сцены")]
+mod scene_parts;
+mod scene_render_link;
+mod scene_screen;
+mod scene_stream_arming;
 #[allow(
     dead_code,
     reason = "общий стенд: часть помощников нужна только сквозному тесту VIDEO-экрана"
@@ -328,6 +340,7 @@ fn event_router_paused_signals_lifecycle_interrupt_for_autosave() {
         capture: CaptureWiring::Fake,
         look: None,
         settings: None,
+        scene_recording: None,
     });
     router.set_video_interrupt(Some(interrupt.clone()));
 

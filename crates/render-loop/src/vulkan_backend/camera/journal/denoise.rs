@@ -176,6 +176,7 @@ fn reset_cause(cause: MemoryResetCause) -> DenoiseResetCause {
         MemoryResetCause::SurfaceLost => DenoiseResetCause::SurfaceLost,
         MemoryResetCause::ProcessingFailed => DenoiseResetCause::ProcessingFailed,
         MemoryResetCause::Explicit => DenoiseResetCause::Explicit,
+        MemoryResetCause::SceneStart => DenoiseResetCause::SceneStart,
     }
 }
 

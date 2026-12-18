@@ -732,6 +732,7 @@ name = "raw-series-recorder"
 version = "0.1.0"
 dependencies = [
  "camera-contract",
+ "frame-journal",
  "libc",
  "raw-frame-stream",
  "raw-series",

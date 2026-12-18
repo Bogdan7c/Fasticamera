@@ -213,6 +213,10 @@ impl RawStreamCounterSource for ScriptedStreamCounters {
     fn counters(&self) -> RawStreamCounters {
         *self.0.lock().expect("замок")
     }
+
+    fn hub_lock_counters(&self) -> raw_frame_stream::HubLockCounters {
+        raw_frame_stream::HubLockCounters::default()
+    }
 }
 
 /// Движок камеры на fake-бэкенде вместе со всем, чем тест им управляет.

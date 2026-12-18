@@ -13,10 +13,17 @@
 //! * единственный шаг, который измеряет, — `BudgetRecord` (`video_budget_record`), итог он кладёт в
 //!   `MeasurementSlot`; сценарий забирает его при сборке отчёта;
 //! * отчёт и вердикт — чистые функции (`video_budget_report`, `video_budget_verdict`).
+//!
+//! # Режим RAW-сцены
+//! Если действующее значение тумблера «RAW Scene» включено (закреп запуска `--raw-scene` сильнее выбора человека),
+//! то же нажатие `Record` снимает СЦЕНУ, а не файл: прогон целиком ведёт `RawSceneRun` (`raw_scene`), отчёт имеет вид
+//! `raw_scene`. Подготовка (режим, формат, стабилизация, `Dual-Cam`) у обоих режимов общая (`setup_steps`).
 
 use render_loop::viewfinder::SuppressibleGpuWork;
 
 use super::detail::emit_details;
+use super::raw_scene::RawSceneRun;
+use super::raw_scene_plan::{RunMode, choose_run_mode};
 use super::video_budget_measurement::MeasurementSlot;
 use super::video_budget_obs::MeasureObs;
 use super::video_budget_record::{BudgetRecord, RecordSettings};
@@ -34,9 +41,9 @@ use crate::video_budget_config::VideoBudgetPlan;
 /// Имя шага выбора формата в отчёте.
 const FORMAT_STEP_NAME: &str = "plan_format";
 
-/// Очередь шагов по плану: вход в режим, формат, стабилизация, `Dual-Cam` (если просили), запись, выключение
-/// `Dual-Cam`. Порядок важен: запись нажимается только на взведённом пути под ВЕСЬ план.
-fn build_steps(plan: &VideoBudgetPlan, slot: &MeasurementSlot) -> Vec<Box<dyn SmokeStep>> {
+/// Шаги подготовки по плану (общие у записи видео и записи RAW-сцены): вход в режим, формат, стабилизация и
+/// `Dual-Cam`, если просили. Порядок важен: запись нажимается только на взведённом пути под ВЕСЬ план.
+pub(super) fn setup_steps(plan: &VideoBudgetPlan) -> Vec<Box<dyn SmokeStep>> {
     let format = FormatTarget {
         resolution: plan.resolution.to_contract(),
         fps: plan.fps.to_contract(),
@@ -50,10 +57,23 @@ fn build_steps(plan: &VideoBudgetPlan, slot: &MeasurementSlot) -> Vec<Box<dyn Sm
     if plan.dual_cam {
         steps.push(Box::new(PlanDualCam::new(DualCamAim::Enable)));
     }
-    steps.push(Box::new(BudgetRecord::new(RecordSettings::of(plan), slot.clone())));
+    steps
+}
+
+/// Шаг после записи: выключение `Dual-Cam`, если его включали.
+pub(super) fn teardown_steps(plan: &VideoBudgetPlan) -> Vec<Box<dyn SmokeStep>> {
     if plan.dual_cam {
-        steps.push(Box::new(PlanDualCam::new(DualCamAim::Disable)));
+        vec![Box::new(PlanDualCam::new(DualCamAim::Disable))]
+    } else {
+        Vec::new()
     }
+}
+
+/// Очередь шагов по плану: подготовка, запись видео, завершение.
+fn build_steps(plan: &VideoBudgetPlan, slot: &MeasurementSlot) -> Vec<Box<dyn SmokeStep>> {
+    let mut steps = setup_steps(plan);
+    steps.push(Box::new(BudgetRecord::new(RecordSettings::of(plan), slot.clone())));
+    steps.extend(teardown_steps(plan));
     steps
 }
 
@@ -86,6 +106,8 @@ struct RunState {
 #[derive(Default)]
 pub struct VideoBudgetScenario {
     run: Option<RunState>,
+    /// Прогон в режиме RAW-сцены; занят вместо `run`, когда тумблер «RAW Scene» включён.
+    scene_run: Option<RawSceneRun>,
 }
 
 impl VideoBudgetScenario {
@@ -110,6 +132,21 @@ impl ObservingScenario for VideoBudgetScenario {
         if let Err(reason) = refuse_screen_suppressed_at_launch(measure.as_ref()) {
             return ScenarioStep::Finished(failed(reason));
         }
+        // Режим прогона решает действующее значение тумблера «RAW Scene»; план, негодный для сцены (`still`,
+        // действия 3A), отвергается здесь, до шагов: `Record` не нажимается.
+        match choose_run_mode(context.camera_screen.effective_raw_scene_switch(), &plan) {
+            Err(error) => return ScenarioStep::Finished(failed(error.to_string())),
+            Ok(RunMode::RawScene(scene_plan)) => {
+                return match RawSceneRun::start(context, &plan, scene_plan) {
+                    Ok(run) => {
+                        self.scene_run = Some(run);
+                        ScenarioStep::Continue
+                    }
+                    Err(reason) => ScenarioStep::Finished(failed(reason)),
+                };
+            }
+            Ok(RunMode::Video) => {}
+        }
         let slot = MeasurementSlot::default();
         match StepRunner::start(context, build_steps(&plan, &slot), MeasureCapture::EveryTick) {
             Ok(runner) => {
@@ -130,6 +167,15 @@ impl ObservingScenario for VideoBudgetScenario {
     }
 
     fn on_tick(&mut self, context: &mut ScenarioContext<'_>) -> ScenarioStep {
+        if let Some(scene_run) = self.scene_run.as_mut() {
+            return match scene_run.tick(context) {
+                RunnerTick::Continue => ScenarioStep::Continue,
+                RunnerTick::Finished(early_error) => match self.scene_run.take() {
+                    Some(finished) => ScenarioStep::Finished(finished.finish(context, early_error)),
+                    None => ScenarioStep::Finished(failed("внутреннее состояние прогона сцены отсутствует")),
+                },
+            };
+        }
         let Some(run) = self.run.as_mut() else {
             return ScenarioStep::Continue;
         };

@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use camera_android::{CpuAccessProbe, CpuProbeMode};
 use raw_frame_stream::{
-    PoolPlan, RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError, RawStreamCounters, VideoPoolDemand,
-    ViewfinderPacing, ViewfinderPacingSwitch,
+    HubLockCounters, PoolPlan, RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError, RawStreamCounters,
+    VideoPoolDemand, ViewfinderPacing, ViewfinderPacingSwitch,
 };
 
 use crate::clock_offset::{ClockOffset, ClockOffsetSource, ClockReadError, SystemClocks};
@@ -24,11 +24,18 @@ use crate::viewfinder_pacing_control::{
 /// Откуда берутся счётчики потока кадров (на телефоне — `RawFrameStream`, в тестах — fake).
 pub trait RawStreamCounterSource: Send + Sync {
     fn counters(&self) -> RawStreamCounters;
+
+    /// Замеры замка хаба: сколько ждали и держали камера и остальные (E101). Накопительные: цену окна даёт разность.
+    fn hub_lock_counters(&self) -> HubLockCounters;
 }
 
 impl RawStreamCounterSource for RawFrameStream {
     fn counters(&self) -> RawStreamCounters {
         RawFrameStream::counters(self)
+    }
+
+    fn hub_lock_counters(&self) -> HubLockCounters {
+        RawFrameStream::hub_lock_counters(self)
     }
 }
 
@@ -39,6 +46,10 @@ struct NoStreamCounters;
 impl RawStreamCounterSource for NoStreamCounters {
     fn counters(&self) -> RawStreamCounters {
         RawStreamCounters::default()
+    }
+
+    fn hub_lock_counters(&self) -> HubLockCounters {
+        HubLockCounters::default()
     }
 }
 
@@ -144,6 +155,11 @@ impl RawStreamServices {
     /// Накопительные счётчики потока кадров.
     pub fn counters(&self) -> RawStreamCounters {
         self.counters.counters()
+    }
+
+    /// Накопительные замеры замка хаба потока кадров (ожидание и удержание у камеры и у остальных).
+    pub fn hub_lock_counters(&self) -> HubLockCounters {
+        self.counters.hub_lock_counters()
     }
 
     /// Потолок плана пула, который бэкенд может выбрать при конфигурации потока.

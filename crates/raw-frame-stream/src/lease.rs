@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use camera_contract::frame_passport::RawFramePassport;
+use camera_contract::raw_metadata::FullCaptureResultHandle;
 use shell_contract::hardware_buffer::BorrowedHardwareBuffer;
 use shell_contract::sync_fence::{GpuReleaseFence, GpuWaitFence};
 
@@ -29,6 +30,9 @@ pub(crate) struct SharedFrame {
     acquire_fence: GpuWaitFence,
     /// Потеряла ли камера кадры прямо перед этим (решено потоком при приёме, см. `camera_loss_watch`).
     camera_loss_before: CameraLossBeforeFrame,
+    /// Полный ответ камеры, спаренный с кадром по `SENSOR_TIMESTAMP` (сцена, E97); `None` — копия выключена
+    /// или пары нет. Ручку лизинг только хранит: обход полей и запись делает рекордер на своём потоке.
+    full_capture_result: Option<FullCaptureResultHandle>,
     /// Пул reader-а, из которого пришёл буфер (эпоха и `maxImages`): потребителю нужен размер пула, а не формула плана.
     reader_pool: ReaderPool,
     /// Когда кадр пришёл от камеры в хаб (`Instant`; ДО ожидания пары с результатом захвата).
@@ -54,17 +58,30 @@ struct ShareState {
     producer: Option<Box<dyn ProducerFrame>>,
 }
 
+/// Всё, что принёс с собой кадр от камеры, кроме паспорта: буфер и то, что поток решил о нём при приёме.
+pub(crate) struct ArrivedFrame {
+    pub(crate) producer: Box<dyn ProducerFrame>,
+    pub(crate) acquire_fence: GpuWaitFence,
+    pub(crate) camera_loss_before: CameraLossBeforeFrame,
+    pub(crate) full_capture_result: Option<FullCaptureResultHandle>,
+    pub(crate) arrived_at: Instant,
+}
+
 impl SharedFrame {
     /// Принимает кадр в лизинг и выдаёт первую расписку.
     pub(crate) fn lease(
         passport: RawFramePassport,
-        producer: Box<dyn ProducerFrame>,
-        acquire_fence: GpuWaitFence,
-        camera_loss_before: CameraLossBeforeFrame,
+        arrived: ArrivedFrame,
         reader_pool: ReaderPool,
-        arrived_at: Instant,
         accounting: Arc<StreamAccounting>,
     ) -> RawFrameLease {
+        let ArrivedFrame {
+            producer,
+            acquire_fence,
+            camera_loss_before,
+            full_capture_result,
+            arrived_at,
+        } = arrived;
         let buffer = producer.hardware_buffer().as_ptr();
         accounting.note_frame_leased();
         let frame = Arc::new(Self {
@@ -72,6 +89,7 @@ impl SharedFrame {
             buffer,
             acquire_fence,
             camera_loss_before,
+            full_capture_result,
             reader_pool,
             arrived_at,
             state: Mutex::new(ShareState {
@@ -137,6 +155,12 @@ impl RawFrameLease {
     /// Сумма по своим кадрам, кроме первого, — потери камеры «между» кадрами потребителя.
     pub fn camera_loss_before(&self) -> CameraLossBeforeFrame {
         self.frame.camera_loss_before
+    }
+
+    /// Полный ответ камеры этого кадра (сцена, E97): спарен с кадром по `SENSOR_TIMESTAMP` тем же путём, что и
+    /// покадровые метаданные паспорта. `None` — копия ответа не включена или пары нет (`Missing` в паспорте).
+    pub fn full_capture_result(&self) -> Option<&FullCaptureResultHandle> {
+        self.frame.full_capture_result.as_ref()
     }
 
     /// Пул `AImageReader`, из которого пришёл буфер этого кадра: эпоха потока и `maxImages`.

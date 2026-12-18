@@ -11,12 +11,14 @@ use camera_contract::frame_passport::FrameSequence;
 use common::*;
 use raw_series::DurableWrite;
 use raw_series::crc32c::crc32c;
+use raw_series::scene::SensorKind;
 use raw_series::scene::{
     AudioBlockHeader, AudioTimeSource, ConfigPart, DataSync, JournalAtClosing, JournalLink, SceneClosing,
     SceneCompletion, SceneEnding, SceneFrameOutcome, SceneProblem, SceneReader, SceneVerifyWarning, SceneWriteError,
     SceneWriter, verify_scene,
 };
 use raw_series::{FrameIndex, InterruptionCause, SeriesReader, SeriesWriter, SkipReason};
+use scene_support::sensors::TestSensor;
 use scene_support::sinks::{IO_OS_ERROR, NO_SPACE_OS_ERROR, SinkPlan};
 use scene_support::*;
 use shell_contract::clock::BoottimeNanos;
@@ -124,6 +126,8 @@ fn storage_error_mid_write_poisons_the_writer_and_finish_keeps_what_was_written(
     let scene = dir.path().join("scene");
     let torn = |_: &str| SinkPlan::failing(2, IO_OS_ERROR).torn();
     let mut writer = sink_writer(&scene, (u64::MAX, u64::MAX), torn);
+    // Датчик открыт до отказа: после него новый уже не откроется, а писать в открытый нельзя.
+    let mut gyro = TestSensor::open(&mut writer, SensorKind::Gyroscope);
     write_plain(&mut writer, MAIN, 0..2);
     let counters = writer.counters();
     let error = writer
@@ -140,9 +144,19 @@ fn storage_error_mid_write_poisons_the_writer_and_finish_keeps_what_was_written(
     let still_poisoned = |result: Result<(), SceneWriteError>| {
         assert!(matches!(result, Err(SceneWriteError::Poisoned)), "{result:?}");
     };
-    let sample = common::gyro_sample(1);
+    let sample = scene_support::sensors::gyro_as_sample(&common::gyro_sample(1));
     still_poisoned(writer.write_frame(MAIN, plain_header(3), &pixels(MAIN, 3)).map(drop));
-    still_poisoned(writer.append_gyro(&[sample]));
+    still_poisoned(gyro.try_append(&mut writer, &[sample]));
+    still_poisoned(gyro.try_lose(&mut writer, BoottimeNanos::from_nanos(5), None));
+    still_poisoned(
+        writer
+            .open_sensor(raw_series::scene::synthetic::sensor_descriptor(
+                SensorKind::Gravity,
+                None,
+            ))
+            .map(drop),
+    );
+    still_poisoned(writer.store_camera_description("2", b"FCMD"));
     still_poisoned(writer.store_config(ConfigPart::Look, "{}"));
     still_poisoned(writer.pause(BoottimeNanos::from_nanos(1)));
     still_poisoned(writer.change_stream(MAIN, camera_source("3"), InterruptionCause::CameraSwitched));
@@ -265,25 +279,31 @@ fn refused_sensor_calls_write_nothing_and_do_not_poison() {
     let scene = dir.path().join("scene");
     let mut writer = open_main(&scene);
     write_plain(&mut writer, MAIN, 0..1);
-    let gyro = |time| common::gyro_sample(time);
-    writer.append_gyro(&[gyro(1_000), gyro(2_000)]).unwrap();
-    assert_refused(&scene, "SensorOutOfOrder { file: \"gyro.jsonl\"", || {
-        writer.append_gyro(&[gyro(1_500)])
+    let gyro_sample = |time| scene_support::sensors::gyro_as_sample(&common::gyro_sample(time));
+    let gravity_sample = |time| scene_support::sensors::gravity_as_sample(&scene_support::gravity_sample(time));
+    let mut gyro = TestSensor::open(&mut writer, SensorKind::Gyroscope);
+    gyro.append(&mut writer, &[gyro_sample(1_000), gyro_sample(2_000)]);
+    let out_of_order_gyro = "SensorOutOfOrder { sensor: \"Синтетический гироскоп (gyro.jsonl)\"";
+    assert_refused(&scene, out_of_order_gyro, || {
+        gyro.try_append(&mut writer, &[gyro_sample(1_500)])
     }); // назад
-    assert_refused(&scene, "SensorOutOfOrder { file: \"gyro.jsonl\"", || {
-        writer.append_gyro(&[gyro(2_000)])
+    assert_refused(&scene, out_of_order_gyro, || {
+        gyro.try_append(&mut writer, &[gyro_sample(2_000)])
     }); // равна
-    assert_refused(&scene, "SensorOutOfOrder { file: \"gyro.jsonl\"", || {
-        writer.append_gyro(&[gyro(3_000), gyro(2_500)])
+    assert_refused(&scene, out_of_order_gyro, || {
+        gyro.try_append(&mut writer, &[gyro_sample(3_000), gyro_sample(2_500)])
     }); // пачка: 3 000 тоже не записана
-    assert_refused(&scene, "SensorOutOfOrder { file: \"gyro.jsonl\"", || {
-        writer.record_gyro_loss(BoottimeNanos::from_nanos(2_000), 4)
+    assert_refused(&scene, out_of_order_gyro, || {
+        gyro.try_lose(&mut writer, BoottimeNanos::from_nanos(2_000), Some(4))
     });
-    writer.append_gravity(&[gravity_sample(500)]).unwrap();
-    assert_refused(&scene, "SensorOutOfOrder { file: \"gravity.jsonl\"", || {
-        writer.append_gravity(&[gravity_sample(400)])
-    });
-    writer.append_gyro(&[gyro(3_000)]).unwrap();
+    let mut gravity = TestSensor::open(&mut writer, SensorKind::Gravity);
+    gravity.append(&mut writer, &[gravity_sample(500)]);
+    assert_refused(
+        &scene,
+        "SensorOutOfOrder { sensor: \"Синтетическая гравитация (gravity.jsonl)\"",
+        || gravity.try_append(&mut writer, &[gravity_sample(400)]),
+    );
+    gyro.append(&mut writer, &[gyro_sample(3_000)]);
     finish_stopped(writer, &scene);
 
     let reader = open_reader(&scene);

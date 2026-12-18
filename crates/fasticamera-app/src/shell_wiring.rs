@@ -64,6 +64,8 @@ use crate::runtime::process_runtime;
 use crate::runtime_config::RuntimeConfig;
 use crate::saturation_bench::services::SaturationServices;
 use crate::scenario::observing::{ObservingScenario, PlatformFacts, ShellServices, ThermalListenerReport};
+use crate::scene_platform::{RawSceneStreamPort, SharedGyroSource, create_stream_control};
+use crate::scene_wiring::{SceneCameraParts, SceneWiringInputs, assemble_scene_wiring};
 use crate::still_android_wiring::assemble_still;
 use crate::text_input_broker::TextInputBroker;
 use crate::video_recording::provision_photo_stream_baseline;
@@ -84,10 +86,6 @@ struct ShellWiring {
     /// сирот при следующем старте (`still_orphan_sweep`). `None` — работает запасной фейк.
     /// Под `Mutex` ради `Sync` статика (внутри приёмник канала); замок не берётся: служба только держится живой.
     _still_service: Mutex<Option<photo_output::service::StillService>>,
-    /// Запись серий RAW (сборка REC) живёт весь процесс, как и служба снимков: гироскоп включён постоянно, плашка
-    /// статуса и рабочие потоки останавливаются только со смертью процесса.
-    #[cfg(feature = "raw-series")]
-    _raw_series: Mutex<Option<crate::series_recording::session::RawSeriesSession>>,
 }
 
 static SHELL_WIRING: OnceLock<ShellWiring> = OnceLock::new();
@@ -137,7 +135,8 @@ pub fn ensure_installed(
         .flight_recorder()
         .cloned()
         .unwrap_or_else(|| FlightRecorderLink::unavailable("initialize не создал журнал"));
-    flight_recorder.post_debug_settings(settings.snapshot.settings.debug);
+    // Группа Debug уходит журналу с ДЕЙСТВУЮЩИМ тумблером сцены (закреп запуска поверх выбора человека).
+    flight_recorder.post_debug_settings(settings.effective_debug());
     let journal_sink = flight_recorder.sink().clone();
     // Пресеты вида открываются ДО рендера: начальный вид (активный пресет) обязан действовать с первого кадра
     // видоискателя, поэтому уходит бэкенду при сборке, а не командой после старта.
@@ -183,17 +182,27 @@ pub fn ensure_installed(
     // Вторичный поток (фронталка Dual-Cam) в журнал не пишет: у него своя нумерация кадров, и записи двух потоков
     // с одним ключом `seq` перемешали бы связь «кадр ↔ файл».
     let secondary_raw_stream = create_raw_stream(&config.camera().raw_stream);
-    // Сборка REC: очередь рекордера входит в план пула камеры, поэтому подключается ДО старта камеры.
-    #[cfg(feature = "raw-series")]
-    let rec_attachment = crate::series_recording::wiring::attach(config, &raw_stream.stream);
+    // RAW-сцены (sim-04): тумблер доносится до потоков ДО старта камеры — первый же поток собирается с чтением кадров
+    // процессором и очередью рекордера, если сцена включена. Нет каталога сцен — ничего не создаётся (нулевая цена).
+    let scene_stream_control = create_stream_control(
+        config.raw_scene(),
+        raw_stream.stream.clone(),
+        secondary_raw_stream.stream.clone(),
+        settings.effective_raw_scene_switch(),
+    );
     // Калибровка виньетирования вшита в сборку и сверяется с телефоном (`device.make/model`): битый профиль
     // останавливает запуск явной ошибкой, чужой телефон — пустой набор с записью в лог.
     let lens_shading = embedded_lens_shading(config.device())?;
     let lens_shading_for_saturation = lens_shading.clone();
     // Вшитые пресет шумодава, таблица шума и профиль движения + источник гироскопа оболочки (сессия 09).
+    // Источник гироскопа общий со сценой: сцена пишет те же показания, по которым считаются кадры (FR76); пока сцена
+    // гироскоп не держит, источник ведёт себя как оболочка.
+    let shared_gyro = Arc::new(SharedGyroSource::new(
+        Arc::clone(&services) as Arc<dyn shell_contract::motion::MotionSource>
+    ));
     let denoise_runtime = embedded_denoise_runtime(
         config.device(),
-        Some(Arc::clone(&services) as Arc<dyn shell_contract::motion::MotionSource>),
+        Some(Arc::clone(&shared_gyro) as Arc<dyn shell_contract::motion::MotionSource>),
     )?;
     // Ящики связи камеры с рендером один набор на процесс: AWB и наш AE. Камера получает свою половину,
     // рендер — свою (клоны делят состояние).
@@ -244,44 +253,28 @@ pub fn ensure_installed(
     .with_saturation(SaturationServices::new(diagnostics, lens_shading_for_saturation))
     .with_active_warp(active_warp_slot);
     let flash_relay = Arc::clone(&links.flash_relay);
-    let camera = start_android_camera(config.camera(), lens_shading, &raw_stream, &secondary_raw_stream, links);
+    let (camera, scene_camera_parts) =
+        start_android_camera(config.camera(), lens_shading, &raw_stream, &secondary_raw_stream, links);
+    let scene_recording = scene_stream_control.as_ref().and_then(|control| {
+        assemble_scene_wiring(SceneWiringInputs {
+            config,
+            app_directory,
+            services: &services,
+            shared_gyro: Arc::clone(&shared_gyro),
+            gyro_request: services.default_gyro_request(),
+            look: &look.handle,
+            camera: &camera,
+            camera_parts: scene_camera_parts,
+            control,
+        })
+    });
     // Снимок: настоящая служба, если есть рендер, камера и паспорт телефона; иначе явный запасной фейк.
     let still = assemble_still(config, &services, render.still, &camera, flash_relay);
     // План снимка стартует со значениями настроек (качество, каталог, зеркало, виньетирование) — до первого кадра.
     still
         .plan_settings
         .replace(still_plan_settings_of(&settings.snapshot.settings));
-    // Сборка REC: затвор пишет серии вместо фото, плашка записи делит экран подсказок со сценариями.
-    #[cfg(feature = "raw-series")]
-    let rec = rec_attachment.map(|attachment| {
-        attachment.start(
-            crate::series_recording::wiring::RecServices {
-                motion: services.clone(),
-                gyro_request: services.default_gyro_request(),
-                thermal: services.clone(),
-                prompts: services.clone(),
-                series_length: Arc::new(settings.store.clone()),
-            },
-            config.device(),
-            config.camera_screen(),
-        )
-    });
-    #[cfg(feature = "raw-series")]
-    let (capture, rec_prompts, rec_session) = match rec {
-        Some(rec) => (rec.capture, rec.scenario_prompts, rec.session),
-        None => (still.capture, None, None),
-    };
-    #[cfg(not(feature = "raw-series"))]
-    let capture = still.capture;
-    #[allow(
-        unused_mut,
-        reason = "в сборке REC сервис подсказок подменяется обёрткой с правом на плашку"
-    )]
-    let mut router_services = shell_services(&services);
-    #[cfg(feature = "raw-series")]
-    if let Some(prompts) = rec_prompts {
-        router_services.operator_prompt = prompts;
-    }
+    let router_services = shell_services(&services);
     let (router, starter) = EventRouter::new(RouterParts {
         events: handles.events,
         services: router_services,
@@ -293,13 +286,17 @@ pub fn ensure_installed(
         gpu,
         camera,
         camera_screen: config.camera_screen().clone(),
-        capture,
+        capture: still.capture,
         look: Some(look.handle),
         settings: Some(SettingsWiring {
             store: settings.store.clone(),
             still_plan: still.plan_settings.clone(),
             flight_recorder: flight_recorder.clone(),
+            scene_stream: scene_stream_control
+                .as_ref()
+                .map(|control| Arc::clone(control) as Arc<dyn RawSceneStreamPort>),
         }),
+        scene_recording,
     });
     // Диалог ввода текста (решение 197): брокер ведёт запросы и ответы. Приёмник итогов подключит экран камеры
     // (`TextInputBroker::set_sink`), пока его нет — ответы считаются и логируются.
@@ -329,8 +326,6 @@ pub fn ensure_installed(
         .set(ShellWiring {
             starter,
             _still_service: Mutex::new(still.service),
-            #[cfg(feature = "raw-series")]
-            _raw_series: Mutex::new(rec_session),
         })
         .is_err()
     {
@@ -445,7 +440,7 @@ fn start_android_camera(
     raw_stream: &RawStreamCreation,
     secondary_raw_stream: &RawStreamCreation,
     links: CameraLinks,
-) -> CameraServices {
+) -> (CameraServices, SceneCameraParts) {
     let parts = camera_android::backend_factory_with_secondary(
         config.android.clone(),
         lens_shading,
@@ -453,7 +448,11 @@ fn start_android_camera(
         Some(secondary_raw_stream.stream.producer()),
     );
     let secondary_probe = parts.cpu_access_probe.clone();
-    start_camera_with_links(
+    let scene_parts = SceneCameraParts {
+        full_result_copy: parts.full_result_copy.clone(),
+        description_source: Arc::clone(&parts.description_source),
+    };
+    let camera = start_camera_with_links(
         config,
         CameraBackendParts {
             factory: parts.factory,
@@ -462,7 +461,8 @@ fn start_android_camera(
         },
         links,
     )
-    .with_secondary_raw_stream(observe_stream(secondary_raw_stream, secondary_probe))
+    .with_secondary_raw_stream(observe_stream(secondary_raw_stream, secondary_probe));
+    (camera, scene_parts)
 }
 
 /// Передаёт наблюдающий сценарий маршрутизатору.

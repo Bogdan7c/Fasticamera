@@ -7,6 +7,8 @@ pub mod facts;
 pub mod layout;
 pub mod ledger;
 pub mod presets;
+pub mod raw_scene;
+pub mod raw_scene_bar;
 pub mod state;
 
 pub use arming::{PreviewArmCause, PreviewArmKey, PreviewArmUrgency, PreviewArmWish, PreviewArmingLedger};
@@ -22,4 +24,10 @@ pub use display::{
 pub use facts::{CheckedStorage, StorageBadge, VideoFacts, VideoStartReadiness, VideoTopSummary, summarize_video_bar};
 pub use layout::{RIGHT_STATUS_BADGE_SLOTS, VideoUiLayout, VideoUiLayoutError};
 pub use presets::{ShutterPreset, adjust_manual_shutter_on_fps_change, shutter_presets_for_fps};
+pub use raw_scene::{RawSceneEndReason, RawSceneFacts, RawScenePhase, RawSceneReadiness};
+pub use raw_scene_bar::{RawSceneBarText, RawSceneBarTextError, RawSceneCapsule, RawSceneCapsuleTone};
 pub use state::{QuickTakePhase, VideoScreenState};
+
+#[cfg(test)]
+#[path = "raw_scene_clock_tests.rs"]
+mod raw_scene_clock_tests;

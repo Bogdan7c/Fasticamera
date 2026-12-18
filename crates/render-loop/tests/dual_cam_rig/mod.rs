@@ -352,6 +352,18 @@ impl CameraFrameImporter for DualCamColorImporter {
 }
 
 pub fn offer_dual(stream: &RawFrameStream, epoch: StreamEpoch, ts_ns: i64, seq: i64, ret: &Arc<Returned>) {
+    offer_dual_with_hints(stream, epoch, ts_ns, seq, ret, capture_hints());
+}
+
+/// Как [`offer_dual`], но с заданными подсказками HAL (усиления баланса белого и т. п.) в ответе камеры.
+pub fn offer_dual_with_hints(
+    stream: &RawFrameStream,
+    epoch: StreamEpoch,
+    ts_ns: i64,
+    seq: i64,
+    ret: &Arc<Returned>,
+    hints: camera_contract::frame_passport::CaptureColorHints,
+) {
     let prod = stream.producer();
     let now = std::time::Instant::now();
     prod.offer_frame(
@@ -377,7 +389,7 @@ pub fn offer_dual(stream: &RawFrameStream, epoch: StreamEpoch, ts_ns: i64, seq: 
                     camera_contract::three_a::RequestOrigin::Repeating,
                 ),
             },
-            color: capture_hints(),
+            color: hints,
         },
         now,
     );

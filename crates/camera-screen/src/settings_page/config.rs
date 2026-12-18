@@ -63,8 +63,6 @@ pub struct SettingsPageConfig {
     pub jpeg_quality_choices: Vec<u8>,
     /// Показывать ли строку «HEIF quality» на главной странице. По умолчанию скрыта (16x): см. [`HeifQualityRow`].
     pub heif_quality_row: HeifQualityRow,
-    /// Показывать ли группу «Recorder» (длина серии RAW). По умолчанию скрыта: см. [`RecorderRows`].
-    pub recorder_rows: RecorderRows,
     /// Потолки видеокодеков и камер устройства: из них страница честно объясняет, что реально получит запись
     /// (срез битрейта потолком, откат «Соцсетей», поведение `Horizon`). Умолчание — паспорт единственного
     /// поддерживаемого телефона, тот же, что у драйвера записи приложения (`VideoDeviceLimits::oneplus_cph2447`);
@@ -83,21 +81,6 @@ pub struct SettingsPageConfig {
     /// возрастанию, каждая в 1..=15 (границы словаря настроек), среди них умолчание (`MeteringPeriod::DEFAULT`).
     /// Текущее значение из файла, которого нет в списке, показывается отдельной строкой (как качество и сетка).
     pub metering_period_choices: Vec<u8>,
-}
-
-/// Видимость группы «Recorder» на главной странице.
-///
-/// Серии RAW пишет только сборка-рекордер REC (DN18): в обычных сборках рекордера нет, строка без поведения была бы
-/// переключателем без дела (решение 351). Значение настройки есть во всех сборках; сборка REC ставит `Shown`
-/// в конфиге экрана (`camera_screen.settings_page.recorder_rows`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecorderRows {
-    /// Группы нет — страница прежняя, байт в байт.
-    #[default]
-    Hidden,
-    /// Группа есть: строка «Series length» ведёт на подстраницу вариантов.
-    Shown,
 }
 
 /// Видимость строки «HEIF quality».
@@ -123,7 +106,6 @@ impl Default for SettingsPageConfig {
             heif_quality_choices: vec![70, 80, 85, 90, 95, 100],
             jpeg_quality_choices: vec![70, 80, 85, 90, 95, 100],
             heif_quality_row: HeifQualityRow::Hidden,
-            recorder_rows: RecorderRows::Hidden,
             video_device_limits: VideoDeviceLimits::oneplus_cph2447(),
             clear_journals_confirm_ms: DEFAULT_CLEAR_JOURNALS_CONFIRM_MS,
             summary_grid_choices: vec![4, 8, 16, 32],

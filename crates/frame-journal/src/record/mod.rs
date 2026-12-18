@@ -16,6 +16,7 @@ mod line;
 mod power;
 mod processing;
 mod processing_lane;
+mod scene;
 mod screen;
 mod speed;
 mod stabilization;
@@ -51,6 +52,10 @@ pub use processing::{
 };
 pub use processing_lane::ProcessingRecordError;
 pub(crate) use processing_lane::{ProcessingLaneRecord, ProcessingLine, StampedProcessing};
+pub use scene::{
+    MemoryOwner, SCENE_ID_CAPACITY, SceneEndReason, SceneFrameNotRecordedReason, SceneIdError, SceneJournalId,
+    SceneJournalStream, SceneMemoryResetCause,
+};
 pub use screen::{ScreenPresentedRecord, ScreenTickOutcome, ScreenTickRecord};
 pub use speed::{
     EncoderOutputRecord, EncoderPresentOutcome, EncoderPresentRecord, EncoderWriteMode, HintReportOutcome,

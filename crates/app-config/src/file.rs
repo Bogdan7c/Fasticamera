@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::config::StoreConfig;
 use crate::document::{SettingsContent, SettingsDocument};
+use crate::removed_settings::strip_removed_settings_groups;
 use crate::schema::{MigrationError, SCHEMA_VERSION_FIELD, SchemaPlan};
 
 /// Метка карантинного файла: `<имя>.corrupt-<unix-мс>` (формат — контракт диагностики).
@@ -144,6 +145,8 @@ impl SettingsFile {
         };
         // Убираем устаревшее поле `settings.video.dual_cam.layout` из ранней v2-схемы (отменено в сессии video 09).
         strip_legacy_dual_cam_layout(&mut document);
+        // Группы, удалённые из словаря, но лежащие в ранее записанных файлах (иначе строгий разбор отвергнет файл).
+        strip_removed_settings_groups(&mut document);
         match serde_json::from_value::<SettingsDocument>(document) {
             Ok(parsed) => ReadResult::Loaded {
                 content: parsed.into_content(),

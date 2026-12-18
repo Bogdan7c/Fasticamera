@@ -68,6 +68,7 @@ use crate::look_service::LookHandle;
 use crate::look_white_stops::LookWhiteStopsWatcher;
 use crate::saf_picker_broker::SafPickerBroker;
 use crate::scenario::observing::ShellServices;
+use crate::scene_recording::SceneRecordingWiring;
 use crate::scope_labels::ScopeLabelsWatcher;
 use crate::still_phase_log::{PhaseBatch, PhaseCursor};
 use crate::text_effects::TextResultToScreen;
@@ -79,6 +80,8 @@ use crate::viewfinder_control::ControlDelivery;
 mod diagnostics;
 #[path = "camera_screen_service_edges.rs"]
 mod edges;
+#[path = "camera_screen_service_scene.rs"]
+mod scene;
 #[path = "camera_screen_service_settings.rs"]
 mod settings;
 #[path = "camera_screen_service_video.rs"]
@@ -282,6 +285,8 @@ pub struct CameraScreenService {
     settings: Option<SettingsWiring>,
     /// Служба видеозаписи (одна на приложение, переживает переустановку экрана), сигнал автосохранения, журнал.
     video: video::ScreenVideoLink,
+    /// Платформа RAW-сцен (sim-04): порты, каталог и настройки; `None` — сцены в сборке не снимаются.
+    scene_recording: Option<SceneRecordingWiring>,
 }
 
 impl CameraScreenService {
@@ -315,6 +320,7 @@ impl CameraScreenService {
             saf_picker: None,
             settings: None,
             video: video::ScreenVideoLink::new(),
+            scene_recording: None,
         }
     }
 
@@ -380,6 +386,13 @@ impl CameraScreenService {
         self.text_input = Some(broker);
     }
 
+    /// Подключает платформу RAW-сцен: служба видео получит службу сцены, а «Clear Scenes» — очистку каталога.
+    #[must_use]
+    pub fn with_scene_recording(mut self, wiring: SceneRecordingWiring) -> Self {
+        self.scene_recording = Some(wiring);
+        self
+    }
+
     #[must_use]
     pub fn with_saf_picker(mut self, broker: SafPickerBroker) -> Self {
         self.saf_picker = Some(broker);
@@ -397,9 +410,12 @@ impl CameraScreenService {
         if !self.config.enabled || self.installed.is_some() {
             return;
         }
-        let video_port = self
-            .video
-            .attach_screen(env, self.capture.shutter_sound(), self.settings.as_ref());
+        let video_port = self.video.attach_screen(
+            env,
+            self.capture.shutter_sound(),
+            self.settings.as_ref(),
+            self.scene_recording.as_ref(),
+        );
         let (source, sender, board) = match self.build_source(env, video_port) {
             Ok(built) => built,
             Err(error) => {
@@ -673,6 +689,9 @@ impl CameraScreenService {
         }
         if let Some(video_port) = video_port {
             executor = executor.with_video(video_port);
+        }
+        if let Some(cleaner) = self.video.scene_cleaner() {
+            executor = executor.with_scene_cleaner(cleaner);
         }
         // Факты о виде есть, только когда есть библиотека: каталог полос и проба ручек — из конфига рендера.
         let look_facts = self.look.clone().map(|handle| {

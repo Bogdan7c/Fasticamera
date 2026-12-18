@@ -10,7 +10,6 @@ use crate::exposure::ExposureSettings;
 use crate::look::LookSettings;
 use crate::photo::PhotoSettings;
 use crate::preserve::PreserveSettings;
-use crate::recorder::RecorderSettings;
 use crate::timer::TimerSlots;
 use crate::video::VideoSettings;
 use crate::video_quick::VideoQuickDefaults;
@@ -39,14 +38,12 @@ pub struct AppSettings {
     pub feedback: FeedbackSettings,
     /// Дополнительно.
     pub advanced: AdvancedSettings,
-    /// Рекордер серий RAW (значение есть во всех сборках, строка экрана — только в сборке REC).
-    pub recorder: RecorderSettings,
     /// Шумодав видоискателя (DN102–DN104).
     pub denoise: DenoiseSettings,
     /// Видеорежим (план `video`, сессия 01): действующие значения, включая живой быстрый выбор экрана.
     pub video: VideoSettings,
     /// Умолчания быстрых видео-переключателей из `Settings → Video` (решение 09.12.2026, пункт A).
     pub video_defaults: VideoQuickDefaults,
-    /// Отладка: журнал «чёрного ящика» (FR16–FR19). Файл без группы берёт умолчание (выключено).
+    /// Отладка: журнал «чёрного ящика» (FR16–FR19) и запись RAW-сцены (FR70). Файл без группы берёт умолчание (выключено).
     pub debug: DebugSettings,
 }

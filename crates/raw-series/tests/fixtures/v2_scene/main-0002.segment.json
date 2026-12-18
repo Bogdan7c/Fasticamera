@@ -1,4 +1,4 @@
-{"text_crc32c":"ec8e8296",
+{"text_crc32c":"c8bc029b",
   "scene_id": "fixture-v2",
   "segment": {
     "stream": "main",
@@ -9,6 +9,11 @@
     "kind": "stream_changed",
     "cause": {
       "kind": "camera_switched"
+    },
+    "frames_not_recorded_before": {
+      "count": 2,
+      "first_sequence": 112,
+      "last_sequence": 113
     }
   },
   "first_frame": 12,

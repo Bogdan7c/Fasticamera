@@ -270,9 +270,10 @@ class ReadingRulesTests(JournalTestCase):
         _, out, _ = run_tool(["summary", str(path), "--json"])
         self.assertIn("журнал оборван (нет итога)", json.loads(out)["warnings"])
 
-    def test_schema_two_is_refused_with_code_3(self) -> None:
+    def test_unknown_schema_is_refused_with_code_3(self) -> None:
+        # Схемы 1 и 2 читаются (схема 2 — sim-04); неизвестная — честный отказ.
         builder = JournalBuilder()
-        builder.header["schema"] = 2
+        builder.header["schema"] = 3
         code, out, err = run_tool(["summary", str(self.write(builder))])
         self.assertEqual(code, 3)
         self.assertEqual(out, "")

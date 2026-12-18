@@ -127,6 +127,7 @@ fn runtime_for(store: &SettingsStore, engine: &Arc<RecordingEngine>) -> Settings
         store: store.clone(),
         still_plan: StillPlanSettingsSource::default(),
         flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable("в тесте журнал не подключён"),
+        scene_stream: None,
     };
     wiring.runtime_for_screen(Box::new(SharedEngine(Arc::clone(engine))), Arc::new(AcceptingRender))
 }

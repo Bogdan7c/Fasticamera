@@ -41,6 +41,9 @@ pub struct VideoPortContext {
     pub front_mirror: FrontMirror,
     /// Кадр превью фото на экране (соотношение сторон `PHOTO`): QuickTake берёт из него окно `16:9`.
     pub photo_source_frame: video_contract::VideoSourceFrame,
+    /// Тумблер «RAW Scene» (Настройки → Debug): включён — кнопка записи в режиме ВИДЕО снимает сцену, а не видео.
+    /// Выбор делается в момент нажатия, поэтому тумблер едет в том же контексте, что и настройки видео.
+    pub raw_scene: settings_contract::RawSceneSwitch,
 }
 
 impl Default for VideoPortContext {
@@ -53,6 +56,7 @@ impl Default for VideoPortContext {
             screen_mode: ScreenVideoMode::OtherMode,
             front_mirror: FrontMirror::AsSensor,
             photo_source_frame: video_contract::VideoSourceFrame::MatchesFile,
+            raw_scene: settings_contract::RawSceneSwitch::Off,
         }
     }
 }
@@ -150,6 +154,13 @@ impl VideoIntentCounters {
                 }
                 if matches!(result, RecordingEndResult::Lost { .. }) {
                     self.recordings_lost += 1;
+                }
+            }
+            // Конец сцены — не «запись, чей файл потерян»: у сцены файла видео нет. Автоматический конец считается
+            // так же, как автостоп записи (человек стоп не нажимал); баннер и затвор — забота экрана.
+            VideoRecorderEvent::RawSceneEnded { reason } => {
+                if reason.is_automatic() {
+                    self.automatic_stops += 1;
                 }
             }
             VideoRecorderEvent::ControlLost => self.control_lost += 1,

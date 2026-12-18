@@ -15,6 +15,8 @@ use crate::encoder_experiment::{EncoderExperiment, EncoderExperimentError, Encod
 use crate::encoder_operating_rate::{EncoderOperatingRate, EncoderOperatingRateError};
 use crate::gravity_source::{GravityConfig, GravityConfigError, GravitySettings};
 use crate::orientation_classifier::{OrientationClassifierConfig, OrientationConfigError};
+use crate::sample_thinner::{MinIntervalPercent, MinIntervalPercentError};
+use crate::scene_sensors_config::{SceneSensorsConfig, SceneSensorsConfigError, SceneSensorsSettings};
 
 /// Минимальный период опроса запаса тепла: Android отвечает NaN, если спрашивать чаще раза
 /// в секунду (документация `AThermal_getThermalHeadroom`).
@@ -40,10 +42,17 @@ pub struct ShellConfig {
     pub gyro_retained_ms: u64,
     /// Частота акселерометра для ориентации, Гц. 50 — достаточно для поворота иконок.
     pub accelerometer_rate_hz: u32,
+    /// Какую долю периода выдерживает вход классификатора ориентации, проценты (`1..=100`): отсчёт акселерометра
+    /// может прийти раньше срока не больше чем на `100 − процент` периода. По умолчанию 75 `[estimate]`: если
+    /// платформа гонит акселерометр быстрее 50 Гц ради датчиков сцены, ориентация всё равно получает ровно 50 Гц,
+    /// а обычное дрожание частоты (отсчёт на 3–4 мс раньше срока, допуск 5 мс) не выбрасывает отсчёты.
+    pub orientation_min_interval_percent: u32,
     /// Пороги классификатора ориентации.
     pub orientation: OrientationClassifierConfig,
-    /// Гравитация для блика стекла: частота и фильтр отката на акселерометр.
+    /// Гравитация для блика стекла: частота, фильтр отката на акселерометр, длина истории для сцены.
     pub gravity: GravityConfig,
+    /// Датчики сцены RAW: частота и история необработанных датчиков, список датчиков производителя.
+    pub scene_sensors: SceneSensorsConfig,
     /// Рабочая частота видеокодера в процентах от частоты файла (`KEY_OPERATING_RATE = fps × N / 100`), `100..=400`.
     /// По умолчанию 100 (рабочая = частоте файла, как было всегда). Параметр запуска `encoder_operating_rate_percent`
     /// нужен владельцу для сравнения A/B на телефоне без пересборки; вне диапазона запуск отвергается.
@@ -66,8 +75,10 @@ impl Default for ShellConfig {
             gyro_rate_hz: 400,
             gyro_retained_ms: 5000,
             accelerometer_rate_hz: 50,
+            orientation_min_interval_percent: 75,
             orientation: OrientationClassifierConfig::default(),
             gravity: GravityConfig::default(),
+            scene_sensors: SceneSensorsConfig::default(),
             encoder_operating_rate_percent: 100,
             encoder_max_b_frames: None,
             encoder_muxer_write: EncoderMuxerWrite::Inline,
@@ -86,6 +97,10 @@ pub enum ShellConfigError {
     Orientation(#[from] OrientationConfigError),
     #[error("гравитация: {0}")]
     Gravity(#[from] GravityConfigError),
+    #[error("orientation_min_interval_percent: {0}")]
+    OrientationInputThinning(#[from] MinIntervalPercentError),
+    #[error("датчики сцены: {0}")]
+    SceneSensors(#[from] SceneSensorsConfigError),
     #[error("{0}")]
     EncoderOperatingRate(#[from] EncoderOperatingRateError),
     #[error("{0}")]
@@ -101,8 +116,12 @@ pub struct ValidatedShellConfig {
     pub thermal_poll_interval: Duration,
     pub default_gyro_request: GyroRequest,
     pub accelerometer_rate: SensorRate,
+    /// Доля периода между отсчётами, доходящими до классификатора ориентации.
+    pub orientation_min_interval: MinIntervalPercent,
     pub orientation: OrientationClassifierConfig,
     pub gravity: GravitySettings,
+    /// Датчики сцены RAW.
+    pub scene_sensors: SceneSensorsSettings,
     /// Рабочая частота видеокодера относительно частоты файла (кодер на любом пути записи: продукт, `.mov`, проба).
     pub encoder_operating_rate: EncoderOperatingRate,
     /// Переключатели кодера для замеров (B-кадры, способ записи пакетов в муксер); умолчание — поведение без параметров.
@@ -141,8 +160,10 @@ impl ShellConfig {
                 retained: Duration::from_millis(self.gyro_retained_ms),
             },
             accelerometer_rate: SensorRate::new(nonzero_rate(self.accelerometer_rate_hz, "accelerometer_rate_hz")?),
+            orientation_min_interval: MinIntervalPercent::new(self.orientation_min_interval_percent)?,
             orientation: self.orientation.validate()?,
             gravity: self.gravity.validate()?,
+            scene_sensors: self.scene_sensors.validate()?,
             encoder_operating_rate: EncoderOperatingRate::from_percent(self.encoder_operating_rate_percent)?,
             encoder_experiment: EncoderExperiment {
                 max_b_frames: EncoderMaxBFrames::from_config(self.encoder_max_b_frames)?,
@@ -261,5 +282,51 @@ mod tests {
             ..ShellConfig::default()
         };
         assert!(matches!(config.validate(), Err(ShellConfigError::Zero { .. })));
+    }
+
+    #[test]
+    fn the_scene_accelerometer_rate_does_not_touch_the_orientation_rate() {
+        let defaults = ShellConfig::default().validate().expect("дефолты валидны");
+        // Ориентация — по-прежнему 50 Гц, сцена — 400 Гц на своей регистрации.
+        assert_eq!(defaults.accelerometer_rate.hertz(), 50);
+        assert_eq!(defaults.scene_sensors.raw_rate.hertz(), 400);
+        assert_eq!(defaults.orientation_min_interval.percent(), 75);
+
+        let scene_only: ShellConfig =
+            serde_json::from_str(r#"{"scene_sensors": {"raw_rate_hz": 100}}"#).expect("частичный конфиг");
+        let validated = scene_only.validate().expect("допустимо");
+        assert_eq!(validated.scene_sensors.raw_rate.hertz(), 100);
+        assert_eq!(validated.accelerometer_rate.hertz(), 50);
+        assert_eq!(validated.default_gyro_request.rate.hertz(), 400);
+    }
+
+    #[test]
+    fn bad_scene_sensor_and_thinning_settings_refuse_the_whole_config_naming_the_field() {
+        let zero_rate = ShellConfig {
+            scene_sensors: SceneSensorsConfig {
+                raw_rate_hz: 0,
+                ..SceneSensorsConfig::default()
+            },
+            ..ShellConfig::default()
+        };
+        let error = zero_rate.validate().expect_err("нулевая частота");
+        assert!(error.to_string().contains("raw_rate_hz"), "{error}");
+        let bad_percent = ShellConfig {
+            orientation_min_interval_percent: 0,
+            ..ShellConfig::default()
+        };
+        let error = bad_percent.validate().expect_err("0 %");
+        assert!(
+            error.to_string().contains("orientation_min_interval_percent"),
+            "{error}"
+        );
+        let no_gravity_history = ShellConfig {
+            gravity: GravityConfig {
+                history_ms: 0,
+                ..GravityConfig::default()
+            },
+            ..ShellConfig::default()
+        };
+        assert!(no_gravity_history.validate().is_err());
     }
 }

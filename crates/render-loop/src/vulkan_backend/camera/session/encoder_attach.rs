@@ -77,6 +77,8 @@ impl CameraSession {
 
     /// Итоги подключения кодера, завершившегося после ответа на команду (каждый выдаётся один раз).
     pub(in crate::vulkan_backend) fn drain_finished_video_commands(&mut self) -> Vec<VideoProbeCommandRecord> {
-        self.video_path.encoder_attach_mut().drain_finished()
+        let mut finished = self.video_path.encoder_attach_mut().drain_finished();
+        finished.extend(self.drain_finished_scene_events());
+        finished
     }
 }

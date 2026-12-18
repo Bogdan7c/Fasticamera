@@ -246,7 +246,8 @@ fn the_journal_of_a_paused_recording_matches_the_container_packet_by_packet() {
     // Заголовок: что за файл и каким муксером он пишется.
     let header = &lines[0];
     assert_eq!(header["k"], "header");
-    assert_eq!(header["schema"], 1);
+    // Схема журнала 2 с sim-04: в заголовке появился режим (видео или сцена), строки видео остались прежними.
+    assert_eq!(header["schema"], 2);
     assert_eq!(
         header["video"]["file_name"], "clip.mov",
         "полное имя файла с расширением"

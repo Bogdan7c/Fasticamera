@@ -4,8 +4,9 @@
     flight_recorder.py pull [--serial S] [--package dev.fasticamera] [--dest DIR] [--with-video]
     flight_recorder.py summary <журнал> [--video-budget ОТЧЁТ.json] [--smoke-log ВЫВОД_СМОУКА.txt] [--three-a РАЗДЕЛ.json] [--json]
     flight_recorder.py anomalies <журнал> [--thresholds FILE] [--limit N] [--json]
-    flight_recorder.py at <журнал> --file-time СЕК [--video FILE --frame-out PNG] [--window-ms 100] [--json]
+    flight_recorder.py at <журнал> (--file-time СЕК [--video FILE --frame-out PNG] | --seq N) [--window-ms 100] [--json]
     flight_recorder.py reconcile <журнал> --video FILE [--thresholds FILE] [--json]
+    flight_recorder.py scene-reconcile <журнал сцены> --scene КАТАЛОГ_СЦЕНЫ [--json]
     flight_recorder.py zones <журнал> --stage S --field F (--file-time СЕК | --seq N | --series) [--variant V] [--json]
     flight_recorder.py zones <журнал> --view plastic (--file-time СЕК | --seq N) [--variant V] [--json]
     flight_recorder.py lost <журнал> [--frames N] [--json]
@@ -22,7 +23,10 @@
 Только стандартная библиотека Python и внешние ``adb``/``ffprobe``/``ffmpeg``.
 
 Коды выхода: 0 — готово; 1 — расхождения (reconcile), цепочка кадра не найдена (at), проблемы переноса (pull);
-2 — журнал/видео не читается или нет устройства/инструмента; 3 — схема журнала не 1; 64 — неверный вызов.
+2 — журнал/видео не читается или нет устройства/инструмента; 3 — схема журнала не 1 и не 2; 64 — неверный вызов.
+
+Журнал записи сцены (схема 2, без видеофайла): ``summary``, ``anomalies`` и ``at --seq`` читают его так же, как журнал видео; сверка кадров
+сцены с журналом — ``scene-reconcile`` (модули ``flight_recorder_scene``, ``flight_recorder_scene_reconcile``).
 
 Модули: чтение журнала — ``flight_recorder_log``; связь кадр↔пакет — ``flight_recorder_timeline``; команды —
 ``flight_recorder_{summary,anomalies,at,reconcile,pull,zones_cmd}`` (сводки шейдеров по зонам — ещё
@@ -54,7 +58,7 @@ from typing import NoReturn, TextIO
 import flight_recorder_config as config
 from device_thermal_log import AdbRunner, ThermalLogError, find_device_serial
 from flight_recorder_anomalies import Anomaly, analyze_journal, count_by_kind
-from flight_recorder_at import attach_frame_png, locate_frame, render_at_text
+from flight_recorder_at import attach_frame_png, locate_frame, locate_frame_by_seq, render_at_text
 from flight_recorder_denoise_render import render_denoise_text
 from flight_recorder_denoise_report import PER_FRAME as DENOISE_PER_FRAME
 from flight_recorder_denoise_report import PER_SECOND as DENOISE_PER_SECOND
@@ -74,6 +78,7 @@ from flight_recorder_lost_render import render_lost_text
 from flight_recorder_smoke_log import resolve_summary_sources
 from flight_recorder_pull import PhoneFiles, PullError, pull_journals, render_pull_text, run_adb_subprocess
 from flight_recorder_reconcile import reconcile, render_reconcile_text
+from flight_recorder_scene_reconcile import SceneReconcileError, reconcile_scene, render_scene_reconcile_text
 from flight_recorder_stab_export import build_stab_export, render_export_text
 from flight_recorder_stab_render import render_stab_text
 from flight_recorder_stab_replay import CommandRunner, add_replay_arguments, run_command_subprocess, run_stab_replay
@@ -133,14 +138,21 @@ def build_parser() -> argparse.ArgumentParser:
     anomalies.add_argument("--limit", type=int, default=DEFAULT_ANOMALY_LIMIT, help="сколько печатать (0 = все)")
     anomalies.add_argument("--json", action="store_true")
 
-    at = sub.add_parser("at", help="время в видеофайле -> кадр и все его записи")
+    at = sub.add_parser("at", help="время в видеофайле (или номер кадра камеры) -> кадр и все его записи")
     at.add_argument("journal", type=Path)
-    at.add_argument("--file-time", type=float, required=True, help="секунды от начала видеофайла")
+    at_key = at.add_mutually_exclusive_group(required=True)
+    at_key.add_argument("--file-time", type=float, default=None, help="секунды от начала видеофайла (у журнала видео)")
+    at_key.add_argument("--seq", type=int, default=None, help="номер кадра камеры (seq): единственный ключ журнала сцены, у видео — кадр без пакета")
     at.add_argument("--video", type=Path, default=None)
     at.add_argument("--frame-out", type=Path, default=None, help="куда положить PNG кадра (нужен --video)")
     at.add_argument("--window-ms", type=float, default=DEFAULT_WINDOW_MS)
     at.add_argument("--thresholds", type=Path, default=None)
     at.add_argument("--json", action="store_true")
+
+    scene_reconcile = sub.add_parser("scene-reconcile", help="сверка кадров сцены (main-*.frames.jsonl) с записями camera_frame журнала сцены один к одному")
+    scene_reconcile.add_argument("journal", type=Path)
+    scene_reconcile.add_argument("--scene", type=Path, required=True, help="каталог сцены (с main-*.frames.jsonl)")
+    scene_reconcile.add_argument("--json", action="store_true")
 
     reconcile_parser = sub.add_parser("reconcile", help="сверка пакетов видеофайла с журналом один к одному")
     reconcile_parser.add_argument("journal", type=Path)
@@ -280,10 +292,15 @@ def run_anomalies(args: argparse.Namespace, out: TextIO) -> int:
 def run_at(args: argparse.Namespace, out: TextIO) -> int:
     if (args.video is None) != (args.frame_out is None):
         raise UsageError("--video и --frame-out нужны вместе (кадр вынимается из видео в PNG)")
+    if args.seq is not None and args.video is not None:
+        raise UsageError("--video и --frame-out работают только с --file-time: кадр из видео вынимается по времени файла")
     thresholds = config.load_thresholds(args.thresholds)
     journal = _load_journal(args.journal)
     timeline = Timeline(journal, thresholds)
-    result = locate_frame(journal, timeline, thresholds, args.file_time, args.window_ms)
+    if args.seq is not None:
+        result = locate_frame_by_seq(journal, timeline, thresholds, args.seq, args.window_ms)
+    else:
+        result = locate_frame(journal, timeline, thresholds, args.file_time, args.window_ms)
     if args.video is not None:
         tolerance = config.pts_tolerance_for(journal.header, thresholds)  # тот же выбор допуска, что у reconcile
         if tolerance.warning is not None:
@@ -299,6 +316,13 @@ def run_reconcile(args: argparse.Namespace, out: TextIO) -> int:
     file_packets = probe_video_packets(args.video.expanduser())
     result = reconcile(journal, Timeline(journal, thresholds), file_packets, thresholds)
     _emit(out, args.json, result, render_reconcile_text(result, thresholds.reconcile_report_limit))
+    return config.EXIT_OK if result["ok"] else config.EXIT_PROBLEMS
+
+
+def run_scene_reconcile(args: argparse.Namespace, out: TextIO) -> int:
+    journal = _load_journal(args.journal)
+    result = reconcile_scene(journal, args.scene.expanduser())
+    _emit(out, args.json, result, render_scene_reconcile_text(result))
     return config.EXIT_OK if result["ok"] else config.EXIT_PROBLEMS
 
 
@@ -441,6 +465,7 @@ def main(
             "anomalies": run_anomalies,
             "at": run_at,
             "reconcile": run_reconcile,
+            "scene-reconcile": run_scene_reconcile,
             "zones": run_zones,
             "lost": run_lost,
             "time": run_time,
@@ -458,7 +483,7 @@ def main(
     except JournalSchemaError as error:
         print(f"отказ: {error}", file=err)
         return config.EXIT_UNSUPPORTED_SCHEMA
-    except (JournalUnreadable, VideoToolError, config.ThresholdsError, ThermalLogError, VideoBudgetReportError) as error:
+    except (JournalUnreadable, SceneReconcileError, VideoToolError, config.ThresholdsError, ThermalLogError, VideoBudgetReportError) as error:
         print(f"ошибка: {error}", file=err)
         return config.EXIT_UNREADABLE
     except ZonesProblem as error:  # нет кадра, стадии или поля, либо выбор неоднозначен

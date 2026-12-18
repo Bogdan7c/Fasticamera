@@ -1,4 +1,7 @@
-"""Тесты переноса серий и сцен RAW: подставной adb и подставной проверяющий бинарь, телефон не нужен."""
+"""Тесты переноса сцен и серий RAW: подставной adb и подставной проверяющий бинарь, телефон не нужен.
+
+Здесь — сценарии выбора, проверки и удаления на телефоне. Докачка, ход и скорость — в ``test_raw_series_pull_resume.py``.
+"""
 
 from __future__ import annotations
 
@@ -9,95 +12,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(SCRIPTS_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import raw_series_pull as pull  # noqa: E402  (путь к scripts/ добавлен строкой выше)
+import raw_series_pull as pull  # noqa: E402  (пути к scripts/ и scripts/tests добавлены строками выше)
+import raw_series_pull_config as config  # noqa: E402
 from device_thermal_log import AdbResult  # noqa: E402
+from raw_series_pull_fakes import LEGACY_ROOT, SCENES_ROOT, SERIAL, FakePhone  # noqa: E402
 
 # Эталон сцены, написанный настоящим писателем (``crates/raw-series/tests/scene_fixture.rs``).
-REAL_SCENE_FIXTURE = SCRIPTS_DIR.parent / "crates/raw-series/tests/fixtures/v2_scene"
-SERIAL = "FAKE-SERIAL"
-ROOT = f"/sdcard/Android/data/{pull.DEFAULT_PACKAGE}/files/{pull.SERIES_SUBDIRECTORY}"
-
-
-class FakePhone:
-    """Подставной adb: хранит серии (имя файла → размер), помнит все вызванные команды."""
-
-    def __init__(self) -> None:
-        self.series: dict[str, dict] = {}
-        self.commands: list[list[str]] = []
-        self.pull_size_error = 0  # на сколько байт «испортить» скачанный frames.bin
-
-    def add_series(self, series_id: str, state: str = "completed", frames_size: int = 4096) -> None:
-        manifest = {
-            "version": 1,
-            "outcome": {"state": state},
-            "counters": {"written": 3, "skipped": {"queue_overflow": 2}},
-        }
-        self.add_manifest(series_id, manifest, frames_size)
-
-    def add_scene(
-        self,
-        scene_id: str,
-        ending: dict | None = None,
-        camera_lost_frames: int = 0,
-        version: int = 2,
-        frames_size: int = 4096,
-    ) -> None:
-        """Сцена: ``ending=None`` — незакрытая (``in_progress``), иначе закрытая с этой причиной конца."""
-        outcome = {"state": "in_progress"} if ending is None else {"state": "ended", "ending": ending}
-        manifest = {
-            "text_crc32c": "00000000",
-            "format": "fasticamera-raw-series",
-            "version": version,
-            "scene_id": scene_id,
-            "outcome": outcome,
-            "counters": {
-                "written": 7,
-                "camera_lost_frames": camera_lost_frames,
-                "frames_file_bytes": frames_size,
-                "reader_pool_exhaustions": 0,
-            },
-        }
-        self.add_manifest(scene_id, manifest, frames_size)
-
-    def add_manifest(self, series_id: str, manifest: dict, frames_size: int) -> None:
-        self.series[series_id] = {
-            "manifest": json.dumps(manifest),
-            "files": {"series.json": len(json.dumps(manifest)), "frames.bin": frames_size, "frames.jsonl": 10},
-        }
-
-    def __call__(self, command: list[str]) -> AdbResult:
-        self.commands.append(command)
-        arguments = command[3:]  # после ["adb", "-s", serial]
-        if arguments[:3] == ["shell", "ls", "-1"]:
-            return AdbResult(0, "\n".join(self.series) + "\n", "")
-        if arguments[0] == "shell" and arguments[1] == "cat":
-            series_id = arguments[2].split("/")[-2]
-            return AdbResult(0, self.series[series_id]["manifest"], "")
-        if arguments[0] == "shell" and arguments[1].startswith("stat"):
-            series_id = arguments[1].split("/")[-2]
-            files = self.series[series_id]["files"]
-            return AdbResult(0, "".join(f"{size} {ROOT}/{series_id}/{name}\n" for name, size in files.items()), "")
-        if arguments[0] == "pull":
-            series_id, destination = arguments[1].split("/")[-1], Path(arguments[2])
-            target = destination / series_id
-            target.mkdir()
-            for name, size in self.series[series_id]["files"].items():
-                skew = self.pull_size_error if name == "frames.bin" else 0
-                (target / name).write_bytes(b"\0" * (size + skew))
-            return AdbResult(0, "", "")
-        if arguments[:3] == ["shell", "rm", "-r"]:
-            del self.series[arguments[3].split("/")[-1]]
-            return AdbResult(0, "", "")
-        raise AssertionError(f"неожиданная команда adb: {command}")
-
-    def delete_calls(self) -> list[list[str]]:
-        return [c for c in self.commands if c[3:6] == ["shell", "rm", "-r"]]
-
-    def pull_calls(self) -> list[list[str]]:
-        return [c for c in self.commands if c[3] == "pull"]
+REAL_SCENE_FIXTURE = Path(__file__).resolve().parent.parent.parent / "crates/raw-series/tests/fixtures/v2_scene"
 
 
 class FakeChecker:
@@ -127,21 +51,39 @@ class PullTestCase(unittest.TestCase):
             return pull.main(
                 ["pull", "--dest", str(self.destination), *extra],
                 run_adb=self.phone,
+                stream_adb=self.phone.stream,
                 checker=self.checker,
                 environment={"ANDROID_SERIAL": SERIAL},
                 report=self.output.append,
             )
 
+    def run_list(self, *extra: str) -> int:
+        return pull.main(
+            ["list", *extra], run_adb=self.phone, environment={"ANDROID_SERIAL": SERIAL}, report=self.output.append
+        )
+
+    def row_of(self, record_id: str) -> str:
+        """Строка итоговой таблицы про запись (последний вывод)."""
+        lines = [line for line in self.output[-1].splitlines() if line.startswith(record_id)]
+        self.assertEqual(len(lines), 1, self.output[-1])
+        return lines[0]
+
+    def assert_downloaded_bytes_equal_phone_originals(self, record_id: str, originals: dict[str, bytes]) -> None:
+        """Каждый файл записи на ПК побайтно равен файлу телефона (и лишних нет)."""
+        downloaded = {entry.name: entry.read_bytes() for entry in (self.destination / record_id).iterdir()}
+        self.assertEqual(downloaded, originals)
+
 
 class PullScenarioTest(PullTestCase):
     def test_valid_series_is_pulled_checked_and_deleted_on_phone(self) -> None:
         self.phone.add_series("s1")
+        originals = self.phone.original_files("s1")
         self.assertEqual(self.run_main(), pull.EXIT_OK)
-        self.assertEqual((self.destination / "s1" / "frames.bin").stat().st_size, 4096)
+        self.assert_downloaded_bytes_equal_phone_originals("s1", originals)
         self.assertEqual(self.checker.checked, ["s1"])
         self.assertEqual(len(self.phone.delete_calls()), 1)
-        self.assertNotIn("s1", self.phone.series)
-        self.assertFalse((self.destination / pull.INCOMING_DIRECTORY_NAME).exists())
+        self.assertNotIn("s1", self.phone.records)
+        self.assertFalse((self.destination / config.INCOMING_DIRECTORY_NAME).exists())
         table = self.output[-1]
         self.assertIn("s1", table)
         self.assertIn("2", table)  # пропусков из манифеста
@@ -151,15 +93,24 @@ class PullScenarioTest(PullTestCase):
         self.checker.exit_code = 1
         self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
         self.assertEqual(self.phone.delete_calls(), [])
-        self.assertIn("s1", self.phone.series)
+        self.assertIn("s1", self.phone.records)
 
-    def test_size_mismatch_keeps_series_and_skips_checker(self) -> None:
+    def test_checker_that_cannot_read_the_record_keeps_it_on_the_phone(self) -> None:
+        self.phone.add_scene("scene-x", {"kind": "stopped"})
+        self.checker.exit_code = 2
+        self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
+        self.assertEqual(self.phone.delete_calls(), [])
+        self.assertIn("не читается", self.row_of("scene-x"))
+
+    def test_extra_bytes_from_the_phone_are_caught_erased_and_skip_the_checker(self) -> None:
         self.phone.add_series("s1")
-        self.phone.pull_size_error = 1
+        self.phone.extra_bytes_on_frames = 1
         self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
         self.assertEqual(self.phone.delete_calls(), [])
         self.assertEqual(self.checker.checked, [])
         self.assertFalse((self.destination / "s1").exists())
+        self.assertIn("принято 4097 Б, а на телефоне 4096 Б", self.row_of("s1"))
+        self.assertFalse(list((self.destination / config.INCOMING_DIRECTORY_NAME / "s1").glob("frames.bin*")))
 
     def test_unfinished_series_skipped_without_flag(self) -> None:
         self.phone.add_series("s1", state="in_progress")
@@ -168,11 +119,14 @@ class PullScenarioTest(PullTestCase):
         self.assertEqual(self.phone.delete_calls(), [])
         self.assertIn("--include-unfinished", self.output[-1])
 
-    def test_unfinished_series_transferred_with_flag(self) -> None:
+    def test_unfinished_series_transferred_with_flag_but_never_deleted_on_phone(self) -> None:
         self.phone.add_series("s1", state="in_progress")
+        originals = self.phone.original_files("s1")
         self.assertEqual(self.run_main("--include-unfinished"), pull.EXIT_OK)
-        self.assertEqual(len(self.phone.pull_calls()), 1)
-        self.assertTrue((self.destination / "s1").is_dir())
+        self.assert_downloaded_bytes_equal_phone_originals("s1", originals)
+        self.assertEqual(self.phone.delete_calls(), [])  # даже если проверка согласна: оборванную не удаляем никогда
+        self.assertIn("s1", self.phone.records)
+        self.assertIn("не удаляется никогда", self.row_of("s1"))
 
     def test_not_enough_disk_space_stops_before_any_pull(self) -> None:
         self.phone.add_series("s1")
@@ -185,16 +139,17 @@ class PullScenarioTest(PullTestCase):
         self.assertEqual(self.run_main("--keep-on-phone"), pull.EXIT_OK)
         self.assertTrue((self.destination / "s1").is_dir())
         self.assertEqual(self.phone.delete_calls(), [])
-        self.assertIn("s1", self.phone.series)
+        self.assertIn("s1", self.phone.records)
 
     def test_already_transferred_series_is_not_pulled_again_but_deleted_when_valid(self) -> None:
         self.phone.add_series("s1")
         self.assertEqual(self.run_main("--keep-on-phone"), pull.EXIT_OK)
         self.phone.commands.clear()
+        self.phone.stream_calls.clear()
         self.assertEqual(self.run_main(), pull.EXIT_OK)
         self.assertEqual(self.phone.pull_calls(), [])
         self.assertEqual(len(self.phone.delete_calls()), 1)
-        self.assertNotIn("s1", self.phone.series)
+        self.assertNotIn("s1", self.phone.records)
 
     def test_existing_destination_with_other_size_is_not_overwritten_nor_deleted(self) -> None:
         self.phone.add_series("s1")
@@ -211,28 +166,19 @@ class PullScenarioTest(PullTestCase):
         verdicts = {"a-bad": 1, "b-good": 0}
         self.checker = mock.Mock(side_effect=lambda d: pull.CheckerVerdict(verdicts[d.name], "{}"))
         self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
-        self.assertEqual(set(self.phone.series), {"a-bad"})
+        self.assertEqual(set(self.phone.records), {"a-bad"})
 
-    def test_unsafe_series_name_never_reaches_rm(self) -> None:
-        self.phone.series["bad name; x"] = {"manifest": "{}", "files": {}}
+    def test_unsafe_record_name_never_reaches_rm(self) -> None:
+        self.phone.records["bad name; x"] = mock.Mock(root=SCENES_ROOT, manifest_text="{}", files={})
         self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
         self.assertEqual(self.phone.delete_calls(), [])
+        self.assertIn("недопустимое имя записи", self.output[-1])
 
     def test_no_device_exit_2_and_usage_error_64(self) -> None:
         no_device = lambda command: AdbResult(0, "List of devices attached\n", "")  # noqa: E731
         code = pull.main(["list"], run_adb=no_device, environment={}, report=self.output.append)
         self.assertEqual(code, pull.EXIT_NO_DEVICE_OR_TOOL)
         self.assertEqual(pull.main(["bogus"], run_adb=no_device, environment={}), pull.EXIT_USAGE)
-
-    def test_list_shows_series_and_changes_nothing(self) -> None:
-        self.phone.add_series("s1")
-        code = pull.main(
-            ["list"], run_adb=self.phone, environment={"ANDROID_SERIAL": SERIAL}, report=self.output.append
-        )
-        self.assertEqual(code, pull.EXIT_OK)
-        self.assertIn("completed", self.output[-1])
-        self.assertEqual(self.phone.pull_calls(), [])
-        self.assertEqual(self.phone.delete_calls(), [])
 
     def test_missing_checker_file_exit_2(self) -> None:
         self.phone.add_series("s1")
@@ -243,6 +189,110 @@ class PullScenarioTest(PullTestCase):
         )
         self.assertEqual(code, pull.EXIT_NO_DEVICE_OR_TOOL)
         self.assertEqual(self.phone.delete_calls(), [])
+
+    def test_adb_failure_listing_records_is_a_clear_message_and_exit_1(self) -> None:
+        self.phone.list_failure = AdbResult(1, "", "adb: device offline")
+        error_output = mock.Mock()
+        with mock.patch.object(sys, "stderr", error_output):
+            self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
+        printed = "".join(call.args[0] for call in error_output.write.call_args_list)
+        self.assertIn("device offline", printed)
+        self.assertNotIn("Traceback", printed)
+
+    def test_empty_phone_is_not_an_error(self) -> None:
+        self.assertEqual(self.run_main(), pull.EXIT_OK)
+        self.assertIn("нет записей", self.output[-1])
+
+
+class PullSelectionTest(PullTestCase):
+    """Какие записи забираются: все закрытые, самая поздняя, перечисленные по имени."""
+
+    def add_three_scenes_where_the_middle_name_is_the_latest(self) -> None:
+        # Имена идут не по времени: «последняя по времени» не равна «последняя по алфавиту».
+        self.phone.add_scene("a-old", {"kind": "stopped"}, started_millis=1_000)
+        self.phone.add_scene("b-newest", {"kind": "stopped"}, started_millis=3_000)
+        self.phone.add_scene("c-middle", {"kind": "stopped"}, started_millis=2_000)
+
+    def test_last_takes_only_the_latest_by_start_time(self) -> None:
+        self.add_three_scenes_where_the_middle_name_is_the_latest()
+        self.assertEqual(self.run_main("--last"), pull.EXIT_OK)
+        self.assertEqual(self.checker.checked, ["b-newest"])
+        self.assertEqual(set(self.phone.records), {"a-old", "c-middle"})
+        self.assertTrue((self.destination / "b-newest").is_dir())
+        self.assertFalse((self.destination / "a-old").exists())
+
+    def test_name_takes_only_the_named_records_one_or_several(self) -> None:
+        self.add_three_scenes_where_the_middle_name_is_the_latest()
+        self.assertEqual(self.run_main("--name", "a-old"), pull.EXIT_OK)
+        self.assertEqual(self.checker.checked, ["a-old"])
+        self.assertEqual(self.run_main("--name", "b-newest", "c-middle"), pull.EXIT_OK)
+        self.assertEqual(self.checker.checked, ["a-old", "b-newest", "c-middle"])
+        self.assertEqual(self.phone.records, {})
+
+    def test_unknown_name_is_an_error_and_nothing_is_pulled(self) -> None:
+        self.add_three_scenes_where_the_middle_name_is_the_latest()
+        self.assertEqual(self.run_main("--name", "a-old", "no-such"), pull.EXIT_PROBLEMS)
+        self.assertEqual(self.phone.pull_calls(), [])
+        self.assertEqual(self.phone.delete_calls(), [])
+
+    def test_last_together_with_name_is_a_usage_error(self) -> None:
+        self.add_three_scenes_where_the_middle_name_is_the_latest()
+        self.assertEqual(self.run_main("--last", "--name", "a-old"), pull.EXIT_USAGE)
+        self.assertEqual(self.phone.pull_calls(), [])
+
+    def test_without_choice_all_closed_are_taken_and_unfinished_stay(self) -> None:
+        self.add_three_scenes_where_the_middle_name_is_the_latest()
+        self.phone.add_scene("d-open", ending=None, started_millis=4_000)
+        self.assertEqual(self.run_main(), pull.EXIT_OK)
+        self.assertEqual(set(self.phone.records), {"d-open"})
+        self.assertIn("--include-unfinished", self.row_of("d-open"))
+        self.assertEqual(sorted(self.checker.checked), ["a-old", "b-newest", "c-middle"])
+
+    def test_last_that_is_unfinished_is_not_pulled_without_flag(self) -> None:
+        self.phone.add_scene("a-closed", {"kind": "stopped"}, started_millis=1_000)
+        self.phone.add_scene("b-open", ending=None, started_millis=2_000)
+        self.assertEqual(self.run_main("--last"), pull.EXIT_OK)
+        self.assertEqual(self.phone.pull_calls(), [])
+        self.assertEqual(set(self.phone.records), {"a-closed", "b-open"})
+
+    def test_scenes_and_old_series_are_both_found_and_pulled(self) -> None:
+        self.phone.add_scene("scene-1", {"kind": "stopped"})
+        self.phone.add_series("series-1")
+        self.assertEqual(self.run_main(), pull.EXIT_OK)
+        self.assertEqual(sorted(self.checker.checked), ["scene-1", "series-1"])
+        self.assertEqual(self.phone.records, {})
+
+    def test_same_name_in_both_directories_is_refused_without_touching_anything(self) -> None:
+        def adb_with_the_same_name_in_both_roots(command: list[str]) -> AdbResult:
+            self.assertEqual(command[3:6], ["shell", "ls", "-1"])  # дальше листинга дело не должно зайти
+            return AdbResult(0, "same\n", "")
+
+        phone = pull.PhoneRecords(adb_with_the_same_name_in_both_roots, SERIAL, config.DEFAULT_PACKAGE)
+        with self.assertRaisesRegex(pull.PullError, "одно имя записи в двух каталогах телефона: same"):
+            phone.list_locations()
+
+    def test_package_selects_release_or_debug_directory_on_the_phone(self) -> None:
+        self.phone.add_scene("scene-1", {"kind": "stopped"})
+        self.run_main()
+        release_listing = [c for c in self.phone.commands if c[3:6] == ["shell", "ls", "-1"]]
+        self.assertEqual(
+            [c[6] for c in release_listing],
+            [SCENES_ROOT, LEGACY_ROOT],
+        )
+        self.phone.commands.clear()
+        self.run_main("--package", "dev.fasticamera.debug")
+        debug_listing = [c[6] for c in self.phone.commands if c[3:6] == ["shell", "ls", "-1"]]
+        self.assertEqual(
+            debug_listing,
+            [
+                "/sdcard/Android/data/dev.fasticamera.debug/files/raw-scenes",
+                "/sdcard/Android/data/dev.fasticamera.debug/files/raw-series",
+            ],
+        )
+
+    def test_default_destination_is_raw_scenes_in_captures_folder(self) -> None:
+        self.assertEqual(config.DEFAULT_DESTINATION, Path.home() / "fasticamera-captures" / "raw-scenes")
+        self.assertEqual(config.DEFAULT_PACKAGE, "dev.fasticamera")
 
 
 SIZE_LIMIT = {"kind": "size_limit"}
@@ -258,23 +308,15 @@ RECORDER_LOST = {
 class SceneScenarioTest(PullTestCase):
     """Сцены (версия 2) идут теми же путями, что серии: те же шаги переноса, свои причины конца и версии."""
 
-    def row_of(self, record_id: str) -> str:
-        """Строка итоговой таблицы про запись (последний вывод)."""
-        lines = [line for line in self.output[-1].splitlines() if line.startswith(record_id)]
-        self.assertEqual(len(lines), 1, self.output[-1])
-        return lines[0]
-
-    def run_list(self) -> int:
-        return pull.main(["list"], run_adb=self.phone, environment={"ANDROID_SERIAL": SERIAL}, report=self.output.append)
-
     def test_scene_ended_by_size_limit_is_valid_transferred_and_deleted(self) -> None:
         self.phone.add_scene("scene-limit", SIZE_LIMIT)
+        originals = self.phone.original_files("scene-limit")
         self.assertEqual(self.run_main(), pull.EXIT_OK)
-        self.assertEqual((self.destination / "scene-limit" / "frames.bin").stat().st_size, 4096)
+        self.assert_downloaded_bytes_equal_phone_originals("scene-limit", originals)
         self.assertEqual(self.checker.checked, ["scene-limit"])
-        self.assertNotIn("scene-limit", self.phone.series)
+        self.assertNotIn("scene-limit", self.phone.records)
         row = self.row_of("scene-limit")
-        for expected in ("сцена", "7", "остановлена пределом объёма", pull.NO_SKIPS_CONCEPT):
+        for expected in ("сцена", "7", "остановлена пределом объёма", config.NO_VALUE_MARK):
             self.assertIn(expected, row)
         self.assertNotIn("потери камеры", row)  # потерь камеры нет — не шумим
 
@@ -282,7 +324,7 @@ class SceneScenarioTest(PullTestCase):
         self.phone.add_scene("scene-lost", RECORDER_LOST, camera_lost_frames=5)
         self.assertEqual(self.run_main(), pull.EXIT_OK)
         self.assertTrue((self.destination / "scene-lost").is_dir())
-        self.assertNotIn("scene-lost", self.phone.series)  # потеря рекордера — годная сцена, как сказано в формате
+        self.assertNotIn("scene-lost", self.phone.records)  # потеря рекордера — годная сцена, как сказано в формате
         row = self.row_of("scene-lost")
         for expected in ("рекордер потерял кадр", "основной поток", "кадр №42", "очередь записи переполнена", "потери камеры: 5"):
             self.assertIn(expected, row)
@@ -304,7 +346,7 @@ class SceneScenarioTest(PullTestCase):
         for scene_id, (_, expected_text) in endings.items():
             self.assertIn(expected_text, self.row_of(scene_id))
 
-    def test_unfinished_scene_skipped_without_flag_and_transferred_with_it(self) -> None:
+    def test_unfinished_scene_skipped_without_flag_and_transferred_with_it_but_kept_on_phone(self) -> None:
         self.phone.add_scene("scene-open")
         self.assertEqual(self.run_main(), pull.EXIT_OK)
         self.assertEqual(self.phone.pull_calls(), [])
@@ -313,23 +355,16 @@ class SceneScenarioTest(PullTestCase):
         self.assertEqual(self.run_main("--include-unfinished"), pull.EXIT_OK)
         self.assertTrue((self.destination / "scene-open").is_dir())
         self.assertEqual(self.checker.checked, ["scene-open"])
+        self.assertIn("scene-open", self.phone.records)  # оборванная сцена с телефона не удаляется никогда
 
     def test_scene_rejected_by_checker_stays_on_phone_and_exits_1(self) -> None:
         self.phone.add_scene("scene-bad", SIZE_LIMIT)
         self.checker.exit_code = 1
         self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
-        self.assertIn("scene-bad", self.phone.series)
+        self.assertIn("scene-bad", self.phone.records)
         self.assertEqual(self.phone.delete_calls(), [])
         self.assertTrue((self.destination / "scene-bad").is_dir())  # негодная лежит на ПК для разбора
         self.assertIn("негодная", self.row_of("scene-bad"))
-
-    def test_scene_size_mismatch_is_caught_like_for_series(self) -> None:
-        self.phone.add_scene("scene-skew", SIZE_LIMIT)
-        self.phone.pull_size_error = 1
-        self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
-        self.assertEqual(self.checker.checked, [])
-        self.assertEqual(self.phone.delete_calls(), [])
-        self.assertFalse((self.destination / "scene-skew").exists())
 
     def test_unknown_version_is_neither_pulled_nor_deleted_even_with_unfinished_flag(self) -> None:
         self.phone.add_scene("scene-v3", SIZE_LIMIT, version=3)
@@ -339,7 +374,7 @@ class SceneScenarioTest(PullTestCase):
         self.assertEqual(self.phone.pull_calls(), [])
         self.assertEqual(self.phone.delete_calls(), [])
         self.assertEqual(self.checker.checked, [])
-        self.assertIn("scene-v3", self.phone.series)
+        self.assertIn("scene-v3", self.phone.records)
         self.assertFalse((self.destination / "scene-v3").exists())
 
     def test_unknown_version_does_not_block_valid_neighbours(self) -> None:
@@ -347,32 +382,68 @@ class SceneScenarioTest(PullTestCase):
         self.phone.add_scene("b-scene", SIZE_LIMIT)
         self.phone.add_series("c-series")
         self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
-        self.assertEqual(set(self.phone.series), {"a-future"})  # сцена и серия перенесены и удалены, версия 3 осталась
+        self.assertEqual(set(self.phone.records), {"a-future"})  # сцена и серия перенесены и удалены, версия 3 осталась
 
-    def test_list_shows_kind_frames_and_ending_for_every_case_and_changes_nothing(self) -> None:
+    def test_list_shows_kind_state_size_length_frames_and_ending_and_changes_nothing(self) -> None:
+        segments = [
+            self.main_segment(run=0, first=10_000_000_000, last=12_000_000_000),
+            self.main_segment(run=0, first=12_000_000_000, last=15_000_000_000),
+            self.main_segment(run=1, first=100_000_000_000, last=101_000_000_000),
+            {"segment": {"stream": "secondary", "number": 0}, "run": 0,
+             "span": {"first_timestamp": 0, "last_timestamp": 900_000_000_000}},
+        ]
         self.phone.add_series("a-series")
-        self.phone.add_scene("b-limit", SIZE_LIMIT)
+        self.phone.add_scene("b-limit", SIZE_LIMIT, segments=segments)
         self.phone.add_scene("c-lost", RECORDER_LOST, camera_lost_frames=5)
         self.phone.add_scene("d-open")
         self.phone.add_scene("e-future", SIZE_LIMIT, version=3)
-        code = self.run_list()
-        self.assertEqual(code, pull.EXIT_PROBLEMS)  # неподдержанная версия — проблема, её нельзя молча терять
+        self.assertEqual(self.run_list(), pull.EXIT_PROBLEMS)  # неподдержанная версия — проблема, её нельзя молча терять
         self.assertEqual(self.phone.pull_calls(), [])
         self.assertEqual(self.phone.delete_calls(), [])
-        self.assertEqual(set(self.phone.series), {"a-series", "b-limit", "c-lost", "d-open", "e-future"})
-        self.assertRegex(self.row_of("a-series"), r"серия\s+3\s+2\s+completed")
-        self.assertRegex(self.row_of("b-limit"), r"сцена\s+7\s+—\s+остановлена пределом объёма")
+        self.assertEqual(set(self.phone.records), {"a-series", "b-limit", "c-lost", "d-open", "e-future"})
+        self.assertRegex(self.row_of("a-series"), r"серия\s+закрыта\s+\S+ МБ\s+—\s+3\s+2\s+completed")
+        # Длина сцены: основной поток, непрерывные потоки по отдельности: (15-10) + (101-100) = 6 с; вторая камера и пауза не в счёт.
+        self.assertRegex(self.row_of("b-limit"), r"сцена\s+закрыта\s+\S+ МБ\s+6 с\s+7\s+—\s+остановлена пределом объёма")
         self.assertIn("потери камеры: 5", self.row_of("c-lost"))
-        self.assertRegex(self.row_of("d-open"), r"сцена\s+7\s+—\s+in_progress")
-        self.assertRegex(self.row_of("e-future"), r"версия 3\s+\?\s+\?\s+версия 3 не поддерживается этим сценарием")
+        self.assertRegex(self.row_of("d-open"), r"сцена\s+оборвана\s+\S+ МБ\s+\?\s+7\s+—\s+in_progress")
+        self.assertRegex(self.row_of("e-future"), r"версия 3\s+\?\s+\S+ МБ\s+\?\s+\?\s+\?\s+версия 3 не поддерживается этим сценарием")
 
-    def test_manifest_written_by_the_real_writer_is_understood(self) -> None:
-        """Манифест не придуман тестом, а написан Rust-писателем (эталон формата): имена полей сверены с ним."""
-        manifest = json.loads((REAL_SCENE_FIXTURE / "series.json").read_text(encoding="utf-8"))
-        self.phone.add_manifest("real-scene", manifest, 4096)
+    @staticmethod
+    def main_segment(run: int, first: int, last: int) -> dict:
+        return {
+            "segment": {"stream": "main", "number": run},
+            "run": run,
+            "span": {"first_timestamp": first, "last_timestamp": last},
+        }
+
+    def test_list_of_valid_scenes_exits_ok(self) -> None:
+        self.phone.add_scene("scene-limit", SIZE_LIMIT)
+        self.assertEqual(self.run_list(), pull.EXIT_OK)
+
+    def test_list_of_empty_phone_says_so(self) -> None:
+        self.assertEqual(self.run_list(), pull.EXIT_OK)
+        self.assertIn("нет записей", self.output[-1])
+
+
+class RealWriterFixtureTest(PullTestCase):
+    """Манифест и файлы не придуманы тестом, а написаны Rust-писателем (эталон формата): имена полей и суммы сверены с ним."""
+
+    def test_real_scene_is_pulled_byte_for_byte_with_every_file_and_deleted_after_a_good_check(self) -> None:
+        self.phone.add_directory("real-scene", REAL_SCENE_FIXTURE)
+        originals = self.phone.original_files("real-scene")
         self.assertEqual(self.run_main(), pull.EXIT_OK)
+        self.assert_downloaded_bytes_equal_phone_originals("real-scene", originals)
+        self.assertIn("main-0000.frames.bin", originals)  # в каталоге есть и сегменты, и датчики, и звук, и журнал
         self.assertRegex(self.row_of("real-scene"), r"сцена\s+37\s+—\s+остановлена; потери камеры: 1")
-        self.assertNotIn("real-scene", self.phone.series)
+        self.assertNotIn("real-scene", self.phone.records)
+
+    def test_scene_with_a_file_listed_in_the_manifest_but_missing_on_the_phone_is_not_touched(self) -> None:
+        self.phone.add_directory("real-scene", REAL_SCENE_FIXTURE)
+        del self.phone.records["real-scene"].files["gyro.jsonl"]
+        self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
+        self.assertEqual(self.phone.pull_calls(), [])
+        self.assertEqual(self.phone.delete_calls(), [])
+        self.assertIn("gyro.jsonl", self.row_of("real-scene"))
 
     def test_unfinished_real_manifest_stays_on_the_phone(self) -> None:
         """«Ещё пишется» решает состояние, даже если к тексту исхода добавлены потери камеры."""
@@ -380,12 +451,8 @@ class SceneScenarioTest(PullTestCase):
         manifest["outcome"] = {"state": "in_progress"}
         self.phone.add_manifest("real-open", manifest, 4096)
         self.run_main()
-        self.assertIn("real-open", self.phone.series)
+        self.assertIn("real-open", self.phone.records)
         self.assertFalse((self.destination / "real-open").exists())
-
-    def test_list_of_valid_scenes_exits_ok(self) -> None:
-        self.phone.add_scene("scene-limit", SIZE_LIMIT)
-        self.assertEqual(self.run_list(), pull.EXIT_OK)
 
 
 if __name__ == "__main__":
