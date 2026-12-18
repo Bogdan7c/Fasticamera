@@ -170,9 +170,10 @@ pub fn record(plan: DenoiseRecordingPlan) -> Option<DenoiseRecording> {
     let encoder = MovActiveEncoder::start(Box::new(session), params, None, Arc::new(Mutex::new(None)))
         .expect("муксер .mov запустился");
 
-    // Предыстория: взведённая цепочка копит память шумодава, кодера ещё нет.
+    // Предыстория: взведённая цепочка копит память шумодава, кодера ещё нет. Кадры — с осевшей видеокартой, как на
+    // телефоне: иначе опора совмещения зависит от нагрузки ПК (см. `frame_without_picture_gpu_settled`).
     for _ in 0..plan.pre_roll_frames {
-        rig.frame_without_picture();
+        rig.frame_without_picture_gpu_settled();
     }
     // Поздний файл журнала: камера крутилась дольше окна предыстории, потом нажали «Запись».
     if plan.journal_start == JournalStart::AfterPreRollPastThePrehistory {
@@ -191,7 +192,7 @@ pub fn record(plan: DenoiseRecordingPlan) -> Option<DenoiseRecording> {
     );
     let first_recorded_frame = i64::try_from(plan.pre_roll_frames).expect("число кадров") + 1;
     for index in 0..plan.recorded_frames {
-        rig.frame_without_picture();
+        rig.frame_without_picture_gpu_settled();
         if plan.zoom_after_recorded_frame == Some(index) {
             rig.set_zoom(2.0);
         }
