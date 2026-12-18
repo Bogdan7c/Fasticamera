@@ -11,7 +11,7 @@ use fasticamera::flight_recorder::{
 };
 use fasticamera::scene_recording::{
     RawSceneSection, SceneCatalog, SceneClosingLog, SceneEnd, ScenePlatform, SceneRecordingService,
-    SceneRecordingWiring, SceneStartRequest, SceneWhite, SecondCamera, StartRefusal,
+    SceneRecordingWiring, SceneStartRequest, SceneWhite, SecondCamera, StartRefusal, WarmUpSection,
 };
 use frame_journal::{AppInfo, DeviceInfo};
 use raw_series::SeriesOrigin;
@@ -20,7 +20,8 @@ use settings_contract::{DebugSettings, RawSceneSwitch};
 
 use super::common::{CameraSide, CoolPhone, FakeDescriptions, FakeFreeSpace, FixedClock, TestDir, test_config};
 use super::scene_fakes::{
-    FakeAudio, FakeConfig, FakeRender, FakeStreams, FakeWhite, NoSensors, RecordingCopy, scenes_root, wait_until,
+    FakeAudio, FakeConfig, FakeDenoiseMemory, FakeRender, FakeStreams, FakeWhite, NoSensors, RecordingCopy,
+    scenes_root, wait_until,
 };
 
 /// Камера, которая сама отдаёт кадры в фоне, пока жив стенд (как настоящая).
@@ -70,6 +71,8 @@ pub enum JournalMode {
 pub struct ScenePlatformParts {
     pub camera: Arc<CameraSide>,
     pub streams: Arc<FakeStreams>,
+    /// Память шумодава, которую стенд называет службе для расчёта разгона.
+    pub denoise_memory: Arc<FakeDenoiseMemory>,
     pub render: Arc<FakeRender>,
     pub copy: Arc<RecordingCopy>,
     pub audio: Arc<FakeAudio>,
@@ -97,6 +100,11 @@ impl ScenePlatformParts {
             boundary_answer_timeout_ms: 400,
             render_poll_ms: 1,
             readiness_refresh_ms: 50,
+            // Разгон стенда короткий: минимум 100 мс (как был константой), память шумодава в 1 кадр его не растягивает.
+            warm_up: WarmUpSection {
+                min_ms: 100,
+                denoise_margin_frames: 0,
+            },
             ..RawSceneSection::default()
         };
         adjust(&mut config);
@@ -105,6 +113,7 @@ impl ScenePlatformParts {
         let plan = config.recorder.queue_plan();
         let camera = Arc::new(CameraSide::new("2", 1, 0, 60, plan));
         let streams = FakeStreams::new(Arc::clone(&camera));
+        let denoise_memory = FakeDenoiseMemory::new();
         let render = FakeRender::new();
         let copy = Arc::new(RecordingCopy::default());
         let audio = FakeAudio::new(false);
@@ -126,6 +135,7 @@ impl ScenePlatformParts {
             audio: audio.clone(),
             full_result_copy: copy.clone(),
             config: Arc::new(FakeConfig),
+            denoise_memory: denoise_memory.clone(),
         };
         let catalog = SceneCatalog::new(scenes_root(root.path()));
         let closings = SceneClosingLog::default();
@@ -152,6 +162,7 @@ impl ScenePlatformParts {
         let parts = Self {
             camera,
             streams,
+            denoise_memory,
             render,
             copy,
             audio,

@@ -21,6 +21,7 @@ use super::refusal::StartRefusal;
 use super::render_link::SceneRenderLink;
 use super::running::{RunningScene, SceneClosure};
 use super::start::{RequestIds, SceneStartRequest, begin_scene};
+use super::start_parts::{plan_warm_up, recorder_config_for};
 use crate::flight_recorder::RecordingJournal;
 
 const LOG_TARGET: &str = "fasticamera::scene_recording";
@@ -167,8 +168,16 @@ impl SceneRecordingService {
             .filter(|stream| streams.availability(*stream) == StreamAvailability::Ready)
             .filter_map(|stream| streams.frame_budget(stream))
             .collect();
+        // Ёмкость считается с тем же разгоном, что получит сцена: иначе «RAW · N s» до старта разошлось бы с настоящей.
+        let recorder = match plan_warm_up(&self.config, &self.platform) {
+            Ok(warm_up) => recorder_config_for(&self.config, &warm_up),
+            Err(refusal) => {
+                tracing::debug!(target: LOG_TARGET, %refusal, "разгон не вычислен: сцена не взводится");
+                return RawSceneReadiness::NotArmed;
+            }
+        };
         let free_bytes = self.free_bytes_of_scene_root();
-        match useful_capacity_us(&self.config.recorder, free_bytes, &budgets) {
+        match useful_capacity_us(&recorder, free_bytes, &budgets) {
             Some(useful_capacity_us) => RawSceneReadiness::Armed { useful_capacity_us },
             // Места или скорости не знаем: честнее не обещать сцену, чем показать выдуманную длину.
             None => RawSceneReadiness::NotArmed,

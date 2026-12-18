@@ -10,6 +10,7 @@
 //! * `start` — порядок старта и откат; `running` — идущая сцена и её закрытие (порядок E85).
 //! * [`ScenePlatform`] — порты платформы (потоки, датчики, звук, копия ответа, конфиг, белое): Android-реализации
 //!   подключает сборка приложения, в тестах — подделки из `test_support`.
+//! * `warm_up` — правило и вычисление длины разгона (чистый модуль): служба считает её на старте каждой сцены.
 //! * [`SceneRenderLink`] — граница с рендером (команды и ответы).
 //! * [`SceneCatalog`] / [`SceneCleaner`] — каталог сцен на накопителе и очистка закрытых.
 //!
@@ -33,20 +34,22 @@ mod service;
 mod start;
 mod start_parts;
 mod stopwatch;
+mod warm_up;
 mod white;
 
 pub use catalog::{ActiveScene, CatalogError, ClearScenesOutcome, SceneCatalog, SceneCleaner};
 pub use closing_report::{RecorderClosing, SceneClosingLog, SceneClosingReport, SummaryOutcome};
-pub use config::{RawSceneConfigError, RawSceneSection};
+pub use config::{RawSceneConfigError, RawSceneSection, WarmUpSection};
 pub use facts::{end_reason_of, facts_of, useful_capacity_us};
 pub use ports::{
     AudioCapture, AudioStartOutcome, FrameBudget, FullResultCopyPort, SceneAudioSource, SceneConfigSource,
-    ScenePlatform, SceneSensorSource, SceneStreamSource, SceneWhiteSource, SensorsRefusal, StreamAvailability,
-    StreamHandoverRefusal,
+    SceneDenoiseMemorySource, ScenePlatform, SceneSensorSource, SceneStreamSource, SceneWhiteSource, SensorsRefusal,
+    StreamAvailability, StreamHandoverRefusal,
 };
 pub use refusal::StartRefusal;
 pub use render_link::{BoundaryAnswer, BoundaryTicket, RenderLinkError, RenderStatusLink, SceneRenderLink};
 pub use running::{RunningScene, SceneClosure, ScenePoll};
 pub use service::{SceneEnd, SceneRecordingService, SceneRecordingWiring};
 pub use start::{SceneStartRequest, SecondCamera};
+pub use warm_up::{DenoiseMemory, SceneFrameRate, WarmUpError, WarmUpPlan, WarmUpReason, WarmUpRule};
 pub use white::{CameraWhiteSource, NoCameraWhiteSource, SceneWhite};

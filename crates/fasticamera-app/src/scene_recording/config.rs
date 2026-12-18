@@ -7,8 +7,63 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use raw_series_recorder::{SceneRecorderConfig, SceneRecorderConfigError};
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use thiserror::Error;
+
+use super::warm_up::{WarmUpError, WarmUpRule};
+
+/// Правило разгона по умолчанию: минимум, мс (решение владельца 18.12, FR94).
+const DEFAULT_WARM_UP_MIN_MS: u32 = 1_000;
+/// Запас сверх памяти шумодава по умолчанию, кадры: стабилизатору нужны 4 кадра «взгляда вперёд».
+const DEFAULT_WARM_UP_DENOISE_MARGIN_FRAMES: u32 = 4;
+
+/// Группа `raw_scene.warm_up`: правило, по которому служба сцены вычисляет длину разгона на старте каждой сцены.
+/// Саму длину задать нельзя: она зависит от частоты кадров и памяти шумодава (см. `warm_up`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct WarmUpSection {
+    /// Минимальная длина разгона, мс. Ноль — ошибка запуска.
+    pub min_ms: u32,
+    /// Запас сверх самой длинной памяти шумодава, кадры (0 допустим).
+    pub denoise_margin_frames: u32,
+}
+
+impl Default for WarmUpSection {
+    fn default() -> Self {
+        Self {
+            min_ms: DEFAULT_WARM_UP_MIN_MS,
+            denoise_margin_frames: DEFAULT_WARM_UP_DENOISE_MARGIN_FRAMES,
+        }
+    }
+}
+
+impl WarmUpSection {
+    /// Проверенное правило разгона для чистого модуля `warm_up`.
+    pub fn rule(&self) -> Result<WarmUpRule, WarmUpError> {
+        WarmUpRule::new(self.min_ms, self.denoise_margin_frames)
+    }
+}
+
+/// Текст отказа на ключ `raw_scene.recorder.warm_up_ms`: длину разгона больше не задают числом.
+const RECORDER_WARM_UP_KEY_REFUSAL: &str = "raw_scene.recorder.warm_up_ms задавать нельзя: длина разгона вычисляется на \
+    старте сцены (память шумодава и частота кадров); правило настраивается группой raw_scene.warm_up \
+    (min_ms, denoise_margin_frames)";
+
+/// Читает `raw_scene.recorder`, отвергая ключ `warm_up_ms` понятной ошибкой с названием новой группы.
+///
+/// Конфиг запуска — JSON, поэтому секцию можно прочитать как `serde_json::Value`, проверить ключ и только потом
+/// разобрать строго (`deny_unknown_fields` самого рекордера остаётся в силе для остальных ключей).
+fn recorder_without_warm_up_key<'de, D>(deserializer: D) -> Result<SceneRecorderConfig, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let section = serde_json::Value::deserialize(deserializer)?;
+    if section.get("warm_up_ms").is_some() {
+        return Err(D::Error::custom(RECORDER_WARM_UP_KEY_REFUSAL));
+    }
+    SceneRecorderConfig::deserialize(section).map_err(D::Error::custom)
+}
 
 /// Секция `raw_scene` конфига запуска.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -17,8 +72,12 @@ pub struct RawSceneSection {
     /// Каталог сцен (`<externalFilesDir>/raw-scenes`, его присылает Kotlin). `None` — каталога нет: сцену снять
     /// нечем, кнопка записи не взводится на сцену.
     pub directory: Option<PathBuf>,
-    /// Параметры рекордера сцены: очередь, пределы объёма, разгон, таймауты.
+    /// Параметры рекордера сцены: очередь, пределы объёма, таймауты. Длину разгона сюда писать нельзя: ключ
+    /// `warm_up_ms` отвергается при чтении, её вписывает служба сцены на старте каждой сцены.
+    #[serde(deserialize_with = "recorder_without_warm_up_key")]
     pub recorder: SceneRecorderConfig,
+    /// Правило вычисления разгона: минимум и запас сверх памяти шумодава.
+    pub warm_up: WarmUpSection,
     /// На сколько кадров впереди последнего опубликованного камерой кадра выбирается граница сцены `S` (E98).
     /// Должна покрывать ответ рендера на границу; кадры ≥ `S`, пришедшие раньше подтверждения, рекордер
     /// придерживает, но не больше `recorder.gate_hold_limit_frames`.
@@ -50,6 +109,7 @@ impl Default for RawSceneSection {
         Self {
             directory: None,
             recorder: SceneRecorderConfig::default(),
+            warm_up: WarmUpSection::default(),
             // 30 кадров = полсекунды на 60 к/с: с запасом на ответ рендера и запись манифеста.
             boundary_margin_frames: 30,
             boundary_attempts: 4,
@@ -74,6 +134,8 @@ pub enum RawSceneConfigError {
     ZeroValue { field: &'static str },
     #[error("raw_scene.recorder: {0}")]
     Recorder(#[from] SceneRecorderConfigError),
+    #[error("raw_scene.warm_up: {0}")]
+    WarmUp(#[from] WarmUpError),
 }
 
 impl RawSceneSection {
@@ -96,16 +158,12 @@ impl RawSceneSection {
             }
         }
         self.recorder.validate()?;
+        self.warm_up.rule()?;
         Ok(())
     }
 
     pub(crate) fn boundary_answer_timeout(&self) -> Duration {
         Duration::from_millis(u64::from(self.boundary_answer_timeout_ms))
-    }
-
-    /// Длина разгона сцены (она в конфиге рекордера; экрану она нужна целиком, пока кадров ещё нет).
-    pub(crate) fn warm_up(&self) -> Duration {
-        Duration::from_millis(u64::from(self.recorder.warm_up_ms))
     }
 
     pub(crate) fn render_poll_step(&self) -> Duration {
@@ -141,12 +199,12 @@ mod tests {
     #[test]
     fn named_fields_override_defaults_and_nested_recorder_is_read() {
         let section: RawSceneSection = serde_json::from_str(
-            r#"{"directory": "/scenes", "boundary_attempts": 9, "recorder": {"warm_up_ms": 500}}"#,
+            r#"{"directory": "/scenes", "boundary_attempts": 9, "recorder": {"queue_depth": 12}}"#,
         )
         .expect("частичная секция");
         assert_eq!(section.directory, Some(PathBuf::from("/scenes")));
         assert_eq!(section.boundary_attempts, 9);
-        assert_eq!(section.recorder.warm_up_ms, 500);
+        assert_eq!(section.recorder.queue_depth.get(), 12);
         assert_eq!(section.boundary_margin_frames, 30, "остальное — умолчания");
     }
 
@@ -154,6 +212,71 @@ mod tests {
     fn unknown_keys_are_errors_at_both_levels() {
         assert!(serde_json::from_str::<RawSceneSection>(r#"{"directroy": "/x"}"#).is_err());
         assert!(serde_json::from_str::<RawSceneSection>(r#"{"recorder": {"warm_up": 1}}"#).is_err());
+    }
+
+    #[test]
+    fn warm_up_group_has_documented_defaults_and_builds_the_rule() {
+        let section: RawSceneSection = serde_json::from_str("{}").expect("пустая секция");
+        assert_eq!(
+            section.warm_up,
+            WarmUpSection {
+                min_ms: 1_000,
+                denoise_margin_frames: 4
+            }
+        );
+        let rule = section.warm_up.rule().expect("умолчания допустимы");
+        assert_eq!((rule.min_ms(), rule.denoise_margin_frames()), (1_000, 4));
+    }
+
+    #[test]
+    fn warm_up_group_fields_override_defaults_one_by_one() {
+        let only_min: RawSceneSection =
+            serde_json::from_str(r#"{"warm_up": {"min_ms": 2500}}"#).expect("только минимум");
+        assert_eq!(
+            only_min.warm_up,
+            WarmUpSection {
+                min_ms: 2_500,
+                denoise_margin_frames: 4
+            }
+        );
+        let zero_margin: RawSceneSection =
+            serde_json::from_str(r#"{"warm_up": {"denoise_margin_frames": 0}}"#).expect("запас 0");
+        assert_eq!(
+            zero_margin.warm_up,
+            WarmUpSection {
+                min_ms: 1_000,
+                denoise_margin_frames: 0
+            }
+        );
+        zero_margin.validate().expect("запас 0 допустим");
+        assert!(serde_json::from_str::<RawSceneSection>(r#"{"warm_up": {"min": 1}}"#).is_err());
+    }
+
+    #[test]
+    fn zero_warm_up_minimum_is_a_validation_error_naming_the_field() {
+        let broken: RawSceneSection = serde_json::from_str(r#"{"warm_up": {"min_ms": 0}}"#).expect("читается");
+        let error = broken.validate().expect_err("минимум 0 отвергается");
+        assert_eq!(error, RawSceneConfigError::WarmUp(WarmUpError::ZeroMinimum));
+        let text = error.to_string();
+        assert!(text.contains("raw_scene.warm_up") && text.contains("min_ms"), "{text}");
+    }
+
+    #[test]
+    fn the_old_recorder_warm_up_key_is_refused_with_a_pointer_to_the_new_group() {
+        let error = serde_json::from_str::<RawSceneSection>(r#"{"recorder": {"warm_up_ms": 1500}}"#)
+            .expect_err("ключ отвергается");
+        let text = error.to_string();
+        assert!(text.contains("raw_scene.recorder.warm_up_ms"), "{text}");
+        assert!(text.contains("raw_scene.warm_up"), "{text}");
+        assert!(
+            text.contains("min_ms") && text.contains("denoise_margin_frames"),
+            "{text}"
+        );
+        // Соседние ключи рекордера читаются как раньше, а опечатка в них по-прежнему ошибка рекордера.
+        assert!(serde_json::from_str::<RawSceneSection>(r#"{"recorder": {"queue_depth": 3}}"#).is_ok());
+        let typo = serde_json::from_str::<RawSceneSection>(r#"{"recorder": {"queue_dept": 3}}"#)
+            .expect_err("опечатка отвергается");
+        assert!(typo.to_string().contains("queue_dept"), "{typo}");
     }
 
     #[test]

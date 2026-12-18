@@ -5,6 +5,7 @@
 //!   перезапуск потока; вход потока рекордеру (E100, E63);
 //! * [`SharedGyroSource`] — гироскоп один на всех (стабилизатор и сцена читают одно кольцо);
 //! * [`SceneSensors`] — датчики сцены; [`SceneAudio`] — сырой звук микрофона;
+//! * [`PresetBankDenoiseMemory`] — память шумодава для вычисления длины разгона сцены;
 //! * [`SceneConfigTexts`] — снимки конфигурации; [`StatvfsFreeSpace`], [`SystemSceneClock`] — порты рекордера;
 //! * [`PlatformFrameBytes`] — чтение буфера кадра процессором.
 //!
@@ -13,6 +14,7 @@
 mod assembly;
 mod audio;
 mod config_source;
+mod denoise_memory;
 mod frame_bytes;
 mod recorder_ports;
 mod restart;
@@ -24,6 +26,7 @@ mod stream_port;
 pub use assembly::{ScenePlatformParts, assemble_wiring, attach_camera_restart, create_stream_control};
 pub use audio::{SceneAudio, SceneAudioSettings};
 pub use config_source::{ConfigTextSource, SceneConfigTexts, look_snapshot_text};
+pub use denoise_memory::PresetBankDenoiseMemory;
 pub use frame_bytes::PlatformFrameBytes;
 pub use recorder_ports::{StatvfsFreeSpace, SystemSceneClock};
 pub use restart::{HandleStreamRestarter, RestartRequest, StreamRestarter};

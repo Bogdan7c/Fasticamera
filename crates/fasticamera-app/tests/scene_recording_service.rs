@@ -29,3 +29,5 @@ mod lifecycle;
 mod recording;
 #[path = "scene_recording_service/rollback.rs"]
 mod rollback;
+#[path = "scene_recording_service/warm_up.rs"]
+mod warm_up;

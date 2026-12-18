@@ -225,6 +225,8 @@ pub fn ensure_installed(
         &look.handle.active_recipe(),
     );
     let active_warp_slot = denoise_runtime.active_warp_slot.clone();
+    // Банк пресетов нужен и сцене: из него считается память шумодава для разгона (рендер получит runtime целиком).
+    let denoise_presets = Arc::clone(&denoise_runtime.presets);
     let (render, render_auto_exposure) = start_render(
         config.render(),
         validation.clone(),
@@ -266,6 +268,7 @@ pub fn ensure_installed(
             camera: &camera,
             camera_parts: scene_camera_parts,
             control,
+            denoise_presets: &denoise_presets,
         })
     });
     // Снимок: настоящая служба, если есть рендер, камера и паспорт телефона; иначе явный запасной фейк.

@@ -4,16 +4,16 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use camera_android::FullResultCopyMode;
 use camera_contract::frame_passport::FrameSequence;
 use fasticamera::scene_recording::{
-    AudioCapture, AudioStartOutcome, BoundaryAnswer, BoundaryTicket, FrameBudget, FullResultCopyPort, RenderLinkError,
-    SceneAudioSource, SceneConfigSource, SceneRenderLink, SceneSensorSource, SceneStreamSource, SceneWhite,
-    SceneWhiteSource, SensorsRefusal, StreamAvailability, StreamHandoverRefusal,
+    AudioCapture, AudioStartOutcome, BoundaryAnswer, BoundaryTicket, DenoiseMemory, FrameBudget, FullResultCopyPort,
+    RenderLinkError, SceneAudioSource, SceneConfigSource, SceneDenoiseMemorySource, SceneRenderLink, SceneSensorSource,
+    SceneStreamSource, SceneWhite, SceneWhiteSource, SensorsRefusal, StreamAvailability, StreamHandoverRefusal,
 };
 use raw_series::scene::{ConfigPart, SceneStream};
 use raw_series_recorder::{AudioSender, ConfigSnapshot, SensorFeed, StreamInput};
@@ -28,6 +28,27 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+// ---- Память шумодава ------------------------------------------------------------------------------------------
+
+/// Память шумодава для разгона: короткая по умолчанию (1 кадр), чтобы разгон стенда определял минимум из конфига.
+pub struct FakeDenoiseMemory {
+    pub frames: AtomicU32,
+}
+
+impl FakeDenoiseMemory {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            frames: AtomicU32::new(1),
+        })
+    }
+}
+
+impl SceneDenoiseMemorySource for FakeDenoiseMemory {
+    fn longest_memory(&self) -> DenoiseMemory {
+        DenoiseMemory::from_limit_frames(self.frames.load(Ordering::SeqCst) as f32).expect("память стенда допустима")
+    }
+}
+
 // ---- Потоки камеры --------------------------------------------------------------------------------------------
 
 /// Поток камеры для службы: ровно один свежий потребитель очереди всегда подключён (как у приложения).
@@ -39,6 +60,8 @@ pub struct FakeStreams {
     pub fresh_consumers_attached: AtomicUsize,
     /// Сколько раз служба забрала вход потока.
     pub inputs_taken: AtomicUsize,
+    /// Номинальная частота кадров, которую поток называет службе (как паспорт потока у платформы).
+    pub frames_per_second: AtomicU32,
 }
 
 impl FakeStreams {
@@ -50,6 +73,7 @@ impl FakeStreams {
             availability: Mutex::new(StreamAvailability::Ready),
             fresh_consumers_attached: AtomicUsize::new(0),
             inputs_taken: AtomicUsize::new(0),
+            frames_per_second: AtomicU32::new(60),
         })
     }
 
@@ -70,7 +94,7 @@ impl SceneStreamSource for FakeStreams {
     fn frame_budget(&self, stream: SceneStream) -> Option<FrameBudget> {
         (stream == SceneStream::Main).then_some(FrameBudget {
             bytes_per_frame: BUFFER_BYTES as u64,
-            frames_per_second: 60,
+            frames_per_second: self.frames_per_second.load(Ordering::SeqCst),
         })
     }
 

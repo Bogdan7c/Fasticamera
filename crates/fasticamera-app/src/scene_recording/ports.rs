@@ -12,6 +12,7 @@ use raw_series::scene::SceneStream;
 use raw_series_recorder::{AudioSender, ConfigSnapshot, ScenePorts, SensorFeed, StreamInput};
 use thiserror::Error;
 
+use super::warm_up::DenoiseMemory;
 use super::white::SceneWhite;
 
 /// Можно ли снимать сцену с потока камеры сейчас.
@@ -142,6 +143,13 @@ pub trait SceneWhiteSource: Send + Sync {
     fn current_white(&self) -> Option<SceneWhite>;
 }
 
+/// Память шумодава: от неё зависит длина разгона сцены (`warm_up`, FR94).
+pub trait SceneDenoiseMemorySource: Send + Sync {
+    /// Самая длинная память шумодава среди ВСЕХ его сил, в кадрах. Сила может смениться посреди сцены
+    /// (автоматическая политика), поэтому разгон считается по худшему случаю, а не по включённой на старте силе.
+    fn longest_memory(&self) -> DenoiseMemory;
+}
+
 /// Всё, что платформа даёт службе сцены.
 #[derive(Clone)]
 pub struct ScenePlatform {
@@ -152,4 +160,6 @@ pub struct ScenePlatform {
     pub audio: Arc<dyn SceneAudioSource>,
     pub full_result_copy: Arc<dyn FullResultCopyPort>,
     pub config: Arc<dyn SceneConfigSource>,
+    /// Память шумодава для вычисления длины разгона.
+    pub denoise_memory: Arc<dyn SceneDenoiseMemorySource>,
 }

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use android_shell::android::{AndroidAudioCaptureService, AndroidShellServices};
 use camera_android::{AndroidCameraDescriptionSource, FullResultCopySwitch};
+use denoise_model::DenoisePresetBank;
 use raw_series::scene::ConfigPart;
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::motion::GyroRequest;
@@ -19,10 +20,10 @@ use crate::look_service::LookHandle;
 use crate::runtime::process_runtime;
 use crate::runtime_config::RuntimeConfig;
 use crate::scene_platform::{
-    ConfigTextSource, SceneGyroSource, ScenePlatformParts, SceneStreamControl, SharedGyroSource, assemble_wiring,
-    attach_camera_restart, look_snapshot_text,
+    ConfigTextSource, PresetBankDenoiseMemory, SceneGyroSource, ScenePlatformParts, SceneStreamControl,
+    SharedGyroSource, assemble_wiring, attach_camera_restart, look_snapshot_text,
 };
-use crate::scene_recording::{FullResultCopyPort, SceneRecordingWiring};
+use crate::scene_recording::{FullResultCopyPort, SceneDenoiseMemorySource, SceneRecordingWiring};
 
 /// Что даёт сборка камеры сцене: переключатель копии полного ответа и источник описаний камер.
 pub struct SceneCameraParts {
@@ -42,6 +43,8 @@ pub struct SceneWiringInputs<'a> {
     pub camera: &'a CameraServices,
     pub camera_parts: SceneCameraParts,
     pub control: &'a Arc<SceneStreamControl>,
+    /// Банк пресетов шумодава (тот же, что у рендера): из него считается память шумодава для разгона сцены.
+    pub denoise_presets: &'a DenoisePresetBank,
 }
 
 /// Подключает перезапуск потока к движку камеры и собирает службу сцены.
@@ -56,7 +59,16 @@ pub fn assemble_scene_wiring(inputs: SceneWiringInputs<'_>) -> Option<SceneRecor
         camera,
         camera_parts,
         control,
+        denoise_presets,
     } = inputs;
+    let denoise_memory = match PresetBankDenoiseMemory::from_bank(denoise_presets) {
+        Ok(memory) => Arc::new(memory) as Arc<dyn SceneDenoiseMemorySource>,
+        Err(error) => {
+            // Битый предел накопления в вшитом пресете: разгон не вычислить, а выдуманный разгон сцене не нужен.
+            tracing::error!(target: "fasticamera::scene_platform", %error, "память шумодава не посчитана: запись сцен отключена");
+            return None;
+        }
+    };
     attach_camera_restart(control, camera.running().ok().map(|running| running.handle().clone()));
     let parts = ScenePlatformParts {
         motion: Arc::clone(&shared_gyro) as Arc<dyn shell_contract::motion::MotionSource>,
@@ -68,6 +80,7 @@ pub fn assemble_scene_wiring(inputs: SceneWiringInputs<'_>) -> Option<SceneRecor
         camera_descriptions: camera_parts.description_source,
         full_result_copy: Arc::new(camera_parts.full_result_copy) as Arc<dyn FullResultCopyPort>,
         config_sources: config_sources(config, app_directory.path(), look),
+        denoise_memory,
     };
     assemble_wiring(config.raw_scene(), control, parts)
 }

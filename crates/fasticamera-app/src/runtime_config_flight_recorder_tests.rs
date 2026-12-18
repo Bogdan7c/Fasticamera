@@ -146,13 +146,21 @@ fn raw_scene_section_defaults_when_absent_and_overrides_field_by_field() {
     assert_eq!(absent.raw_scene(), &crate::scene_recording::RawSceneSection::default());
 
     let overridden = RuntimeConfig::from_json(
-        r#"{"build_type":"debug","log_filter":"debug","raw_scene":{"directory":"/data/scenes","boundary_attempts":7,"recorder":{"warm_up_ms":1500}}}"#,
+        r#"{"build_type":"debug","log_filter":"debug","raw_scene":{"directory":"/data/scenes","boundary_attempts":7,"recorder":{"queue_depth":12},"warm_up":{"min_ms":1500}}}"#,
     )
     .expect("конфиг верен");
     let section = overridden.raw_scene();
     assert_eq!(section.directory.as_deref(), Some(std::path::Path::new("/data/scenes")));
     assert_eq!(section.boundary_attempts, 7);
-    assert_eq!(section.recorder.warm_up_ms, 1_500);
+    assert_eq!(section.recorder.queue_depth.get(), 12);
+    assert_eq!(section.warm_up.min_ms, 1_500, "минимум разгона взят из группы warm_up");
+    assert_eq!(
+        section.warm_up.denoise_margin_frames,
+        crate::scene_recording::RawSceneSection::default()
+            .warm_up
+            .denoise_margin_frames,
+        "запас остался умолчанием"
+    );
     assert_eq!(
         section.recorder.scene_limit_bytes,
         crate::scene_recording::RawSceneSection::default()
@@ -176,7 +184,23 @@ fn raw_scene_section_rejects_typos_and_zero_values_naming_the_field() {
     assert!(zero.to_string().contains("boundary_attempts"), "{zero}");
 
     let recorder = RuntimeConfig::from_json(
-        r#"{"build_type":"debug","log_filter":"debug","raw_scene":{"recorder":{"warm_up_ms":0,"min_useful_ms":0,"queue_depth":0}}}"#,
+        r#"{"build_type":"debug","log_filter":"debug","raw_scene":{"recorder":{"min_useful_ms":0,"queue_depth":0}}}"#,
     );
     assert!(recorder.is_err(), "неверный конфиг рекордера отвергает запуск");
+
+    let zero_minimum =
+        RuntimeConfig::from_json(r#"{"build_type":"debug","log_filter":"debug","raw_scene":{"warm_up":{"min_ms":0}}}"#)
+            .expect_err("минимум разгона 0");
+    assert!(matches!(zero_minimum, ConfigError::RawScene(_)), "{zero_minimum}");
+    assert!(zero_minimum.to_string().contains("min_ms"), "{zero_minimum}");
+
+    let computed_value = RuntimeConfig::from_json(
+        r#"{"build_type":"debug","log_filter":"debug","raw_scene":{"recorder":{"warm_up_ms":1500}}}"#,
+    )
+    .expect_err("длину разгона больше не задают");
+    let text = computed_value.to_string();
+    assert!(
+        text.contains("warm_up_ms") && text.contains("raw_scene.warm_up"),
+        "{text}"
+    );
 }

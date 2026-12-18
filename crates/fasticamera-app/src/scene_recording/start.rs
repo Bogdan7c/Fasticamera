@@ -29,7 +29,10 @@ use super::render_link::BoundaryAnswer;
 use super::resources::SceneResources;
 use super::running::RunningScene;
 use super::service::SceneDeps;
-use super::start_parts::{CopyGuard, config_snapshots_with_white, environment_of, journal_start_of};
+use super::start_parts::{
+    CopyGuard, config_snapshots_with_white, environment_of, journal_start_of, plan_warm_up, recorder_config_for,
+};
+use super::warm_up::WarmUpPlan;
 
 const LOG_TARGET: &str = "fasticamera::scene_recording";
 
@@ -95,6 +98,8 @@ pub(super) fn begin_scene(
             });
         }
     }
+    // Длина разгона считается ДО каталога и журнала: отказ (частота кадров неизвестна) ничего не создаёт.
+    let warm_up = plan_warm_up(deps.config, deps.platform)?;
     let now = deps.platform.recorder_ports.clock.now();
     let scene_id = deps
         .catalog
@@ -117,6 +122,7 @@ pub(super) fn begin_scene(
     let mut attempt = StartAttempt {
         deps,
         resources,
+        warm_up,
         prepared: None,
     };
     match attempt.run(requests, request, &streams, journal_id) {
@@ -132,6 +138,8 @@ pub(super) fn begin_scene(
 struct StartAttempt<'a> {
     deps: SceneDeps<'a>,
     resources: SceneResources,
+    /// Вычисленный разгон этой сцены: он же в конфиге рекордера, в журнале и на экране.
+    warm_up: WarmUpPlan,
     prepared: Option<PreparedScene>,
 }
 
@@ -157,9 +165,10 @@ impl StartAttempt<'_> {
         let directory = self.resources.active.directory().to_path_buf();
         let config = self.deps.config;
         let journal = self.deps.journal;
+        let warm_up = &self.warm_up;
         // Заголовок собирается, только если журнал включён (выключенному не нужны ни аллокации, ни разбор).
-        let outcome =
-            journal.begin_scene(|identity| journal_start_of(identity, journal, journal_id, &directory, config));
+        let outcome = journal
+            .begin_scene(|identity| journal_start_of(identity, journal, journal_id, &directory, config, warm_up));
         if let BeginOutcome::Started { path } = outcome {
             self.resources.journal_file = path.file_name().map(|name| name.to_string_lossy().into_owned());
         }
@@ -194,7 +203,8 @@ impl StartAttempt<'_> {
             origin: request.origin.clone(),
             environment,
             build_revision,
-            config: self.deps.config.recorder.clone(),
+            // Свой экземпляр конфига на сцену: длина разгона вписана вычисленная, а не из конфига приложения.
+            config: recorder_config_for(self.deps.config, &self.warm_up),
             streams: inputs,
             sensors,
             config_snapshots,
@@ -346,7 +356,7 @@ impl StartAttempt<'_> {
         let prepared = self
             .prepared
             .unwrap_or_else(|| unreachable!("успешный старт не бывает без рекордера"));
-        RunningScene::new(prepared, self.resources, request, self.deps.config.warm_up())
+        RunningScene::new(prepared, self.resources, request, self.warm_up.duration())
     }
 }
 

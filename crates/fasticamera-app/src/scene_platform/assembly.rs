@@ -24,8 +24,8 @@ use super::{
     SceneSensors, SceneStreamControl, SceneStreamSettings, StatvfsFreeSpace, SystemSceneClock,
 };
 use crate::scene_recording::{
-    FullResultCopyPort, RawSceneSection, SceneCatalog, SceneClosingLog, ScenePlatform, SceneRecordingWiring,
-    SceneStreamSource,
+    FullResultCopyPort, RawSceneSection, SceneCatalog, SceneClosingLog, SceneDenoiseMemorySource, ScenePlatform,
+    SceneRecordingWiring, SceneStreamSource,
 };
 
 /// Управление потоками кадров, если сцены включены в конфиге запуска (есть каталог), и желание из тумблера уже
@@ -66,6 +66,8 @@ pub struct ScenePlatformParts {
     pub full_result_copy: Arc<dyn FullResultCopyPort>,
     /// Источники снимков конфигурации.
     pub config_sources: Vec<ConfigTextSource>,
+    /// Память шумодава: от неё зависит длина разгона сцены.
+    pub denoise_memory: Arc<dyn SceneDenoiseMemorySource>,
 }
 
 /// Собирает службу сцены поверх управления потоками. `None` — каталога нет (сюда не дойти, если управление создано
@@ -86,6 +88,7 @@ pub fn assemble_wiring(
         camera_descriptions,
         full_result_copy,
         config_sources,
+        denoise_memory,
     } = parts;
     let platform = ScenePlatform {
         streams: Arc::clone(control) as Arc<dyn SceneStreamSource>,
@@ -109,6 +112,7 @@ pub fn assemble_wiring(
         )),
         full_result_copy,
         config: Arc::new(SceneConfigTexts::new(config_sources)),
+        denoise_memory,
     };
     Some(SceneRecordingWiring {
         config: section.clone(),

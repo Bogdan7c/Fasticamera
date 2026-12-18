@@ -8,6 +8,7 @@ use thiserror::Error;
 use super::catalog::CatalogError;
 use super::ports::{SensorsRefusal, StreamAvailability, StreamHandoverRefusal};
 use super::render_link::RenderLinkError;
+use super::warm_up::WarmUpError;
 
 /// Старт сцены отклонён или сорвался; всё начатое откатано (журнал закрыт, каталог убран, копия ответа выключена).
 #[derive(Debug, Error)]
@@ -21,6 +22,10 @@ pub enum StartRefusal {
         stream: SceneStream,
         availability: StreamAvailability,
     },
+    #[error("частота кадров основного потока неизвестна: длину разгона не вычислить")]
+    FrameRateUnknown,
+    #[error("длина разгона не вычислена: {0}")]
+    WarmUp(#[from] WarmUpError),
     #[error("имя сцены не годится: {0}")]
     SceneName(String),
     #[error(transparent)]

@@ -412,6 +412,12 @@ mod assembly {
             camera_descriptions: Arc::new(FakeDescriptions::default()) as Arc<dyn CameraDescriptionSource>,
             full_result_copy: Arc::new(camera_android::FullResultCopySwitch::new()),
             config_sources,
+            denoise_memory: Arc::new(
+                fasticamera::scene_platform::PresetBankDenoiseMemory::from_bank(
+                    &denoise_model::DenoisePresetBank::default(),
+                )
+                .expect("память шумодава считается"),
+            ),
         }
     }
 
