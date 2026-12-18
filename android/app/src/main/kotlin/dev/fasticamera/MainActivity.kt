@@ -33,6 +33,14 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Повтор старого интента (из недавних или восстановление) не исполняет параметры прошлого запуска: иначе
+        // интент smoke-сценария запустил бы сценарий снова, вплоть до записи сцены (`LaunchReplayGuard`).
+        if (LaunchReplayGuard.isReplayOfEarlierLaunch(intent.flags, restoredFromSavedState = savedInstanceState != null)) {
+            if (intent.extras?.isEmpty == false) {
+                Log.i(LOG_TAG, "повтор старого запуска: параметры запуска не исполняются, обычная камера")
+            }
+            intent = Intent(this, MainActivity::class.java)
+        }
         val surfaceView = SurfaceView(this)
         // Строка статуса — только у smoke-сценариев: при обычном запуске поверх экрана камеры нет ничего (решение
         // владельца 230), отчёт `initialize` (и ошибка запуска) уходит в logcat.
