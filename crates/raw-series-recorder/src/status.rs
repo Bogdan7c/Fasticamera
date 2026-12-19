@@ -52,6 +52,9 @@ pub struct RecorderCounters {
     pub frames_discarded_on_stream_change: u64,
     /// Сколько раз поток сменился (новый сегмент с новым паспортом).
     pub stream_changes: u64,
+    /// Ячейки кадров, выделенные заново при смене потока: новая раскладка не поместилась в прежнюю память. Обычно 0;
+    /// каждая такая ячейка удорожает копию кадра посреди сцены на десятки миллисекунд.
+    pub staging_cells_reallocated: u64,
     /// Показания датчиков, отвергнутые писателем (метки не по порядку, не то число значений).
     pub sensor_samples_rejected: u64,
     /// Элементы звука, отвергнутые писателем (длина не по формату, блок до объявления формата).
@@ -101,6 +104,7 @@ struct CounterCells {
     frames_dropped_while_paused: AtomicU64,
     frames_discarded_on_stream_change: AtomicU64,
     stream_changes: AtomicU64,
+    staging_cells_reallocated: AtomicU64,
     sensor_samples_rejected: AtomicU64,
     audio_items_rejected: AtomicU64,
     memory_rows_rejected: AtomicU64,
@@ -113,6 +117,7 @@ pub(crate) enum CountedEvent {
     FrameDroppedWhilePaused,
     FramesDiscardedOnStreamChange(u64),
     StreamChange,
+    StagingCellsReallocated(u64),
     SensorSampleRejected(u64),
     AudioItemRejected,
     MemoryRowRejected,
@@ -199,6 +204,7 @@ impl SharedStatus {
             CountedEvent::FrameDroppedWhilePaused => (&cells.frames_dropped_while_paused, 1),
             CountedEvent::FramesDiscardedOnStreamChange(count) => (&cells.frames_discarded_on_stream_change, count),
             CountedEvent::StreamChange => (&cells.stream_changes, 1),
+            CountedEvent::StagingCellsReallocated(count) => (&cells.staging_cells_reallocated, count),
             CountedEvent::SensorSampleRejected(count) => (&cells.sensor_samples_rejected, count),
             CountedEvent::AudioItemRejected => (&cells.audio_items_rejected, 1),
             CountedEvent::MemoryRowRejected => (&cells.memory_rows_rejected, 1),
@@ -214,6 +220,7 @@ impl SharedStatus {
             frames_dropped_while_paused: load(&cells.frames_dropped_while_paused),
             frames_discarded_on_stream_change: load(&cells.frames_discarded_on_stream_change),
             stream_changes: load(&cells.stream_changes),
+            staging_cells_reallocated: load(&cells.staging_cells_reallocated),
             sensor_samples_rejected: load(&cells.sensor_samples_rejected),
             audio_items_rejected: load(&cells.audio_items_rejected),
             memory_rows_rejected: load(&cells.memory_rows_rejected),

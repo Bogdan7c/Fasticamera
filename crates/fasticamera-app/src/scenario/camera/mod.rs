@@ -134,6 +134,7 @@ mod video_budget_actions;
 mod video_budget_control;
 mod video_budget_denoiser;
 mod video_budget_hint_report;
+mod video_budget_lens;
 mod video_budget_measurement;
 mod video_budget_obs;
 mod video_budget_record;

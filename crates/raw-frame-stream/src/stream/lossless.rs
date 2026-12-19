@@ -75,11 +75,48 @@ pub enum StreamInterruptionCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StreamInterruption {
     pub cause: StreamInterruptionCause,
-    /// Сколько кадров лежало в очереди и было отпущено камере (кадры в руках потребителя не считаются).
-    pub discarded_in_queue: usize,
-    /// Последний кадр, принятый очередью до прерывания (в том числе уже вынутый потребителем).
-    /// `None` — с начала приёма очередь не приняла ни одного кадра.
-    pub last_sequence: Option<FrameSequence>,
+    /// Кадры, которые лежали в очереди и были отпущены камере (кадры в руках потребителя не считаются).
+    /// `None` — очередь была пуста.
+    pub discarded: Option<DiscardedFrames>,
+}
+
+impl StreamInterruption {
+    /// Сколько кадров очереди отпущено прерыванием.
+    pub fn discarded_count(&self) -> usize {
+        self.discarded.map_or(0, |discarded| discarded.count.get())
+    }
+}
+
+/// Кадры очереди, отпущенные камере нетронутыми: потребитель их не получил.
+///
+/// Номера называет сама очередь, а не потребитель по счёту: кадр, чей ответ камеры опоздал, публикуется позже
+/// соседа, а кадр, не дождавшийся ответа до конца потока, не публикуется вовсе, поэтому в отрезке номеров бывают
+/// чужие кадры и `count` может быть меньше его длины.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DiscardedFrames {
+    pub count: NonZeroUsize,
+    /// Наименьший номер среди отпущенных.
+    pub first_sequence: FrameSequence,
+    /// Наибольший номер среди отпущенных.
+    pub last_sequence: FrameSequence,
+}
+
+impl DiscardedFrames {
+    /// Прибавляет к уже отпущенным ещё один кадр.
+    fn with_one_more(discarded: Option<Self>, sequence: FrameSequence) -> Self {
+        match discarded {
+            None => Self {
+                count: NonZeroUsize::MIN,
+                first_sequence: sequence,
+                last_sequence: sequence,
+            },
+            Some(earlier) => Self {
+                count: earlier.count.saturating_add(1),
+                first_sequence: earlier.first_sequence.min(sequence),
+                last_sequence: earlier.last_sequence.max(sequence),
+            },
+        }
+    }
 }
 
 /// Ответ [`LosslessFrames::wait_next`].
@@ -120,19 +157,20 @@ struct LosslessQueue {
     entries: VecDeque<QueueEntry>,
     /// Сколько элементов-кадров в `entries` (прерывания ёмкость не занимают).
     queued_frames: usize,
-    /// Последний кадр, принятый очередью с начала приёма или с прошлого прерывания.
-    last_accepted: Option<FrameSequence>,
     defects: Vec<StreamDefect>,
 }
 
 impl LosslessQueue {
     /// Отпускает кадры очереди камере; события прерывания остаются на своих местах.
-    /// Возвращает, сколько кадров отпущено.
-    fn release_queued_frames(&mut self, deferred: &mut Deferred) -> usize {
-        let released = self.queued_frames;
+    /// Возвращает, какие кадры отпущены.
+    fn release_queued_frames(&mut self, deferred: &mut Deferred) -> Option<DiscardedFrames> {
+        let mut released = None;
         for entry in std::mem::take(&mut self.entries) {
             match entry {
-                QueueEntry::Frame(lease) => deferred.release_unused_later(lease),
+                QueueEntry::Frame(lease) => {
+                    released = Some(DiscardedFrames::with_one_more(released, lease.passport().sequence));
+                    deferred.release_unused_later(lease);
+                }
                 kept @ QueueEntry::Interruption(_) => self.entries.push_back(kept),
             }
         }
@@ -161,7 +199,6 @@ impl LosslessQueues {
             receiving: false,
             entries: VecDeque::new(),
             queued_frames: 0,
-            last_accepted: None,
             defects: Vec::new(),
         });
         id
@@ -178,13 +215,10 @@ impl LosslessQueues {
         self.waiters_need_wakeup = true;
     }
 
-    /// Включает приём. Повторное включение — no-op (очередь и счёт «последнего кадра» не трогаются).
+    /// Включает приём. Повторное включение — no-op (очередь не трогается).
     pub(super) fn start_receiving(&mut self, id: LosslessConsumerId) {
-        if let Some(queue) = self.queue_mut(id)
-            && !queue.receiving
-        {
+        if let Some(queue) = self.queue_mut(id) {
             queue.receiving = true;
-            queue.last_accepted = None;
         }
     }
 
@@ -196,9 +230,10 @@ impl LosslessQueues {
         };
         let was_receiving = queue.receiving;
         queue.receiving = false;
-        let returned_unused = queue.release_queued_frames(deferred);
+        let returned_unused = queue
+            .release_queued_frames(deferred)
+            .map_or(0, |released| released.count.get());
         queue.entries.clear();
-        queue.last_accepted = None;
         if was_receiving {
             self.waiters_need_wakeup = true;
         }
@@ -228,7 +263,6 @@ impl LosslessQueues {
                 deferred.release_unused_later(share);
             } else {
                 StreamAccounting::bump(&accounting.lossless_frames_queued);
-                queue.last_accepted = Some(sequence);
                 queue.queued_frames += 1;
                 queue.entries.push_back(QueueEntry::Frame(share));
                 anything_changed = true;
@@ -241,15 +275,13 @@ impl LosslessQueues {
     /// ставится событие прерывания (после него пойдут кадры новой эпохи).
     pub(super) fn interrupt_all(&mut self, cause: StreamInterruptionCause, deferred: &mut Deferred) {
         for queue in &mut self.queues {
-            let discarded_in_queue = queue.release_queued_frames(deferred);
+            let discarded = queue.release_queued_frames(deferred);
             if !queue.receiving {
                 continue;
             }
-            queue.entries.push_back(QueueEntry::Interruption(StreamInterruption {
-                cause,
-                discarded_in_queue,
-                last_sequence: queue.last_accepted.take(),
-            }));
+            queue
+                .entries
+                .push_back(QueueEntry::Interruption(StreamInterruption { cause, discarded }));
             self.waiters_need_wakeup = true;
         }
     }

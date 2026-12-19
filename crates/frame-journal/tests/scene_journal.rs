@@ -6,8 +6,8 @@ mod common;
 
 use common::{TempDir, begin, camera_frame, enable, end, fast_config, read_lines, scene_start_for, service_in};
 use frame_journal::record::{
-    BaseRecord, EventRecord, MemoryOwner, SceneEndReason, SceneFrameNotRecordedReason, SceneJournalId,
-    SceneJournalStream, SceneMemoryResetCause,
+    BaseRecord, EventRecord, MemoryOwner, SceneEndReason, SceneFrameMark, SceneFrameNotRecordedReason, SceneJournalId,
+    SceneJournalStream, SceneMemoryResetCause, SceneStreamChange, SceneStreamChangeCause,
 };
 use frame_journal::{BeginOutcome, ClearOutcome, IoStage, JournalFailure};
 
@@ -136,6 +136,22 @@ fn prehistory_and_scene_events_reach_the_scene_journal_in_order() {
         ))
     });
     sink.emit_base(|| {
+        BaseRecord::Event(EventRecord::scene_stream_changed(SceneStreamChange::new(
+            SceneJournalStream::Main,
+            SceneStreamChangeCause::CameraSwitched,
+            "1",
+            SceneFrameMark {
+                seq: 379,
+                sensor_ns: 6_000,
+            },
+            SceneFrameMark {
+                seq: 383,
+                sensor_ns: 6_900,
+            },
+            3,
+        )))
+    });
+    sink.emit_base(|| {
         BaseRecord::Event(EventRecord::scene_frame_not_recorded(
             SceneJournalStream::Secondary,
             412,
@@ -161,6 +177,7 @@ fn prehistory_and_scene_events_reach_the_scene_journal_in_order() {
             "memory_reset",
             "scene_warm_up_ended",
             "scene_frames_discarded",
+            "scene_stream_changed",
             "scene_frame_not_recorded",
             "scene_ended"
         ]
@@ -187,6 +204,7 @@ fn prehistory_and_scene_events_reach_the_scene_journal_in_order() {
     );
     assert_eq!(footer["events"]["scene_ended"], 1);
     assert_eq!(footer["events"]["scene_frames_discarded"], 1);
+    assert_eq!(footer["events"]["scene_stream_changed"], 1);
     let discarded = lines
         .iter()
         .find(|line| line["event"] == "scene_frames_discarded")

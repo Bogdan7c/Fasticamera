@@ -29,15 +29,29 @@ pub const FRAME_STEP_NANOS: i64 = 16_666_667;
 pub const BUFFER_SIZE: PixelSize = PixelSize::new(64, 48);
 pub const ROW_STRIDE_BYTES: u32 = 96;
 pub const BUFFER_BYTES: usize = ROW_STRIDE_BYTES as usize * 48;
+/// Камера, чей кадр немного больше обычного (как основная против сверхширика на телефоне).
+pub const SLIGHTLY_LARGER_CAMERA: &str = "4";
+/// Камера, чей кадр больше обычного вдвое.
+pub const TWICE_LARGER_CAMERA: &str = "5";
+
+/// Размер буфера камеры: у всех обычный, кроме двух камер с кадром крупнее.
+pub fn buffer_size_of(camera: &str) -> PixelSize {
+    match camera {
+        SLIGHTLY_LARGER_CAMERA => PixelSize::new(BUFFER_SIZE.width, 52),
+        TWICE_LARGER_CAMERA => PixelSize::new(BUFFER_SIZE.width, 96),
+        _ => BUFFER_SIZE,
+    }
+}
 
 /// Метка сенсора кадра `frame` камеры со сдвигом `offset_nanos` (у второй камеры метки чуть другие).
 pub fn timestamp_of(frame: u64, offset_nanos: i64) -> SensorTimestamp {
     SensorTimestamp::from_nanos(FIRST_TIMESTAMP_NANOS + offset_nanos + FRAME_STEP_NANOS * frame as i64)
 }
 
-/// Детерминированные байты кадра: зависят от кадра, позиции (в том числе от хвоста строки) и соли камеры.
-pub fn bytes_of_frame(frame: u64, salt: u8) -> Vec<u8> {
-    (0..BUFFER_BYTES)
+/// Детерминированные байты кадра высотой `height` строк: зависят от кадра, позиции (в том числе от хвоста строки) и соли
+/// камеры.
+pub fn bytes_of_frame(frame: u64, salt: u8, height: u32) -> Vec<u8> {
+    (0..(ROW_STRIDE_BYTES * height) as usize)
         .map(|position| {
             (position as u8)
                 .wrapping_mul(31)
@@ -81,17 +95,18 @@ pub fn capture_details_of(frame: u64, offset_nanos: i64) -> FrameCaptureDetails 
 
 /// Паспорт потока камеры `camera` (идентификатор — строка из латиницы и цифр).
 pub fn stream_passport(camera: &str, frame_rate: u32) -> StreamPassport {
+    let buffer_size = buffer_size_of(camera);
     StreamPassport {
         camera: camera_id(camera),
         raw_format: RawFormat::Raw10,
-        buffer_size: BUFFER_SIZE,
+        buffer_size,
         readout: ReadoutAspect::FourByThree,
         valid_area: PixelRect {
             left: 0,
             top: 0,
-            size: BUFFER_SIZE,
+            size: buffer_size,
         },
-        sensor_area: camera_contract::lens_shading::ValidAreaOnSensor::whole_active_array(BUFFER_SIZE),
+        sensor_area: camera_contract::lens_shading::ValidAreaOnSensor::whole_active_array(buffer_size),
         lens_shading: camera_contract::lens_shading::LensShadingCalibrationState::NotCalibrated(
             camera_contract::lens_shading::NotCalibratedReason::NoCalibrationForCamera,
         ),

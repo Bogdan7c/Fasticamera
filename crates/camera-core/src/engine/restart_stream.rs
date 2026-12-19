@@ -7,8 +7,8 @@
 //!
 //! Что гарантируется:
 //! - [`Desired`](super::commands::Desired) не меняется: цель, режим, намерение съёмки и 3A те же;
-//! - во время видеозаписи команда запрещена (перестройка оборвала бы кадры файла), так же как смена
-//!   заднего объектива при `Lock Camera`;
+//! - во время записи — видео или RAW-сцены — команда запрещена (перестройка оборвала бы её кадры), так же как
+//!   смена заднего объектива при `Lock Camera`;
 //! - итог различим: `Accepted` — перестройка начата и доведена тем же `reconcile`, что и любая другая
 //!   (успех виден по `StreamConfigured` и `Streaming`, сбой — по обычным `StreamConfigurationFailed`,
 //!   `Unavailable` и состоянию `Error`); `InvalidState(NothingToRestart)` — камера закрыта, потока нет;
@@ -25,7 +25,7 @@ use crate::state::CameraState;
 impl CameraEngine {
     /// Решить `RestartStream`: только проверки, ни `Desired`, ни железо не трогаются.
     pub(super) fn decide_restart_stream(&mut self) -> CommandOutcome {
-        // Запись важнее: файл пишется из этих же кадров, пересоздание сессии дало бы дыру.
+        // Запись важнее: файл или сцена пишется из этих же кадров, пересоздание сессии дало бы дыру.
         if self.video_recording_activity == VideoRecordingActivity::Active {
             return CommandOutcome::InvalidState(InvalidStateReason::RestartForbiddenDuringRecording);
         }

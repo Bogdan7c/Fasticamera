@@ -16,7 +16,7 @@ use raw_series_recorder::{
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, ThermalSourceError, ThermalStatus};
 
-use super::camera::{BUFFER_SIZE, BufferRegistry, ROW_STRIDE_BYTES};
+use super::camera::{BufferRegistry, ROW_STRIDE_BYTES};
 
 /// Ворота: пока их не откроют, порт чтения стоит. Нужны, чтобы переполнение очереди было точным,
 /// а не зависело от скорости машины.
@@ -136,8 +136,8 @@ impl FrameBytesPort for FakeFrameBytes {
         visitor(FrameBytes {
             bytes: &bytes,
             row_stride_bytes: ROW_STRIDE_BYTES,
-            width: BUFFER_SIZE.width,
-            height: BUFFER_SIZE.height,
+            width: lease.passport().stream.buffer_size.width,
+            height: lease.passport().stream.buffer_size.height,
         });
         if self
             .error_after_visit_sequences

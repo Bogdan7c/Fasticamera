@@ -10,7 +10,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use camera_contract::flash::VideoRecordingActivity;
 use camera_contract::zoom::VideoLensLockPolicy;
 use camera_core::CameraHandle;
 use render_loop::thread::RenderStatus;
@@ -537,16 +536,7 @@ impl ProductVideoRecorder {
         let lost_at_detach = self.detach_encoder_and_wait(render_status_source);
         let reason = reason_after_detach(reason, lost_at_detach);
         self.active_extent = None;
-        if let Some(camera) = self.camera() {
-            log_camera_send(
-                "set_video_lens_lock",
-                camera.set_video_lens_lock(VideoLensLockPolicy::Unlocked),
-            );
-            log_camera_send(
-                "set_video_recording_activity",
-                camera.set_video_recording_activity(VideoRecordingActivity::Inactive),
-            );
-        }
+        self.tell_camera_recording_stopped();
         let one_shot_arm = self.recording_arm_lifetime.take() == Some(ArmLifetime::UntilRecordingStops);
 
         // Файл важнее камеры: сначала финализация (кодер уже отключён, хвост дописан), и только потом возврат

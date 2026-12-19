@@ -2,7 +2,7 @@
 
 use camera_contract::flash::VideoRecordingActivity;
 use camera_contract::ids::{LensFacing, LensRole};
-use camera_contract::zoom::{LensIntent, StandbyDemand, VideoLensLockPolicy, ZoomGesture, ZoomRatio};
+use camera_contract::zoom::{LensIntent, StandbyDemand, StandbyPolicy, VideoLensLockPolicy, ZoomGesture, ZoomRatio};
 
 use super::standby_support::{StandbyRig, StandbyRigSetup};
 use super::*;
@@ -241,4 +241,66 @@ fn recording_flip_at_24_fps_stays_24_fps_on_front() {
             .iter()
             .any(|e| matches!(e, CameraEvent::StreamDegraded { .. }))
     );
+}
+
+fn up_to(fps: u32) -> StandbyPolicy {
+    StandbyPolicy::UpToFrameRate(TargetFrameRate::new(fps).expect("частота"))
+}
+
+/// Выше разрешённой частоты соседняя камера холодная: уже прогретая закрывается, новый спрос её не поднимает, а объектив
+/// меняется обычным путём. Снятое ограничение возвращает прежнее поведение при том же спросе экрана.
+#[test]
+fn above_the_allowed_rate_neighbours_stay_cold_and_the_lens_still_changes_by_reopening() {
+    let mut rig = StandbyRig::streaming_on_wide(StandbyRigSetup::default());
+    rig.wheel_at(1.2);
+    rig.make_standby_ready(0);
+    assert_eq!(rig.slot_state(0), StandbySlotState::Ready);
+    rig.calls();
+    rig.lens.rig.fresh_events();
+
+    let forbid = CameraCommand::SetStandbyPolicy { policy: up_to(30) };
+    assert_eq!(rig.lens.rig.send(forbid.clone()), CommandOutcome::Accepted);
+    assert_eq!(rig.lens.rig.send(forbid), CommandOutcome::AlreadyInState);
+    assert!(rig.calls().contains(&"close_standby"), "прогретая камера закрыта сразу");
+    assert_eq!(rig.slot_state(0), StandbySlotState::Idle);
+    assert_eq!(rig.lens.rig.engine.status().lens.standby_policy, up_to(30));
+
+    rig.wheel_at(1.1);
+    assert!(
+        !rig.calls().contains(&"open_standby_device"),
+        "спрос щипка её не поднимает"
+    );
+    rig.wheel_at(0.6);
+    let calls = rig.calls();
+    assert!(calls.contains(&"close_device"), "{calls:?}");
+    assert!(!calls.contains(&"swap_standby_with_primary"), "{calls:?}");
+    rig.lens.frames(1);
+    assert_eq!(
+        rig.lens.rig.engine.status().lens.switch,
+        LensSwitchState::Steady {
+            role: LensRole::UltraWide
+        }
+    );
+
+    rig.lens.rig.send(CameraCommand::SetStandbyPolicy {
+        policy: StandbyPolicy::Unrestricted,
+    });
+    assert!(
+        rig.calls().contains(&"open_standby_device"),
+        "спрос экрана действует: соседняя камера снова греется"
+    );
+}
+
+#[test]
+fn at_the_allowed_rate_the_neighbour_is_warmed_as_usual() {
+    let mut rig = StandbyRig::streaming_on_wide(StandbyRigSetup::default());
+    rig.lens.rig.send(CameraCommand::Configure {
+        mode: mode_raw10_4x3_at(30),
+    });
+    rig.lens.frames(2);
+    rig.lens.rig.send(CameraCommand::SetStandbyPolicy { policy: up_to(30) });
+    rig.calls();
+
+    rig.wheel_at(1.2);
+    assert_eq!(rig.slot_state(0), StandbySlotState::Warming);
 }

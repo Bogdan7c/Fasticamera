@@ -11,6 +11,8 @@
 //! * Идущая сцена останавливается уходом приложения в фон (`AppPaused`): сигнал прерывания видео её не видит.
 //! * Тепло сцену не останавливает: политика нагрева не меняется (FR: сбой на перегреве — дефект, а не причина).
 
+use camera_contract::ids::LensFacing;
+use camera_contract::zoom::StandbyPolicy;
 use std::time::Instant;
 
 use camera_screen::effect::VideoRecordingKind;
@@ -86,11 +88,36 @@ impl VideoRecorderDriver {
         }
     }
 
+    /// Движок узнаёт о записи ДО начала сцены: `Lock Camera`, запрет пересборки потока и ограничение тёплой камеры
+    /// должны действовать уже с первого её кадра. Отказ старта возвращает движок в «не пишем».
     fn try_start_scene(&mut self, context: &VideoPortContext) -> Result<(), String> {
-        let Some(scene) = self.scene.as_mut() else {
+        let Some(scene) = self.scene.as_ref() else {
             return Err("тумблер RAW Scene включён, но в сборке нет платформы для сцен".to_owned());
         };
-        let second_camera = if context.settings.dual_cam.enabled.is_enabled() {
+        self.recorder.tell_camera_standby_policy(scene.standby_policy());
+        self.recorder.tell_camera_recording_started();
+        let started = self.start_scene_service(context);
+        if started.is_err() {
+            self.release_camera_after_scene();
+        }
+        started
+    }
+
+    /// Сцены больше нет (любой конец или отказ старта): камера свободна, поток сверяется с тумблером.
+    fn release_camera_after_scene(&self) {
+        self.recorder.tell_camera_recording_stopped();
+        self.recorder.tell_camera_standby_policy(StandbyPolicy::Unrestricted);
+        self.recorder.settle_stream_after_scene();
+    }
+
+    fn start_scene_service(&mut self, context: &VideoPortContext) -> Result<(), String> {
+        let Some(scene) = self.scene.as_mut() else {
+            return Err("служба сцены не подключена".to_owned());
+        };
+        // Вторая камера Dual-Cam — фронтальная. Когда в кадре она сама, второго потока нет: сцену снимает одна
+        // основная камера, как и после переворота посреди сцены (FR95).
+        let second_camera_exists = context.settings.dual_cam.enabled.is_enabled() && context.facing == LensFacing::Back;
+        let second_camera = if second_camera_exists {
             SecondCamera::Include
         } else {
             SecondCamera::Skip
@@ -107,15 +134,25 @@ impl VideoRecorderDriver {
     pub(super) fn poll_scene(&mut self) -> Option<VideoRecorderEvent> {
         let presence = self.presence;
         let scene = self.scene.as_mut()?;
-        if presence == AppPresence::Background {
-            return scene.stop(StopReason::AppBackgrounded).map(scene_end_event);
-        }
-        scene.poll().map(scene_end_event)
+        let ended = if presence == AppPresence::Background {
+            scene.stop(StopReason::AppBackgrounded)
+        } else {
+            scene.poll()
+        };
+        self.finish_scene(ended)
     }
 
     /// Остановка сцены по просьбе (стоп человеком или выключение службы).
     pub(super) fn stop_scene(&mut self, reason: StopReason) -> Option<VideoRecorderEvent> {
-        self.scene.as_mut()?.stop(reason).map(scene_end_event)
+        let ended = self.scene.as_mut()?.stop(reason);
+        self.finish_scene(ended)
+    }
+
+    /// Любой конец сцены проходит здесь: движок камеры не должен остаться в «идёт запись».
+    fn finish_scene(&self, ended: Option<SceneEnd>) -> Option<VideoRecorderEvent> {
+        let ended = ended?;
+        self.release_camera_after_scene();
+        Some(scene_end_event(ended))
     }
 
     /// Пауза и продолжение во время сцены не делаются (FR92): на паузе обработка идёт на кадрах, которые в сцену не

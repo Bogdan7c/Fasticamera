@@ -33,6 +33,7 @@ pub fn test_config() -> SceneRecorderConfig {
         wait_tick_ms: 5,
         first_frame_timeout_ms: 1_500,
         frame_stall_timeout_ms: 600,
+        stream_resume_timeout_ms: 600,
         queue_depth: 4.try_into().expect("4 > 0"),
         staging_cells: 4.try_into().expect("4 > 0"),
         staging_wait_timeout_ms: 3_000,

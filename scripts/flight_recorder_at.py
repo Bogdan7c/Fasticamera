@@ -13,6 +13,7 @@ from pathlib import Path
 
 from flight_recorder_config import Thresholds
 from flight_recorder_log import Journal, int_field
+from flight_recorder_scene_switch import describe_unanswered_frame
 from flight_recorder_timeline import (
     LINK_AMBIGUOUS,
     LINK_NO_SUBMIT,
@@ -112,7 +113,8 @@ def locate_frame_by_seq(journal: Journal, timeline: Timeline, thresholds: Thresh
     sensor_ns = timeline.seq_to_sensor_ns.get(seq)
     frame = None if sensor_ns is None else timeline.frame(sensor_ns)
     if frame is None:
-        result["problems"].append(f"в журнале нет кадра камеры с seq={seq} (записи camera_frame нет)")
+        reason = describe_unanswered_frame(journal, seq)  # журнал сцены: номер на стыке потоков, кадра не было
+        result["problems"].append(f"в журнале нет кадра камеры с seq={seq} (записи camera_frame нет)" + ("" if reason is None else f": {reason}"))
         return result
     queued = [submit for submit in frame.submits if submit.get("outcome") == "queued"]
     submit = queued[0] if len(queued) == 1 else None

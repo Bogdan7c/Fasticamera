@@ -26,6 +26,11 @@
 (если других расхождений нет) и печатается справкой, а в ``--json`` лежит в ``discarded_on_stream_change``. Настоящая потеря
 рекордера (``scene_frame_not_recorded``) по-прежнему даёт код 1.
 
+Смена потока (``scene_stream_changed``, переворот или объектив посреди сцены): справочный блок «смены камеры» в тексте и ключи
+``stream_changes`` / ``stream_ends`` / ``stream_change_notes`` в ``--json``. Это ОБЪЯСНЁННЫЙ пропуск (код 0, если других расхождений нет);
+противоречия журнала, кадров сцены и сегментов ``series.json`` дают проблему (код 1): модуль ``flight_recorder_scene_switch_reconcile``.
+Номера, не дождавшиеся ответа камеры на стыке, ни в сцене, ни в журнале записей не имеют, поэтому расхождением не считаются.
+
 Кадры, потерянные самой камерой, — не расхождение: их нет ни в сцене, ни в журнале (камера сообщает о них событием
 ``frame_lost`` с числом ``lost_frames`` и без ``seq``, потому что у потерянных кадров номера нет). Их число печатается справкой.
 """
@@ -37,17 +42,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from flight_recorder_log import Journal, int_field, str_field
+from flight_recorder_scene_switch_reconcile import MANIFEST_NAME, reconcile_stream_changes, render_stream_change_block
 from flight_recorder_scene import (
-    EVENT_FRAME_NOT_RECORDED,
     EVENT_FRAMES_DISCARDED,
+    EVENT_FRAME_NOT_RECORDED,
     EVENT_STARTED,
     first_scene_event,
+    scene_ended_on_discarded,
     scene_events,
     stream_of,
 )
 
 MAIN_FRAMES_PATTERN = "main-*.frames.jsonl"
-SCENE_MANIFEST_NAME = "series.json"
+SCENE_MANIFEST_NAME = MANIFEST_NAME
 # Слово причины журнала для кадров, выброшенных сменой потока (то же слово несёт сегмент сцены).
 STREAM_CHANGED_REASON = "stream_changed"
 MAIN_STREAM = "main"
@@ -99,13 +106,19 @@ def _sequence_of_line(line: str) -> int | None:
     return int_field(row, "sequence") if isinstance(row, dict) else None
 
 
-def scene_id_of_manifest(scene_directory: Path) -> str | None:
-    """Номер сцены из ``series.json``; нет файла или поле нечитаемо — ``None`` (проверка пропускается, а не падает)."""
+def read_scene_manifest(scene_directory: Path) -> dict | None:
+    """``series.json`` сцены как объект; нет файла или он нечитаем — ``None`` (проверки по манифесту пропускаются, а не падают)."""
     try:
         manifest = json.loads((scene_directory / SCENE_MANIFEST_NAME).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    return str_field(manifest, "scene_id") if isinstance(manifest, dict) else None
+    return manifest if isinstance(manifest, dict) else None
+
+
+def scene_id_of_manifest(scene_directory: Path) -> str | None:
+    """Номер сцены из ``series.json``; нет файла или поле нечитаемо — ``None`` (проверка пропускается, а не падает)."""
+    manifest = read_scene_manifest(scene_directory)
+    return None if manifest is None else str_field(manifest, "scene_id")
 
 
 def reconcile_scene(journal: Journal, scene_directory: Path) -> dict:
@@ -125,6 +138,8 @@ def reconcile_scene(journal: Journal, scene_directory: Path) -> dict:
     last_sequence = max([*scene_sequences, *unrecorded, *discarded], default=first_sequence - 1)
     problems.extend(_scene_id_problems(journal, scene_directory))
     problems.extend(_discarded_but_recorded_problems(discarded, set(scene_sequences)))
+    stream_changes = reconcile_stream_changes(journal, read_scene_manifest(scene_directory), set(scene_sequences))
+    problems.extend(stream_changes.problems)
 
     journal_sequences = [
         seq
@@ -165,8 +180,12 @@ def reconcile_scene(journal: Journal, scene_directory: Path) -> dict:
         "missing_in_journal": missing_in_journal,
         "missing_in_scene": missing_in_scene,
         "discarded_on_stream_change": discarded_on_stream_change,
+        "scene_ended_on_discarded": any(scene_ended_on_discarded(journal, record) for record in scene_events(journal, EVENT_FRAMES_DISCARDED)),
         "duplicates": duplicates,
         "camera_lost_frames": _camera_lost_frame_count(journal),
+        "stream_changes": stream_changes.changes,
+        "stream_ends": stream_changes.ends,
+        "stream_change_notes": stream_changes.notes,
         "problems": problems,
         "warnings": list(journal.warnings),
     }
@@ -289,10 +308,15 @@ def render_scene_reconcile_text(result: dict) -> str:
     if dropped:
         lines.append(
             f"Справка: смена потока выбросила {len(dropped)} кадров ({_numbers_text(dropped)}): запись camera_frame есть, кадра в сцене нет, "
-            "сцена на смене продолжилась — это названный пропуск, а не расхождение"
+            + (
+                "и сцена на этом кончилась: рекордер ещё раньше потерял кадр — пропуск назван"
+                if result["scene_ended_on_discarded"]
+                else "сцена на смене продолжилась — это названный пропуск, а не расхождение"
+            )
         )
     if result["camera_lost_frames"]:
         lines.append(f"Справка: камера потеряла {result['camera_lost_frames']} кадров (frame_lost): их нет ни в сцене, ни в журнале, это не расхождение")
+    lines.extend(render_stream_change_block(result))
     lines.extend(f"ПРОБЛЕМА: {problem}" for problem in result["problems"])
     lines.extend(f"ВНИМАНИЕ: {warning}" for warning in result["warnings"])
     return "\n".join(lines)

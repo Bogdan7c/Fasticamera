@@ -23,7 +23,7 @@
 # Бюджет видеопути 11a: video-budget (длина плана + 90 с запаса; 60 с запись по умолчанию → 150): ОДНА запись через настоящий экран VIDEO
 # с окном замера и честным счётом потерь за эту запись; план — --video-budget-plan JSON без одинарных кавычек (все поля необязательны):
 # {"resolution":"720p"|"1080p"|"4k","fps":24|30|50|60,"color":"sdr"|"hlg"|"log","stabilization":"off"|"standard"|"action"|"horizon",
-# "duration_ms":60000,"pre_record_ms":0,"actions":["pause_resume","still","zoom","flip_front"],"dual_cam":false,"camera_screen":"keep_running",
+# "duration_ms":60000,"pre_record_ms":0,"actions":["pause_resume","still","zoom","flip_front","lens_tap","lens_pinch"],"dual_cam":false,"camera_screen":"keep_running",
 # "gpu_work_suppression":["color_scopes","ui_overlay_drawing","viewfinder_denoise","screen_presentation"],"gpu_budget_fraction":0.7,
 # "acceptance":"measure_only"|"enforce"}. Действия управления кадром (flight-recorder 05, приёмка слоёв exposure/white/focus; подтверждает ДВИЖОК камеры): metering_tap, lock_hold, lock_release (после lock_hold), ev_shift, ev_reset (после ev_shift), manual_exposure, auto_exposure (после manual_exposure; ev_shift между ними нельзя), white_phone, white_auto, white_manual; каждое один раз, на каждое нужно 3 с записи ((действий+1)×3000 мс). Пример: --video-budget-plan "{\"duration_ms\":40000,\"actions\":[\"metering_tap\",\"lock_hold\",\"lock_release\",\"ev_shift\",\"ev_reset\",\"manual_exposure\",\"auto_exposure\",\"white_phone\",\"white_auto\",\"white_manual\"]}" --flight-recorder on --flight-recorder-layers all video-budget. Фонарика среди действий нет: в записи значок скрыт. "horizon" в 4K только при fps 24 или 30 (решение 10.12.2026), иначе приложение отвергает план при старте. Без плана — 4K60 SDR standard, 60 с, measure_only. "pre_record_ms" (0..60000, по умолчанию 0) — пауза перед нажатием Record
 # от момента, когда видеопуть взведён и стабилизатор работает: нужна, чтобы журнал начинался посреди жизни стабилизатора (предыстория журнала
@@ -72,7 +72,8 @@
 # настроек не пишется. Включённая сцена сама включает журнал «чёрного ящика», даже если дан --flight-recorder off. Без флага — решает
 # настройка (выключено). Неверное значение (не on и не off, пустое, с большой буквы) отвергается до телефона.
 # RAW-сцена через video-budget (то же нажатие Record; ПК печатает строку RAW_SCENE_ROW и удаляет с телефона только СВОЮ закрытую сцену,
-# --keep-captures её оставляет; still в плане при включённой сцене — ошибка плана): scripts/device-smoke.sh --variant release --raw-scene on --keep-captures --video-budget-plan '{"duration_ms":10000,"stabilization":"standard","actions":["zoom"]}' video-budget
+# --keep-captures её оставляет; действия сцены: zoom — кроп 2×, объектив не меняется; flip_front — переворот туда и обратно; lens_tap — тапом на .6
+# и обратно, камера переоткрывается; lens_pinch — то же щипком: до 30 к/с обменом с прогретой соседней камерой, выше — с переоткрытием (FR98); dual_cam с flip_front — только сцена, от 13 с; still в плане при включённой сцене — ошибка плана): scripts/device-smoke.sh --variant release --raw-scene on --keep-captures --video-budget-plan '{"duration_ms":10000,"stabilization":"standard","actions":["zoom"]}' video-budget
 # Замер слива кодера (ожидание пакета, замок, запись, возврат буфера) пишется всегда одной строкой журнала при остановке записи:
 #   adb logcat -d -s FastiEncoderDrain   (ключ=значение; mode=inline|decoupled)
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —

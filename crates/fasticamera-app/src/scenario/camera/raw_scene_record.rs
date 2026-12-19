@@ -341,7 +341,7 @@ impl SceneRecord {
             && recorded >= due.due
         {
             self.current_action = Some(RunningAction {
-                run: ActionRun::for_scene(due.action),
+                run: ActionRun::for_scene(due.action, self.plan.action_rules),
                 started_at_ms: millis(recorded),
                 started: obs.now,
             });

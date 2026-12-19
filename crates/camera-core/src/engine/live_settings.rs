@@ -11,7 +11,7 @@ use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::control::{ExposureTime, OpticalStabilizationControl};
 use camera_contract::flash::{FlashUnit, VideoRecordingActivity, VideoTorchMode};
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MotionShutterCap, VideoAutoLowLightFps};
-use camera_contract::zoom::VideoLensLockPolicy;
+use camera_contract::zoom::{StandbyPolicy, VideoLensLockPolicy};
 
 use super::CameraEngine;
 use crate::command::CommandOutcome;
@@ -209,6 +209,15 @@ impl CameraEngine {
             return CommandOutcome::AlreadyInState;
         }
         self.video_lens_lock = policy;
+        CommandOutcome::Accepted
+    }
+
+    /// Команда `SetStandbyPolicy`: когда соседнюю камеру можно держать тёплой.
+    pub(super) fn decide_set_standby_policy(&mut self, policy: StandbyPolicy) -> CommandOutcome {
+        if self.standby_policy == policy {
+            return CommandOutcome::AlreadyInState;
+        }
+        self.standby_policy = policy;
         CommandOutcome::Accepted
     }
 

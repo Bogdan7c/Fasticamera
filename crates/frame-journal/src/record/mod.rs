@@ -53,8 +53,8 @@ pub use processing::{
 pub use processing_lane::ProcessingRecordError;
 pub(crate) use processing_lane::{ProcessingLaneRecord, ProcessingLine, StampedProcessing};
 pub use scene::{
-    MemoryOwner, SCENE_ID_CAPACITY, SceneEndReason, SceneFrameNotRecordedReason, SceneIdError, SceneJournalId,
-    SceneJournalStream, SceneMemoryResetCause,
+    MemoryOwner, SCENE_ID_CAPACITY, SceneEndReason, SceneFrameMark, SceneFrameNotRecordedReason, SceneIdError,
+    SceneJournalId, SceneJournalStream, SceneMemoryResetCause, SceneStreamChange, SceneStreamChangeCause,
 };
 pub use screen::{ScreenPresentedRecord, ScreenTickOutcome, ScreenTickRecord};
 pub use speed::{

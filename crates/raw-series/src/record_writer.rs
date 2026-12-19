@@ -15,7 +15,8 @@ use std::io::{self, Write};
 
 use crate::frames_io::{WriteAlignment, round_up_to_block};
 
-/// Выровненный по блоку буфер на ОДИН шаг записи; выделяется один раз на серию и переиспользуется.
+/// Выровненный по блоку буфер на ОДИН шаг записи; выделяется один раз на серию и переиспользуется, в том числе под
+/// другой шаг (сцена сменила камеру).
 ///
 /// Нужен потому, что писать `O_DIRECT` напрямую из буфера камеры нельзя (dma-buf, `EFAULT`): кадр
 /// сначала копируется сюда, в обычную память процесса, а оттуда уходит приёмнику одной записью.
@@ -41,8 +42,33 @@ pub(crate) struct StagingBuffer {
 impl StagingBuffer {
     /// `record_bytes` — шаг записи кадра; рабочая область округляется вверх до блока.
     pub(crate) fn new(block_bytes: usize, record_bytes: u64) -> Self {
+        Self::with_headroom(block_bytes, record_bytes, 0)
+    }
+
+    /// То же с запасом памяти `headroom_bytes` сверх шага: он понадобится, если буфер потом отдадут под кадр крупнее
+    /// ([`Self::refit`]). Нетронутый запас физической памяти не занимает: система выдаёт страницы при первой записи.
+    pub(crate) fn with_headroom(block_bytes: usize, record_bytes: u64, headroom_bytes: usize) -> Self {
         let capacity = round_up_to_block(record_bytes, block_bytes as u64) as usize;
-        let storage = vec![0u8; capacity + block_bytes];
+        Self::over_storage(
+            vec![0u8; capacity + headroom_bytes + block_bytes],
+            block_bytes,
+            capacity,
+        )
+    }
+
+    /// Отдаёт буфер под другой шаг записи. Память остаётся прежней, если шаг в неё помещается; иначе буфер не годится и
+    /// возвращается как есть.
+    pub(crate) fn refit(self, block_bytes: usize, record_bytes: u64) -> Result<Self, Self> {
+        let capacity = round_up_to_block(record_bytes, block_bytes as u64) as usize;
+        if self.storage.len() < capacity + block_bytes {
+            return Err(self);
+        }
+        Ok(Self::over_storage(self.storage, block_bytes, capacity))
+    }
+
+    /// Размечает память: рабочая область `capacity` с первого адреса, кратного блоку. Вызывающий отвечает за то, что
+    /// в памяти есть `capacity + block_bytes` байт.
+    fn over_storage(storage: Vec<u8>, block_bytes: usize, capacity: usize) -> Self {
         let misalignment = storage.as_ptr() as usize % block_bytes;
         let start = if misalignment == 0 {
             0
@@ -220,6 +246,37 @@ mod tests {
         let address = staging.storage[staging.start..].as_ptr() as usize;
         assert_eq!(address % BLOCK, 0);
         assert_eq!(staging.capacity, 3 * BLOCK);
+    }
+
+    #[test]
+    fn refit_keeps_the_same_memory_while_the_new_step_fits_and_stays_aligned() {
+        let staging = StagingBuffer::with_headroom(BLOCK, 3 * BLOCK as u64, BLOCK);
+        let memory = staging.storage.as_ptr();
+
+        let smaller = staging.refit(BLOCK, 2 * BLOCK as u64).expect("меньший шаг помещается");
+        assert_eq!((smaller.storage.as_ptr(), smaller.capacity()), (memory, 2 * BLOCK));
+        let larger = smaller
+            .refit(BLOCK, 4 * BLOCK as u64)
+            .expect("запас принял шаг крупнее");
+        assert_eq!((larger.storage.as_ptr(), larger.capacity()), (memory, 4 * BLOCK));
+        assert_eq!(
+            larger.storage[larger.start..].as_ptr() as usize % BLOCK,
+            0,
+            "начало кратно блоку"
+        );
+        assert!(
+            larger.record().is_empty(),
+            "кадр прежней раскладки не выдаётся за новый"
+        );
+
+        let too_small = larger
+            .refit(BLOCK, 5 * BLOCK as u64)
+            .expect_err("шаг больше памяти с запасом");
+        assert_eq!(
+            too_small.storage.as_ptr(),
+            memory,
+            "негодный буфер возвращён нетронутым"
+        );
     }
 
     #[test]

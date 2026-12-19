@@ -526,6 +526,11 @@ impl VideoArming {
             .ok_or(VideoArmFailure::CameraModeTimeout { wanted })
     }
 
+    /// См. [`SceneStreamGate::settle_after_scene`].
+    pub(super) fn settle_stream_after_scene(&self) {
+        self.scene_stream.settle_after_scene();
+    }
+
     /// Поток уже нужного режима: пересобирает его под тумблер «RAW Scene», если собран иначе, и дожидается камеры.
     fn settle_scene_stream(&self, camera: &CameraHandle) -> Result<StreamChange, VideoArmFailure> {
         let change = self.scene_stream.settle_matching_stream();

@@ -90,12 +90,49 @@ impl FrameStager {
 
     /// Новая пустая ячейка под шаг записи этой серии с выравниванием приёмника.
     pub fn new_cell(&self) -> StagedFrame {
-        let block = usize::try_from(self.block_bytes).unwrap_or(usize::MAX).max(1);
+        self.new_cell_with_headroom(0)
+    }
+
+    /// Новая ячейка с запасом памяти сверх шага записи: чтобы позже принять кадр крупнее ([`Self::adopt_cell`]).
+    pub fn new_cell_with_headroom(&self, headroom_bytes: usize) -> StagedFrame {
         StagedFrame {
-            staging: StagingBuffer::new(block, self.frame_record_bytes),
+            staging: StagingBuffer::with_headroom(self.block(), self.frame_record_bytes, headroom_bytes),
             gather_scratch: Vec::new(),
             facts: None,
         }
+    }
+
+    /// Отдаёт ячейку прежней раскладки под кадры этой. Память не меняется, если новый шаг в неё помещается: первая
+    /// запись в новую память стоит десятки миллисекунд на кадр, и посреди сцены этого времени нет. Не помещается —
+    /// `Err` с той же ячейкой: выделять ли новую, решает владелец ячеек.
+    pub fn adopt_cell(&self, cell: StagedFrame) -> Result<StagedFrame, StagedFrame> {
+        let StagedFrame {
+            staging,
+            gather_scratch,
+            facts,
+        } = cell;
+        match staging.refit(self.block(), self.frame_record_bytes) {
+            Ok(staging) => Ok(StagedFrame {
+                staging,
+                gather_scratch,
+                facts: None,
+            }),
+            Err(staging) => Err(StagedFrame {
+                staging,
+                gather_scratch,
+                facts,
+            }),
+        }
+    }
+
+    /// Шаг записи кадра этой серии, байты.
+    pub fn record_bytes(&self) -> u64 {
+        self.frame_record_bytes
+    }
+
+    /// Выравнивание приёмника, байты.
+    fn block(&self) -> usize {
+        usize::try_from(self.block_bytes).unwrap_or(usize::MAX).max(1)
     }
 
     /// Вырезает области из ВСЕГО буфера камеры, копирует в ячейку, добивает нулями и считает CRC.

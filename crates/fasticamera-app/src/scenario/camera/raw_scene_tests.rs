@@ -4,10 +4,11 @@ use super::super::raw_scene_test_support::ScenesRoot;
 use super::*;
 use crate::scenario::camera::raw_scene_findings::SceneRead;
 use crate::scenario::camera::raw_scene_record::StopOrigin;
+use crate::scene_recording::RawSceneSection;
 
 fn names(plan: &VideoBudgetPlan) -> Vec<&'static str> {
     let root = ScenesRoot::new("run-steps");
-    let scene_plan = SceneRunPlan::of(plan).expect("план годится");
+    let scene_plan = SceneRunPlan::of(plan, &RawSceneSection::default()).expect("план годится");
     let watch = SceneDirectoryWatch::begin(root.path()).expect("каталог");
     build_steps(plan, scene_plan, watch, &SceneRunSlot::default())
         .iter()
@@ -137,7 +138,7 @@ fn the_example_command_from_the_script_header_is_a_plan_the_app_accepts_and_a_sc
     .expect("приложение принимает план из примера");
     let plan = &config.camera().scenarios.video_budget;
 
-    let scene_plan = SceneRunPlan::of(plan).expect("план из примера годится для сцены");
+    let scene_plan = SceneRunPlan::of(plan, &RawSceneSection::default()).expect("план из примера годится для сцены");
 
     assert_eq!(plan.duration_ms, 10_000, "{json}");
     assert_eq!(scene_plan.actions, [crate::video_budget_config::BudgetAction::Zoom]);
@@ -152,7 +153,8 @@ fn a_plan_with_a_still_from_the_example_family_is_refused_for_a_scene_with_the_e
     ))
     .expect("сам по себе план верен: still допустим в видео");
 
-    let error = SceneRunPlan::of(&config.camera().scenarios.video_budget).expect_err("still в сцене — ошибка плана");
+    let error = SceneRunPlan::of(&config.camera().scenarios.video_budget, &RawSceneSection::default())
+        .expect_err("still в сцене — ошибка плана");
 
     assert!(error.to_string().contains("FR90"), "{error}");
 }

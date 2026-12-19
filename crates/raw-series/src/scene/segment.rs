@@ -112,8 +112,8 @@ pub enum SegmentOpening {
 /// Но пропуск должен быть назван: журнал телефона по этим кадрам запись вёл, а в сцене их нет. Слово причины в
 /// журнале — `stream_changed`, в сцене ту же причину несёт `opening.kind = stream_changed` сегмента.
 ///
-/// Номера камеры у принятых кадров идут подряд (камера не тратит номер на кадр, который не отдала), поэтому
-/// `count` обычно равен размаху `first_sequence..=last_sequence`. Больше размаха он быть не может: такое описание
+/// `count` обычно равен размаху `first_sequence..=last_sequence`, но бывает меньше: кадр, не дождавшийся ответа камеры
+/// до конца потока, номер получил, а в очередь рекордера не попал. Больше размаха он быть не может: такое описание
 /// отвергается ([`InvalidFramesNotRecorded::CountExceedsSpan`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FramesNotRecorded {
@@ -188,6 +188,22 @@ impl FramesNotRecorded {
             count,
             first_sequence,
             last_sequence: self.last_sequence,
+        })
+    }
+
+    /// Часть пропуска раньше кадра `before`; `None` — весь пропуск не раньше. Нужна, когда сцена кончается на потерянном
+    /// кадре `before`: выброшенные после него кадры в сцену уже не входили бы.
+    pub fn clipped_before(self, before: FrameSequence) -> Option<Self> {
+        let last_sequence = self.last_sequence.min(FrameSequence(before.0.checked_sub(1)?));
+        if last_sequence < self.first_sequence {
+            return None;
+        }
+        let span = (last_sequence.0 - self.first_sequence.0).saturating_add(1);
+        let count = NonZeroU64::new(span.min(self.count.get()))?;
+        Some(Self {
+            count,
+            first_sequence: self.first_sequence,
+            last_sequence,
         })
     }
 

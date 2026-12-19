@@ -156,6 +156,10 @@ pub enum BudgetAction {
     Zoom,
     /// Переворот на фронталку и обратно.
     FlipFront,
+    /// Тапом на сверхширик (`.6`) и обратно: камера закрывается и открывается, поток кончается (sim-04c).
+    LensTap,
+    /// Щипком на сверхширик и обратно: соседняя камера прогрета, обмен без остановки потока (sim-04c).
+    LensPinch,
     /// Тап по центру кадра: точка замера и фокуса (сессия 05 плана `flight-recorder`, FR41).
     MeteringTap,
     /// Долгий тап по точке замера: блокировка AE/AF. Подтверждается состоянием движка `Locked`.
@@ -183,7 +187,7 @@ impl BudgetAction {
     /// Прежние четыре действия (пауза, фото, зум, переворот) подтверждаются экраном и рендером.
     pub const fn is_camera_control(self) -> bool {
         match self {
-            Self::PauseResume | Self::Still | Self::Zoom | Self::FlipFront => false,
+            Self::PauseResume | Self::Still | Self::Zoom | Self::FlipFront | Self::LensTap | Self::LensPinch => false,
             Self::MeteringTap
             | Self::LockHold
             | Self::LockRelease
@@ -208,6 +212,8 @@ impl BudgetAction {
             | Self::Still
             | Self::Zoom
             | Self::FlipFront
+            | Self::LensTap
+            | Self::LensPinch
             | Self::MeteringTap
             | Self::LockHold
             | Self::EvShift
@@ -335,10 +341,6 @@ pub enum VideoBudgetPlanError {
          экран не принимает нажатия, и пауза, фото, зум и переворот не дойдут. Уберите одно из двух"
     )]
     ScreenPresentationWithActions,
-    #[error(
-        "video_budget: flip_front вместе с dual_cam = true не поддержан: в Dual-Cam задняя и фронтальная уже работают вместе"
-    )]
-    FlipFrontWithDualCam,
     /// Правило владельца 10.12.2026: `Horizon` в 4K доступен только до 30 к/с. Сценарий нажимает строки настоящих
     /// страниц, а страница такую строку не предлагает, поэтому подменять режим молча нельзя: план отвергается.
     #[error(
@@ -386,9 +388,6 @@ impl VideoBudgetPlan {
         }
         if self.suppresses_screen_presentation() && !self.actions.is_empty() {
             return Err(VideoBudgetPlanError::ScreenPresentationWithActions);
-        }
-        if self.dual_cam && self.actions.contains(&BudgetAction::FlipFront) {
-            return Err(VideoBudgetPlanError::FlipFrontWithDualCam);
         }
         // Формат и режим стабилизации плана обязаны быть совместимы по общему правилу видео (`video-contract`).
         let resolution = self.resolution.to_contract();

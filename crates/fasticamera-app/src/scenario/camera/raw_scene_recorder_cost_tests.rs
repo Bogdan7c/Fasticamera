@@ -65,6 +65,7 @@ fn phases_become_milliseconds_with_the_storage_split_from_the_rest_and_unmeasure
                 stage_frame: Some(summary(100, 8, 11, 30, 900)),
                 write_blob: Some(summary(100, 1, 2, 4, 120)),
                 wait_for_cell: None,
+                switch_stream: Some(summary(2, 40, 55, 55, 95)),
             },
             secondary: None,
             writer: WriterCosts {
@@ -91,6 +92,8 @@ fn phases_become_milliseconds_with_the_storage_split_from_the_rest_and_unmeasure
     assert_eq!(writer.audio_item, None, "фаза без замеров — не нуль");
     assert_eq!(cost.stages.main.write_blob.expect("капля").max_ms, 4.0);
     assert_eq!(cost.stages.main.wait_for_cell, None);
+    let switching = cost.stages.main.switch_stream.expect("две смены потока");
+    assert_eq!((switching.count, switching.max_ms), (2, 55.0));
     assert_eq!(cost.stages.secondary, None, "второго потока не было");
     assert_eq!(cost.stop_ms, 12.35, "округление до сотых мс");
     assert_eq!(cost.finish_ms, 480.0);
@@ -191,6 +194,7 @@ fn the_report_keys_are_exactly_the_ones_the_row_script_whitelists() {
                 stage_frame: Some(full),
                 write_blob: Some(full),
                 wait_for_cell: Some(full),
+                switch_stream: Some(full),
             },
             secondary: None,
             writer: WriterCosts {
@@ -215,7 +219,7 @@ fn the_report_keys_are_exactly_the_ones_the_row_script_whitelists() {
 
     assert_eq!(
         keys(&json["stages"]["main"]),
-        ["stage_frame", "wait_for_cell", "write_blob"]
+        ["stage_frame", "switch_stream", "wait_for_cell", "write_blob"]
     );
     assert_eq!(
         keys(&json["stages"]["writer"]),
@@ -237,6 +241,7 @@ fn the_report_keys_are_exactly_the_ones_the_row_script_whitelists() {
             "frames_without_full_result",
             "memory_rows_rejected",
             "sensor_samples_rejected",
+            "staging_cells_reallocated",
             "stream_changes"
         ]
     );

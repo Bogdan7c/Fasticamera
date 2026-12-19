@@ -49,6 +49,9 @@ pub enum ActionRecord {
         camera: StaticLabel,
     },
     CameraStreamInactive,
+    /// Приложение попросило собрать поток камеры заново при том же режиме (тумблер «RAW Scene» меняет способ чтения
+    /// кадров), и движок просьбу принял: пауза в кадрах рядом с этой записью объяснена.
+    CameraStreamRestart,
     FirstLiveFrame {
         facing: CameraFacing,
     },
@@ -138,6 +141,7 @@ impl ActionRecord {
             Self::Zoom { .. } => "zoom",
             Self::LensSwitched { .. } => "lens_switched",
             Self::CameraStreamInactive => "camera_stream_inactive",
+            Self::CameraStreamRestart => "camera_stream_restart",
             Self::FirstLiveFrame { .. } => "first_live_frame",
             Self::MeteringPoint { .. } => "metering_point",
             Self::MeteringPointReset => "metering_point_reset",

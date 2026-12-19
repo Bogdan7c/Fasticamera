@@ -13,8 +13,8 @@ use std::path::Path;
 
 use common::*;
 use raw_series::{
-    CameraLostFrames, ClosingFacts, DurableWrite, FrameIndex, FramesWriteMode, SeriesOutcome, SeriesReader,
-    SeriesTermination, SeriesWriteError, SeriesWriter, VerifyProblem, WriteAlignment, verify,
+    CameraLostFrames, ClosingFacts, DurableWrite, FrameIndex, FramesWriteMode, RegionRequest, SeriesOutcome,
+    SeriesReader, SeriesTermination, SeriesWriteError, SeriesWriter, VerifyProblem, WriteAlignment, verify,
 };
 
 const BLOCK: usize = 4096;
@@ -203,6 +203,50 @@ fn cell_made_for_weaker_alignment_is_rejected() {
     assert!(matches!(error, SeriesWriteError::StagedFrameRejected { .. }), "{error}");
     assert_eq!(block_series.frames_written(), 0);
     assert!(journal_lines(&aligned_dir.series_dir()).is_empty());
+}
+
+/// Ячейка другой раскладки после `adopt_cell` — полноценная ячейка новой: писатель её принимает, байты верные.
+#[test]
+fn an_adopted_cell_writes_frames_of_the_new_layout_and_forgets_the_old_frame() {
+    let small_dir = TestDir::new("staged-adopt-small");
+    let large_dir = TestDir::new("staged-adopt-large");
+    // Без выравнивания шаг записи равен размеру кадра, и две раскладки (буфер и буфер с вырезкой) честно разные.
+    let whole_only = start_with(
+        stream_passport(not_calibrated()),
+        vec![RegionRequest::whole_buffer("full")],
+        "adopt-small",
+    );
+    let small = SeriesWriter::create(&small_dir.series_dir(), whole_only).expect("серия");
+    let mut large = SeriesWriter::create(&large_dir.series_dir(), default_start("adopt-large")).expect("серия");
+    let (small_stager, large_stager) = (small.frame_stager(), large.frame_stager());
+    let growth = large_stager.record_bytes() - small_stager.record_bytes();
+    assert!(growth > 0, "раскладки теста обязаны отличаться шагом");
+
+    let mut cell = small_stager.new_cell_with_headroom(growth as usize);
+    small_stager
+        .stage_frame(&buffer_for(9), &mut cell)
+        .expect("прежний кадр");
+    let mut cell = large_stager.adopt_cell(cell).expect("помещается в запас");
+    assert!(cell.facts().is_none(), "кадр прежней раскладки не «готов» для новой");
+    large_stager
+        .stage_frame(&buffer_for(0), &mut cell)
+        .expect("кадр новой раскладки");
+    large.write_staged_frame(header_for(0), &cell).expect("писатель принял");
+    large.finish(closing()).expect("закрыть");
+    let mut reader = SeriesReader::open(&large_dir.series_dir()).expect("читается");
+    let frame = reader.read_frame(FrameIndex(0)).expect("кадр с проверкой CRC");
+    assert_eq!(frame.region("full").expect("full").bytes, buffer_for(0));
+    assert_eq!(
+        frame.region("center").expect("center").bytes,
+        expected_crop_bytes(&buffer_for(0))
+    );
+
+    // Без запаса ячейка не подходит и возвращается целой.
+    let mut tight = small_stager.new_cell();
+    small_stager.stage_frame(&buffer_for(1), &mut tight).expect("кадр");
+    let facts = tight.facts().expect("кадр готов");
+    let returned = large_stager.adopt_cell(tight).expect_err("шаг больше памяти");
+    assert_eq!(returned.facts(), Some(facts), "ячейка возвращена нетронутой");
 }
 
 #[test]

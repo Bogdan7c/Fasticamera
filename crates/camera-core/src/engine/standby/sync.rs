@@ -46,8 +46,9 @@ impl CameraEngine {
         if self.reconcile_is_blocked() {
             return;
         }
-        if self.is_rear_lens_locked_now() || self.dual_cam.is_requested() {
-            // При активном Lock Camera или Dual-Cam (66 + 33 + 33 > 100) не держим тёплую камеру.
+        if self.is_rear_lens_locked_now() || self.dual_cam.is_requested() || self.neighbours_must_stay_cold() {
+            // При активном Lock Camera или Dual-Cam (66 + 33 + 33 > 100) не держим тёплую камеру. Не держим и там, где
+            // второй поток отнимает у записи скорость накопителя (`StandbyPolicy`).
             self.close_standby_resources();
             return;
         }

@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use camera_contract::stream::TargetFrameRate;
 use raw_series_recorder::{SceneRecorderConfig, SceneRecorderConfigError};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -96,6 +97,10 @@ pub struct RawSceneSection {
     pub stream_rebuild_timeout_ms: u32,
     /// Шаг опроса потока при ожидании его пересборки, мс.
     pub stream_rebuild_poll_ms: u32,
+    /// До какой частоты камеры в сцене можно держать тёплой соседнюю камеру (щипок и колесо зума меняют объектив без
+    /// паузы). Выше — сосед холодный, и смена объектива даёт названный пропуск около 0,4 с (решение владельца
+    /// 19.12.2026): два RAW-потока на 60 к/с отнимают у накопителя скорость, и сцена обрывалась потерей рекордера.
+    pub warm_neighbour_up_to_fps: TargetFrameRate,
     /// Частота сырого звука сцены, Гц (платформа может открыть другую: в сцену идёт то, что открылось на деле).
     pub audio_sample_rate_hz: u32,
     /// Число каналов сырого звука сцены.
@@ -119,11 +124,21 @@ impl Default for RawSceneSection {
             readiness_refresh_ms: 5_000,
             stream_rebuild_timeout_ms: 4_000,
             stream_rebuild_poll_ms: 20,
+            warm_neighbour_up_to_fps: thirty_fps(),
             // Как у видео: 48 кГц, два канала, 24 бита с откатом на 16.
             audio_sample_rate_hz: 48_000,
             audio_channel_count: 2,
             audio_prefer_24bit: true,
         }
+    }
+}
+
+/// 30 к/с: на этой частоте сцена со щипком на телефоне проходит с запасом, на 60 — обрывалась в 3 попытках из 5.
+fn thirty_fps() -> TargetFrameRate {
+    const WARM_NEIGHBOUR_UP_TO_FPS: u32 = 30;
+    match TargetFrameRate::new(WARM_NEIGHBOUR_UP_TO_FPS) {
+        Ok(frame_rate) => frame_rate,
+        Err(error) => unreachable!("умолчание {WARM_NEIGHBOUR_UP_TO_FPS} к/с вне диапазона: {error}"),
     }
 }
 

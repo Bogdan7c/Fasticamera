@@ -24,9 +24,18 @@ use super::scene_fakes::{
     scenes_root, wait_until,
 };
 
+/// Открыта ли камера стенда. Пока закрыта, кадров нет — как на телефоне между концом старого потока и началом нового.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CameraDoor {
+    Open,
+    Closed,
+}
+
 /// Камера, которая сама отдаёт кадры в фоне, пока жив стенд (как настоящая).
 pub struct Feeder {
     stop: Arc<AtomicBool>,
+    /// Замок держится на каждый кадр: закрытие камеры не попадает посреди него.
+    door: Arc<Mutex<CameraDoor>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -34,14 +43,22 @@ impl Feeder {
     pub fn start(camera: Arc<CameraSide>, period: Duration) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
+        let door = Arc::new(Mutex::new(CameraDoor::Open));
+        let camera_door = Arc::clone(&door);
         let thread = std::thread::spawn(move || {
             while !stop_flag.load(Ordering::SeqCst) {
-                camera.offer_next_frame();
+                {
+                    let door = camera_door.lock().expect("дверь камеры");
+                    if *door == CameraDoor::Open {
+                        camera.offer_next_frame();
+                    }
+                }
                 std::thread::sleep(period);
             }
         });
         Self {
             stop,
+            door,
             thread: Some(thread),
         }
     }
@@ -185,6 +202,20 @@ impl ScenePlatformParts {
             .unwrap_or_default();
         directories.sort();
         directories
+    }
+
+    /// Поток камеры кончился, и нового пока нет: кадры не идут.
+    pub fn close_camera(&self) {
+        let mut door = self.feeder.door.lock().expect("дверь камеры");
+        *door = CameraDoor::Closed;
+        self.camera.end_stream();
+    }
+
+    /// Камера `name` начала новый поток, кадры снова идут.
+    pub fn open_camera(&self, name: &str) {
+        let mut door = self.feeder.door.lock().expect("дверь камеры");
+        self.camera.restart_stream(name);
+        *door = CameraDoor::Open;
     }
 
     /// Камера перестаёт отдавать кадры (стенд закрывается).

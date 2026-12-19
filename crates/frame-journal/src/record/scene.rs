@@ -6,14 +6,14 @@
 //! Поэтому номер сцены здесь — короткая строка фиксированной ёмкости [`SceneJournalId`], а не `String`.
 //!
 //! Кто что пишет: рекордер и приложение — `scene_started`, `scene_warm_up_ended`, `scene_frame_not_recorded`,
-//! `scene_frames_discarded`, `scene_ended`; владелец обработки в рендере — `memory_reset` по каждому владельцу памяти. Журнал словаря
+//! `scene_frames_discarded`, `scene_stream_changed`, `scene_stream_ended`, `scene_ended`; владелец обработки в рендере — `memory_reset` по каждому владельцу памяти. Журнал словаря
 //! версионируется (схема 2), поэтому закрытые списки причин и владельцев здесь уместны: продюсер переводит свои типы
 //! в эти слова у себя.
 
 use serde::Serialize;
 
-use super::InlineText;
 use super::event::EventRecord;
+use super::{CAMERA_ID_CAPACITY, InlineText};
 
 /// Сколько байт в номере сцены. Номер — имя каталога и файла журнала, обычно это метка времени (15–25 знаков);
 /// запас до 48 держит запись события в прежнем размере записи очереди.
@@ -96,6 +96,67 @@ pub enum SceneFrameNotRecordedReason {
     /// Поток камеры сменился, а кадры, лежавшие в очереди рекордера, выброшены. Сцена продолжается. То же слово несёт
     /// сегмент сцены, открытый сменой (`opening.kind = stream_changed`, `opening.frames_not_recorded_before`).
     StreamChanged,
+}
+
+/// Почему посреди сцены сменился поток (`scene_stream_changed.cause`). Слова те же, что у причины сегмента сцены
+/// (`opening.cause`): инструмент на ПК сверяет их один к одному.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneStreamChangeCause {
+    /// Камера другая: переворот или смена объектива.
+    CameraSwitched,
+    /// Камера та же, поток собран заново (смена частоты, восстановление после сбоя).
+    StreamRestarted,
+}
+
+/// Кадр на стыке потоков: номер и метка сенсора.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SceneFrameMark {
+    pub seq: u64,
+    pub sensor_ns: i64,
+}
+
+/// Смена потока посреди сцены: что было последним у прежнего и первым у нового.
+///
+/// Номера кадров у потока сквозные, поэтому номера между `last_seq` и `seq`, не названные событием
+/// `scene_frames_discarded`, — это кадры, не дождавшиеся ответа камеры: их не обработал и телефон. Метка нового потока
+/// может быть чуть раньше прежней: при обмене с тёплой камерой обе какое-то время снимали одновременно.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SceneStreamChange {
+    stream: SceneJournalStream,
+    cause: SceneStreamChangeCause,
+    /// Камера нового потока; `None` — её идентификатор не поместился в запись (такого у Camera2 не бывает).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    camera: Option<InlineText<CAMERA_ID_CAPACITY>>,
+    last_seq: u64,
+    last_sensor_ns: i64,
+    seq: u64,
+    sensor_ns: i64,
+    /// Сколько кадров очереди рекордера выброшено сменой (номера — в `scene_frames_discarded`).
+    discarded: u32,
+}
+
+impl SceneStreamChange {
+    /// `last` — последний записанный кадр прежнего потока, `first` — первый записанный кадр нового.
+    pub fn new(
+        stream: SceneJournalStream,
+        cause: SceneStreamChangeCause,
+        camera_id: &str,
+        last: SceneFrameMark,
+        first: SceneFrameMark,
+        discarded: u32,
+    ) -> Self {
+        Self {
+            stream,
+            cause,
+            camera: InlineText::new(camera_id).ok(),
+            last_seq: last.seq,
+            last_sensor_ns: last.sensor_ns,
+            seq: first.seq,
+            sensor_ns: first.sensor_ns,
+            discarded,
+        }
+    }
 }
 
 /// Почему сцена кончилась (`scene_ended.reason`). Слова повторяют конец сцены в манифесте (`outcome.ending.kind`)
@@ -196,6 +257,20 @@ impl EventRecord {
             last_seq,
             count,
             reason,
+        }
+    }
+
+    /// Посреди сцены сменился поток камеры; сцена продолжается.
+    pub fn scene_stream_changed(change: SceneStreamChange) -> Self {
+        Self::SceneStreamChanged(change)
+    }
+
+    /// Поток `stream` кончился и за срок не вернулся, сцена идёт без него; `last` — его последний записанный кадр.
+    pub fn scene_stream_ended(stream: SceneJournalStream, last: Option<SceneFrameMark>) -> Self {
+        Self::SceneStreamEnded {
+            stream,
+            last_seq: last.map(|mark| mark.seq),
+            last_sensor_ns: last.map(|mark| mark.sensor_ns),
         }
     }
 
@@ -310,6 +385,57 @@ mod tests {
             )),
             json!({"k": "event", "event": "scene_frames_discarded", "stream": "main", "first_seq": 40,
                    "last_seq": 42, "count": 3, "reason": "stream_changed"})
+        );
+    }
+
+    #[test]
+    fn a_stream_change_names_the_new_camera_and_both_sides_of_the_seam() {
+        let change = SceneStreamChange::new(
+            SceneJournalStream::Main,
+            SceneStreamChangeCause::CameraSwitched,
+            "1",
+            SceneFrameMark {
+                seq: 288,
+                sensor_ns: 5_000,
+            },
+            SceneFrameMark {
+                seq: 291,
+                sensor_ns: 9_000,
+            },
+            1,
+        );
+        assert_eq!(
+            as_json(EventRecord::scene_stream_changed(change)),
+            json!({"k": "event", "event": "scene_stream_changed", "stream": "main", "cause": "camera_switched",
+                   "camera": "1", "last_seq": 288, "last_sensor_ns": 5_000, "seq": 291, "sensor_ns": 9_000,
+                   "discarded": 1})
+        );
+        let restarted = SceneStreamChange {
+            cause: SceneStreamChangeCause::StreamRestarted,
+            ..change
+        };
+        assert_eq!(
+            as_json(EventRecord::scene_stream_changed(restarted))["cause"],
+            "stream_restarted"
+        );
+    }
+
+    #[test]
+    fn a_stream_that_never_came_back_names_its_last_frame_if_it_had_one() {
+        assert_eq!(
+            as_json(EventRecord::scene_stream_ended(
+                SceneJournalStream::Secondary,
+                Some(SceneFrameMark {
+                    seq: 120,
+                    sensor_ns: 7_000
+                })
+            )),
+            json!({"k": "event", "event": "scene_stream_ended", "stream": "secondary", "last_seq": 120,
+                   "last_sensor_ns": 7_000})
+        );
+        assert_eq!(
+            as_json(EventRecord::scene_stream_ended(SceneJournalStream::Secondary, None)),
+            json!({"k": "event", "event": "scene_stream_ended", "stream": "secondary"})
         );
     }
 
@@ -440,6 +566,16 @@ mod tests {
                 SceneFrameNotRecordedReason::StreamChanged,
             )
             .name(),
+            EventRecord::scene_stream_changed(SceneStreamChange::new(
+                SceneJournalStream::Main,
+                SceneStreamChangeCause::CameraSwitched,
+                "1",
+                SceneFrameMark { seq: 1, sensor_ns: 1 },
+                SceneFrameMark { seq: 2, sensor_ns: 2 },
+                0,
+            ))
+            .name(),
+            EventRecord::scene_stream_ended(SceneJournalStream::Secondary, None).name(),
             EventRecord::scene_ended(SceneEndReason::Stopped, None).name(),
             EventRecord::memory_reset(
                 SceneJournalStream::Main,
@@ -457,6 +593,8 @@ mod tests {
                 "scene_warm_up_ended",
                 "scene_frame_not_recorded",
                 "scene_frames_discarded",
+                "scene_stream_changed",
+                "scene_stream_ended",
                 "scene_ended",
                 "memory_reset"
             ]

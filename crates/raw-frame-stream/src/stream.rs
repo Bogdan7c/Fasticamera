@@ -45,7 +45,8 @@ use viewfinder_cell::CellTake;
 pub use viewfinder_cell::{OverflowedFrame, ViewfinderQueueState};
 
 pub use lossless::{
-    LosslessFrames, LosslessPoll, LosslessQueuePlan, ReceiveStopped, StreamInterruption, StreamInterruptionCause,
+    DiscardedFrames, LosslessFrames, LosslessPoll, LosslessQueuePlan, ReceiveStopped, StreamInterruption,
+    StreamInterruptionCause,
 };
 pub use standby::{StandbyBegin, StandbyPromotion};
 
@@ -268,6 +269,17 @@ impl RawFrameStream {
     pub fn shown_cpu_read(&self) -> Option<CpuRead> {
         self.hub
             .with_state(|state, _| state.active.then_some(state.shown_cpu_read))
+    }
+
+    /// Учтены ли в пуле ПОКАЗЫВАЕМОГО потока буферы всех подключённых очередей «ни одного молча»; `None` — потока нет.
+    ///
+    /// Пул считается один раз, при начале потока. Потребитель, подключённый позже, места в нём не получил: его очередь
+    /// отняла бы буферы у видоискателя и записи. `false` — потоку нужен перезапуск.
+    pub fn shown_pool_fits_lossless_queues(&self) -> Option<bool> {
+        self.hub.with_state(|state, _| {
+            let pool = state.active.then_some(state.reader_pool).flatten()?;
+            Some(pool.has_room_for_lossless(state.lossless.pool_slots()))
+        })
     }
 
     /// Паспорт показываемого потока (размер буфера, формат, частота); `None` — потока нет.

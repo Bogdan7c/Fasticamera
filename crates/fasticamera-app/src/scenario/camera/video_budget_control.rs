@@ -255,7 +255,12 @@ impl ControlRun {
             BudgetAction::WhitePhone => cmds.actions.push(ScreenAction::WhiteButtonLongPressed),
             BudgetAction::WhiteAuto => cmds.actions.push(ScreenAction::WhiteAutoTapped),
             BudgetAction::WhiteManual => cmds.actions.push(ScreenAction::WhiteLightSelected(MANUAL_WHITE_LIGHT)),
-            BudgetAction::PauseResume | BudgetAction::Still | BudgetAction::Zoom | BudgetAction::FlipFront => {
+            BudgetAction::PauseResume
+            | BudgetAction::Still
+            | BudgetAction::Zoom
+            | BudgetAction::FlipFront
+            | BudgetAction::LensTap
+            | BudgetAction::LensPinch => {
                 return ActionPoll::Fail(format!(
                     "внутренняя ошибка сценария: {:?} не действие управления кадром",
                     self.action
@@ -349,7 +354,12 @@ impl ControlRun {
                 view.white_origin == WhiteOrigin::Manual,
                 "движок держит белое рукой".to_owned(),
             ),
-            BudgetAction::PauseResume | BudgetAction::Still | BudgetAction::Zoom | BudgetAction::FlipFront => {
+            BudgetAction::PauseResume
+            | BudgetAction::Still
+            | BudgetAction::Zoom
+            | BudgetAction::FlipFront
+            | BudgetAction::LensTap
+            | BudgetAction::LensPinch => {
                 Confirmation::Refused(format!("{:?} не действие управления кадром", self.action))
             }
         }

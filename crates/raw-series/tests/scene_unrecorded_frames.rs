@@ -274,3 +274,36 @@ fn clipping_keeps_only_the_frames_from_the_scene_boundary() {
         "граница после пропуска: к сцене он не относится"
     );
 }
+
+#[test]
+fn a_gap_is_clipped_before_the_lost_frame_the_scene_ends_on() {
+    let gap = |count: u64, first: u64, last: u64| {
+        FramesNotRecorded::new(
+            std::num::NonZeroU64::new(count).expect("не ноль"),
+            FrameSequence(first),
+            FrameSequence(last),
+        )
+        .expect("пропуск")
+    };
+    let dropped = gap(5, 10, 14);
+
+    assert_eq!(
+        dropped.clipped_before(FrameSequence(20)),
+        Some(dropped),
+        "весь раньше потери"
+    );
+    assert_eq!(
+        dropped.clipped_before(FrameSequence(15)),
+        Some(dropped),
+        "потерян сразу следующий"
+    );
+    assert_eq!(
+        dropped.clipped_before(FrameSequence(12)),
+        Some(gap(2, 10, 11)),
+        "сам потерянный не входит"
+    );
+    assert_eq!(dropped.clipped_before(FrameSequence(10)), None);
+    assert_eq!(dropped.clipped_before(FrameSequence(0)), None);
+    // Номеров больше, чем кадров (сосед не дождался ответа камеры): число кадров не растёт.
+    assert_eq!(gap(2, 10, 14).clipped_before(FrameSequence(14)), Some(gap(2, 10, 13)));
+}

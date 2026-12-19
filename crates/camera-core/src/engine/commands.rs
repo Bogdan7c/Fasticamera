@@ -110,6 +110,7 @@ impl CameraEngine {
             }
             CameraCommand::SetOpticalStabilization { control } => self.decide_set_optical_stabilization(*control),
             CameraCommand::SetVideoLensLock { policy } => self.decide_set_video_lens_lock(*policy),
+            CameraCommand::SetStandbyPolicy { policy } => self.decide_set_standby_policy(*policy),
             CameraCommand::SetDualCam { request } => self.decide_set_dual_cam(*request),
             CameraCommand::Close => self.decide_close(),
             CameraCommand::EnterBackground => self.decide_enter_background(),
@@ -140,6 +141,7 @@ impl CameraEngine {
             | CameraCommand::SetVideoRecordingActivity { .. }
             | CameraCommand::SetOpticalStabilization { .. }
             | CameraCommand::SetVideoLensLock { .. }
+            | CameraCommand::SetStandbyPolicy { .. }
             | CameraCommand::SetDualCam { .. }
             | CameraCommand::SetWhiteResumeRule { .. }
             | CameraCommand::SetWhiteFollowSpeed { .. }
@@ -323,6 +325,8 @@ impl CameraEngine {
             }
             CameraCommand::SetVideoRecordingActivity { .. } => self.apply_video_recording_activity(now),
             CameraCommand::SetVideoLensLock { .. } => self.apply_video_lens_lock(now),
+            // Закрыть тёплые или поднять их снова решает сверка: правило у неё одно на все случаи.
+            CameraCommand::SetStandbyPolicy { .. } => self.reconcile(now),
             CameraCommand::SetDualCam { .. } => self.apply_set_dual_cam(now),
             CameraCommand::Close => self.apply_close(),
             CameraCommand::EnterBackground => self.apply_enter_background(),

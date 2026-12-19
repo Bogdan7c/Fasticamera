@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use super::arming_pool::StreamChange;
-use crate::scene_platform::{EnsureOutcome, RawSceneStreamPort};
+use crate::scene_platform::{EnsureOutcome, RawSceneStreamPort, ReconcileOutcome};
 
 const LOG_TARGET: &str = "fasticamera::video_arming";
 
@@ -20,6 +20,18 @@ pub(super) struct SceneStreamGate {
 impl SceneStreamGate {
     pub(super) fn connect(&mut self, port: Arc<dyn RawSceneStreamPort>) {
         self.port = Some(port);
+    }
+
+    /// Сцена кончилась: сверяет поток с тумблером и, если он собран иначе, просит пересборку, не дожидаясь её.
+    pub(super) fn settle_after_scene(&self) {
+        let Some(port) = &self.port else { return };
+        match port.reconcile() {
+            ReconcileOutcome::AlreadyMatches | ReconcileOutcome::RestartRequested => {}
+            // Следующая сцена откажет в старте понятной причиной, а взвод или закрытие настроек сверит поток снова.
+            ReconcileOutcome::RestartNotPossible(refused) => {
+                tracing::warn!(target: LOG_TARGET, ?refused, "поток камеры после сцены не пересобран под тумблер RAW Scene");
+            }
+        }
     }
 
     /// Что стало с потоком, режим которого взвод уже признал нужным.
@@ -47,7 +59,7 @@ mod tests {
     use settings_contract::RawSceneSwitch;
 
     use super::*;
-    use crate::scene_platform::{ReconcileOutcome, RestartRequest};
+    use crate::scene_platform::RestartRequest;
 
     struct ScriptedPort(EnsureOutcome, Mutex<usize>);
 

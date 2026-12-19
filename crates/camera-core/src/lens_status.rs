@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use camera_contract::availability::CameraUnavailableReason;
 use camera_contract::ids::{CameraId, LensFacing, LensRole};
-use camera_contract::zoom::{LensIntent, VideoLensLockPolicy, ZoomCatalog};
+use camera_contract::zoom::{LensIntent, StandbyPolicy, VideoLensLockPolicy, ZoomCatalog};
 use serde::Serialize;
 
 use crate::backend::ConfigureFailure;
@@ -105,6 +105,8 @@ pub struct LensStatus {
     pub video_lens_lock: VideoLensLockPolicy,
     /// Действует ли прямо сейчас блокировка смены заднего объектива (`recording == Active && LockRearLens`).
     pub rear_lens_locked: bool,
+    /// Когда соседнюю камеру можно держать тёплой (RAW-сцена на высокой частоте это ограничивает).
+    pub standby_policy: StandbyPolicy,
 }
 
 impl LensStatus {
@@ -120,6 +122,7 @@ impl LensStatus {
             standby: StandbyStatus::default(),
             video_lens_lock: VideoLensLockPolicy::Unlocked,
             rear_lens_locked: false,
+            standby_policy: StandbyPolicy::Unrestricted,
         }
     }
 }

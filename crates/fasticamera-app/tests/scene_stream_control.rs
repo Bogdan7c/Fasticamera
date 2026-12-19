@@ -301,6 +301,67 @@ fn a_toggle_turned_off_during_a_scene_leaves_no_consumer_behind() {
     assert_eq!(engine.last_start().pool.lossless, 0, "очередь не держит буферы камеры");
 }
 
+/// Тумблер выключили посреди сцены, и камеру перевернули: новый поток обязан остаться читаемым и с местом под очередь,
+/// иначе продолжать сцену было бы не на чем. Желание вступает в силу, когда сцена кончилась.
+#[test]
+fn a_toggle_turned_off_during_a_scene_does_not_take_the_next_stream_away_from_it() {
+    let rig = Rig::new();
+    let engine = rig.engine();
+    rig.control.set_wanted(RawSceneSwitch::On);
+    rig.control.reconcile();
+    let input = rig.control.take_input(SceneStream::Main).expect("вход потока");
+
+    rig.control.set_wanted(RawSceneSwitch::Off);
+    engine.request_restart(); // переворот посреди сцены: камера начинает новый поток
+
+    let during_scene = engine.last_start();
+    assert_eq!(
+        during_scene.cpu_read,
+        CpuRead::Enabled,
+        "сцена ещё идёт: кадры нужны процессору"
+    );
+    assert!(during_scene.pool.lossless > 0, "и очередь рекордера учтена в пуле");
+
+    drop(input);
+    rig.control.attach_fresh_consumer(SceneStream::Main);
+    assert_eq!(rig.control.reconcile(), ReconcileOutcome::RestartRequested);
+    let after_scene = engine.last_start();
+    assert_eq!(
+        after_scene.cpu_read,
+        CpuRead::Disabled,
+        "сцены нет, тумблер выключен: поток «как сегодня»"
+    );
+    assert_eq!(after_scene.pool.lossless, 0);
+}
+
+/// Стоп и сразу переворот: поток начался, когда прежний потребитель уже уничтожен, а свежий ещё не подключён. Такой
+/// поток собран без буферов под очередь, и выдать его за готовый нельзя.
+#[test]
+fn a_stream_started_between_two_consumers_is_not_ready_and_gets_rebuilt() {
+    let rig = Rig::new();
+    let engine = rig.engine();
+    rig.control.set_wanted(RawSceneSwitch::On);
+    rig.control.reconcile();
+    let input = rig.control.take_input(SceneStream::Main).expect("вход потока");
+
+    drop(input);
+    engine.request_restart(); // переворот до того, как служба вернула потоку потребителя
+    assert_eq!(engine.last_start().pool.lossless, 0, "очереди в этот миг не было");
+    rig.control.attach_fresh_consumer(SceneStream::Main);
+
+    assert_eq!(
+        rig.control.availability(SceneStream::Main),
+        StreamAvailability::QueueNotInPool
+    );
+    assert!(matches!(
+        rig.control.take_input(SceneStream::Main),
+        Err(StreamHandoverRefusal::NotReady(StreamAvailability::QueueNotInPool))
+    ));
+    assert_eq!(rig.control.reconcile(), ReconcileOutcome::RestartRequested);
+    assert_eq!(rig.control.availability(SceneStream::Main), StreamAvailability::Ready);
+    assert_eq!(rig.control.reconcile(), ReconcileOutcome::AlreadyMatches);
+}
+
 #[test]
 fn the_two_sides_are_independent_and_a_missing_stream_is_not_a_failure() {
     let rig = Rig::new();

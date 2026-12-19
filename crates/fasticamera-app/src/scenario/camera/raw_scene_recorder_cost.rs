@@ -52,6 +52,9 @@ pub struct StageCostMs {
     /// Ожидание свободной ячейки: не пусто только когда накопитель не успевал.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait_for_cell: Option<PhaseMs>,
+    /// Смена потока посреди сцены (переворот, объектив): один замер на смену; нет смен — нет и поля.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub switch_stream: Option<PhaseMs>,
 }
 
 impl StageCostMs {
@@ -60,6 +63,7 @@ impl StageCostMs {
             stage_frame: costs.stage_frame.map(PhaseMs::of),
             write_blob: costs.write_blob.map(PhaseMs::of),
             wait_for_cell: costs.wait_for_cell.map(PhaseMs::of),
+            switch_stream: costs.switch_stream.map(PhaseMs::of),
         }
     }
 }
@@ -182,6 +186,7 @@ pub struct RecorderCountersReport {
     pub frames_dropped_while_paused: u64,
     pub frames_discarded_on_stream_change: u64,
     pub stream_changes: u64,
+    pub staging_cells_reallocated: u64,
     pub sensor_samples_rejected: u64,
     pub audio_items_rejected: u64,
     pub memory_rows_rejected: u64,
@@ -215,6 +220,7 @@ impl RecorderCostReport {
                 frames_dropped_while_paused: counters.frames_dropped_while_paused,
                 frames_discarded_on_stream_change: counters.frames_discarded_on_stream_change,
                 stream_changes: counters.stream_changes,
+                staging_cells_reallocated: counters.staging_cells_reallocated,
                 sensor_samples_rejected: counters.sensor_samples_rejected,
                 audio_items_rejected: counters.audio_items_rejected,
                 memory_rows_rejected: counters.memory_rows_rejected,

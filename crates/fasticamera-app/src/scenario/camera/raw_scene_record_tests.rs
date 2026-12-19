@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use render_loop::viewfinder::VideoPathPhase;
 
 use super::super::raw_scene_test_support::ScenesRoot;
+use super::super::video_budget_actions::ActionRules;
 use super::super::video_ui_smoke_test_support::{armed_obs, obs, probe};
 use super::*;
 use crate::camera_screen_recorder_phase::VideoRecorderPhase;
@@ -18,6 +19,7 @@ fn plan(actions: &[BudgetAction]) -> SceneRunPlan {
         duration: DURATION,
         pre_record: Duration::ZERO,
         actions: actions.to_vec(),
+        action_rules: ActionRules::default(),
         skipped: Vec::new(),
     }
 }

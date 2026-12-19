@@ -384,6 +384,8 @@ pub fn worst_measurement() -> RecordingMeasurement {
         BudgetAction::Still,
         BudgetAction::Zoom,
         BudgetAction::FlipFront,
+        BudgetAction::LensTap,
+        BudgetAction::LensPinch,
         BudgetAction::MeteringTap,
         BudgetAction::LockHold,
         BudgetAction::LockRelease,

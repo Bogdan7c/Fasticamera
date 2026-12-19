@@ -4,12 +4,17 @@
 //! настоящий рекордер сцены на накопителе. Подставные только камера (кадры с известными байтами), связь с рендером,
 //! датчики, микрофон и платформа видео. Тумблер «RAW Scene» включается настройкой, как у человека.
 
+use camera_contract::ids::LensFacing;
+use camera_contract::stream::TargetFrameRate;
+use camera_contract::zoom::StandbyPolicy;
 use camera_screen::modes::CaptureMode;
 use camera_screen::{ScreenAction, VideoAlert};
 use fasticamera::camera_screen_source::{ModeKind, ShutterActivity};
 use fasticamera::video_control::AppPresence;
 use raw_series::scene::{SceneCompletion, SceneEnding, SceneReader, SceneStream, verify_scene};
-use settings_contract::{RawSceneSwitch, SettingChange};
+use settings_contract::{LockCameraSetting, RawSceneSwitch, SettingChange};
+use shell_contract::clock::MonotonicNanos;
+use video_contract::DualCamToggle;
 
 use super::scene_fakes::RenderScript;
 use super::scene_parts::{JournalMode, ScenePlatformParts};
@@ -196,6 +201,89 @@ fn scene_that_cannot_start_shows_one_banner_leaves_no_video_and_no_directory() {
     });
     stand.tap(shutter);
     assert_eq!(stand.report().state.shutter_activity, ShutterActivity::Idle);
+}
+
+/// Для движка камеры сцена — такая же запись, как видео (решение владельца 19.12.2026): `Lock Camera` держит задний
+/// объектив, пересборка потока посреди сцены запрещена, а после любого конца сцены движок снова свободен.
+#[test]
+fn the_camera_engine_treats_a_scene_as_a_recording_and_is_released_after_every_end() {
+    let (mut stand, parts) = scene_stand("screen-engine-activity", |_| {});
+    stand.store.apply(SettingChange::VideoLockCamera(LockCameraSetting::On));
+    stand.ui_frames(4);
+    let shutter = stand.shutter_center_pt();
+    let wait = std::time::Duration::from_secs(5);
+    let locked = |stand: &ScreenStand| stand.handle.status().lens.rear_lens_locked;
+    assert!(!locked(&stand), "до сцены объектив свободен");
+
+    stand.tap(shutter);
+    stand.pump_until("сцена пошла", |s| s.report().state.video_recorder_recording);
+    stand
+        .handle
+        .wait_until_status(wait, |status| status.lens.rear_lens_locked)
+        .expect("Lock Camera действует и в сцене");
+    let thirty = TargetFrameRate::new(30).expect("30 к/с");
+    assert_eq!(
+        stand.handle.status().lens.standby_policy,
+        StandbyPolicy::UpToFrameRate(thirty),
+        "в сцене соседняя камера греется только до 30 к/с"
+    );
+    let restarts_before = stand.handle.status().counters.stream_restarts;
+    stand.handle.restart_stream().expect("команда принята очередью");
+    stand.tap(shutter);
+    stand
+        .handle
+        .wait_until_status(wait, |status| {
+            !status.lens.rear_lens_locked && status.lens.standby_policy == StandbyPolicy::Unrestricted
+        })
+        .expect("после стопа объектив свободен, соседнюю камеру снова можно греть");
+    assert_eq!(
+        stand.handle.status().counters.stream_restarts,
+        restarts_before,
+        "поток посреди сцены не пересобирался"
+    );
+
+    // Отказ старта тоже освобождает движок.
+    parts.render.script([RenderScript::Refused("видеопуть не взведён")]);
+    stand.tap(shutter);
+    stand.pump_until("плашка «сцена не началась»", |s| {
+        matches!(s.banner(), Some((_, VideoAlert::RawSceneNotStarted)))
+    });
+    stand
+        .handle
+        .wait_until_status(wait, |status| {
+            !status.lens.rear_lens_locked && status.lens.standby_policy == StandbyPolicy::Unrestricted
+        })
+        .expect("после отказа старта ограничения сцены сняты");
+}
+
+/// Dual-Cam включён, а в кадре фронтальная: второго потока нет (фронтальная не бывает и основной, и второй), и сцена
+/// снимается одной камерой. На задней отсутствующая вторая камера — честный отказ старта.
+#[test]
+fn with_dual_cam_on_the_front_camera_records_a_scene_alone() {
+    let (mut stand, parts) = scene_stand("screen-dual-front", |_| {});
+    stand.send_action(ScreenAction::DualCamToggled(DualCamToggle::On));
+    stand.ui_frames(4);
+    let shutter = stand.shutter_center_pt();
+    stand.tap(shutter);
+    stand.pump_until(
+        "без второго потока старт на задней отказан",
+        |s| matches!(s.banner(), Some((_, VideoAlert::RawSceneNotStarted))),
+    );
+    assert!(parts.scene_directories().is_empty());
+
+    stand.send_action(ScreenAction::FlipCameraRequested {
+        at: MonotonicNanos::from_nanos(1_000_000_000),
+    });
+    stand.pump_until("камера перевёрнута", |s| {
+        s.report().state.zoom.facing == LensFacing::Front
+    });
+    stand.ui_frames(4);
+    stand.tap(shutter);
+    stand.pump_until("сцена пошла на фронтальной", |s| {
+        s.report().state.video_recorder_recording
+    });
+    stand.tap(shutter);
+    assert_eq!(parts.scene_directories().len(), 1);
 }
 
 #[test]

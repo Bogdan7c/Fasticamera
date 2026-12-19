@@ -14,7 +14,8 @@ use raw_frame_stream::{
 use shell_contract::sync_fence::GpuWaitFence;
 
 use super::camera::{
-    BufferRegistry, CameraFrame, FakeFullResult, bytes_of_frame, capture_details_of, full_result_bytes, stream_passport,
+    BufferRegistry, CameraFrame, FakeFullResult, buffer_size_of, bytes_of_frame, capture_details_of, full_result_bytes,
+    stream_passport,
 };
 use super::ports::{FakeFrameBytes, ReadGate};
 use raw_series_recorder::FrameBytesPort;
@@ -121,7 +122,12 @@ impl CameraSide {
     }
 
     pub fn bytes_of(&self, frame: u64) -> Vec<u8> {
-        bytes_of_frame(frame, self.salt)
+        self.bytes_from(frame, self.name)
+    }
+
+    /// Байты кадра, который отдала камера `camera` (у разных камер кадр разного размера).
+    pub fn bytes_from(&self, frame: u64, camera: &str) -> Vec<u8> {
+        bytes_of_frame(frame, self.salt, buffer_size_of(camera).height)
     }
 
     pub fn full_result_of(&self, frame: u64) -> Vec<u8> {
@@ -131,7 +137,13 @@ impl CameraSide {
     /// Камера отдаёт следующий кадр (с метаданными и, если положено, с полным ответом). Возвращает его номер.
     pub fn offer_next_frame(&self) -> u64 {
         let frame = self.offered.fetch_add(1, Ordering::SeqCst);
-        let payload = Arc::new(self.bytes_of(frame));
+        let camera = self
+            .passport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .camera
+            .clone();
+        let payload = Arc::new(self.bytes_from(frame, camera.as_str()));
         self.registry.register(&payload);
         let now = Instant::now();
         let epoch = *self.epoch.lock().unwrap_or_else(PoisonError::into_inner);

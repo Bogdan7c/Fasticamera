@@ -73,6 +73,36 @@ fn completed_lens_switch_lands_in_the_journal_with_the_new_camera() {
     );
 }
 
+/// Пересборка потока по просьбе приложения (тумблер «RAW Scene») оставляет в кадрах паузу: журнал называет её причину.
+/// Отказанная просьба паузы не даёт и записи не оставляет.
+#[test]
+fn an_accepted_stream_restart_lands_in_the_journal_and_a_refused_one_does_not() {
+    let probe = JournalProbe::enabled();
+    let path = started_path(probe.start_recording());
+    let mut lens = LensRig::streaming_on_wide_with_journal(probe.sink());
+
+    lens.rig.send(CameraCommand::SetVideoRecordingActivity {
+        activity: camera_contract::flash::VideoRecordingActivity::Active,
+    });
+    let refused = lens.rig.send(CameraCommand::RestartStream);
+    lens.rig.send(CameraCommand::SetVideoRecordingActivity {
+        activity: camera_contract::flash::VideoRecordingActivity::Inactive,
+    });
+    let accepted = lens.rig.send(CameraCommand::RestartStream);
+    let lines = probe.finish(&path);
+
+    assert_eq!(
+        refused,
+        CommandOutcome::InvalidState(crate::command::InvalidStateReason::RestartForbiddenDuringRecording)
+    );
+    assert_eq!(accepted, CommandOutcome::Accepted);
+    assert_eq!(
+        records_with(&lines, "action", "action", "camera_stream_restart").len(),
+        1,
+        "одна принятая пересборка — одна запись: {lines:?}"
+    );
+}
+
 #[test]
 fn return_to_the_same_lens_after_a_failed_switch_is_not_a_lens_switch() {
     let probe = JournalProbe::enabled();

@@ -8,14 +8,25 @@
     scene_frame_not_recorded  рекордер не записал кадр потока ``stream`` (``queue_overflow`` | ``buffer_read_failed``): это
                               конец сцены
     scene_frames_discarded    смена потока (объектив, перезапуск) выбросила принятые кадры потока ``stream``: номера
-                              ``first_seq``..``last_seq``, их число ``count``, причина ``stream_changed``; сцена продолжается
+                              ``first_seq``..``last_seq``, их число ``count``, причина ``stream_changed``; сцена продолжается.
+                              Исключение: рекордер уже потерял кадр, а смена потока выбросила кадры до него, — тогда за
+                              событием сразу идёт ``scene_ended`` (``recorder_lost``), смены и сегмента нет
+    scene_stream_changed      посреди сцены сменился поток камеры (переворот, объектив, пересборка сессии), сцена продолжается:
+                              ``stream``, ``cause`` (``camera_switched`` | ``stream_restarted``), новая ``camera``, последний
+                              записанный кадр прежнего потока (``last_seq``, ``last_sensor_ns``), первый нового (``seq``,
+                              ``sensor_ns``), ``discarded`` — сколько кадров очереди выброшено (их номера названы
+                              ``scene_frames_discarded`` прямо перед этим событием, если сцена продолжилась); разбор — ``flight_recorder_scene_switch``
+    scene_stream_ended        поток второй камеры (Dual-Cam) кончился и за срок не вернулся, сцена идёт одной основной
+                              (``last_seq``/``last_sensor_ns`` может не быть: второй поток не дал кадров); вернётся камера —
+                              придёт ``scene_stream_changed`` с ``stream = secondary``
     scene_ended               причина конца (``reason``) и последний записанный кадр (``last_seq``)
     memory_reset              память алгоритма (``owner``) сброшена на старте сцены (``cause = scene_start``)
 
 Аномалии: ``scene_frame_not_recorded`` (всегда) и ``scene_ended`` с причиной из ``ABNORMAL_END_REASONS``. Остальные события
 сцены — штатные: они только описывают сцену в ``summary`` и аномалиями не считаются. В том числе ``scene_frames_discarded``:
 смена объектива — нормальная часть сцены, выброшенные при ней кадры названы явно (``summary``, ``scene-reconcile``), но это
-не поломка записи.
+не поломка записи. То же ``scene_stream_changed`` и ``scene_stream_ended``: пауза между кадрами на смене камеры и номера кадров, не
+дождавшиеся ответа камеры, называются в ``summary``; пауза на стыке не даёт ``seq_gap`` и ``sensor_gap`` (``flight_recorder_scene_switch``).
 
 Потеря кадра камерой (``frame_lost``) — отдельное событие и отдельная аномалия: «камера не отдала кадр» и «рекордер не
 записал отданный» — разные причины (E68).
@@ -31,12 +42,25 @@ EVENT_STARTED = "scene_started"
 EVENT_WARM_UP_ENDED = "scene_warm_up_ended"
 EVENT_FRAME_NOT_RECORDED = "scene_frame_not_recorded"
 EVENT_FRAMES_DISCARDED = "scene_frames_discarded"
+EVENT_STREAM_CHANGED = "scene_stream_changed"
+EVENT_STREAM_ENDED = "scene_stream_ended"
 EVENT_ENDED = "scene_ended"
 EVENT_MEMORY_RESET = "memory_reset"
 
 # События сцены целиком: общий разбор событий их отдельными аномалиями не печатает (иначе штатный старт сцены был бы
 # «аномалией»); свои проверки — ``find_scene_anomalies``.
-SCENE_EVENT_NAMES = frozenset({EVENT_STARTED, EVENT_WARM_UP_ENDED, EVENT_FRAME_NOT_RECORDED, EVENT_FRAMES_DISCARDED, EVENT_ENDED, EVENT_MEMORY_RESET})
+SCENE_EVENT_NAMES = frozenset(
+    {
+        EVENT_STARTED,
+        EVENT_WARM_UP_ENDED,
+        EVENT_FRAME_NOT_RECORDED,
+        EVENT_FRAMES_DISCARDED,
+        EVENT_STREAM_CHANGED,
+        EVENT_STREAM_ENDED,
+        EVENT_ENDED,
+        EVENT_MEMORY_RESET,
+    }
+)
 
 # Причины конца сцены, которые не штатны: сцена кончилась не потому, что её остановили, достигнут предел объёма или
 # приложение ушло в фон. Остальные причины (``stopped``, ``size_limit``, ``app_paused``) — обычный конец.
@@ -92,11 +116,28 @@ def scene_summary(journal: Journal) -> dict | None:
                 "last_seq": int_field(record, "last_seq"),
                 "count": int_field(record, "count"),
                 "reason": str_field(record, "reason"),
+                "scene_continued": not scene_ended_on_discarded(journal, record),
             }
             for record in discarded
         ],
         "memory_resets": dict(sorted(resets.items())),
     }
+
+
+def scene_ended_on_discarded(journal: Journal, gap: dict) -> bool:
+    """Сцена кончилась на этих выброшенных кадрах (``gap`` — событие ``scene_frames_discarded``): рекордер потерял кадр позже
+    них, а нового потока в сцене уже нет. Последний записанный кадр основного потока тогда раньше выброшенных."""
+    ended = first_scene_event(journal, EVENT_ENDED)
+    first, last, stream = int_field(gap, "first_seq"), int_field(gap, "last_seq"), stream_of(gap)
+    if ended is None or str_field(ended, "reason") != "recorder_lost" or first is None or last is None:
+        return False
+
+    def later_than_gap(name: str) -> bool:
+        return any(stream_of(record) == stream and (int_field(record, "seq") or 0) > last for record in scene_events(journal, name))
+
+    last_recorded = int_field(ended, "last_seq")
+    recorded_after = stream == DEFAULT_STREAM and last_recorded is not None and last_recorded > first
+    return later_than_gap(EVENT_FRAME_NOT_RECORDED) and not later_than_gap(EVENT_STREAM_CHANGED) and not recorded_after
 
 
 def render_scene_lines(scene: dict | None) -> list[str]:
@@ -125,7 +166,7 @@ def render_scene_lines(scene: dict | None) -> list[str]:
     for gap in scene["frames_discarded"]:
         lines.append(
             f"  Смена потока выбросила {gap['count']} кадров seq={gap['first_seq']}..{gap['last_seq']} (поток {gap['stream']}): "
-            f"{gap['reason']}; сцена продолжается"
+            f"{gap['reason']}; {'сцена продолжается' if gap['scene_continued'] else 'дальше сцены нет: её кончила потеря кадра'}"
         )
     if scene["memory_resets"]:
         owners = ", ".join(f"{owner}={count}" for owner, count in scene["memory_resets"].items())

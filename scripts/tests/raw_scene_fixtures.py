@@ -86,7 +86,7 @@ def lock_cost() -> dict:
 
 def recorder_cost(sensor_count: int = 3, secondary: bool = False) -> dict:
     """Цена рекордера: стадии, запись на накопитель отдельно от прочей работы писателя, датчики, счётчики."""
-    stage = {"stage_frame": phase(8.0), "write_blob": phase(1.0), "wait_for_cell": phase(0.2, 12)}
+    stage = {"stage_frame": phase(8.0), "write_blob": phase(1.0), "wait_for_cell": phase(0.2, 12), "switch_stream": phase(45.0, 2)}
     kinds = ["gyroscope", "accelerometer", "gravity", "light", "magnetometer", "pressure"]
     sensors = [
         {
@@ -121,6 +121,7 @@ def recorder_cost(sensor_count: int = 3, secondary: bool = False) -> dict:
             "frames_dropped_while_paused": 0,
             "frames_discarded_on_stream_change": 0,
             "stream_changes": 0,
+            "staging_cells_reallocated": 0,
             "sensor_samples_rejected": 1,
             "audio_items_rejected": 0,
             "memory_rows_rejected": 0,

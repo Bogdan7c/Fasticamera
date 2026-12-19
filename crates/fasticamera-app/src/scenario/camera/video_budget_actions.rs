@@ -1,5 +1,5 @@
 //! Действия сценария `video-budget` ВО ВРЕМЯ записи: пауза с продолжением, фото из записи, зум до `2×`, переворот на
-//! фронталку и обратно.
+//! фронталку и обратно. Смена объектива — в `video_budget_lens`, управление кадром — в `video_budget_control`.
 //!
 //! Две части:
 //! * [`schedule_of`] — когда начинать каждое действие: моменты распределяются по длительности сами, `k`-е из `n`
@@ -14,6 +14,7 @@ use camera_contract::ids::LensFacing;
 use camera_screen::ScreenAction;
 
 use super::video_budget_control::ControlRun;
+use super::video_budget_lens::{LensRun, NeighbourCamera};
 use super::video_ui_smoke_obs::TickObs;
 use super::video_ui_smoke_steps::{Cmds, zoom_reached};
 use super::video_ui_smoke_steps_record::{FRONT_HOLD, ZOOM_TARGET_RATIO};
@@ -141,30 +142,55 @@ pub struct ActionRun {
     zoom_target_milli: u32,
     /// Исполнение действия управления кадром (тап, блокировка, EV, ручная экспозиция, белое); `None` у прежних четырёх.
     control: Option<ControlRun>,
+    /// Исполнение смены объектива; `None` у остальных действий.
+    lens: Option<LensRun>,
     /// Чем подтверждается пауза (у видео и у RAW-сцены разное).
     pause_proof: PauseProof,
+    /// Сколько держать фронтальную при перевороте.
+    front_hold: Duration,
+}
+
+/// Что в исполнении действий зависит от плана прогона.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionRules {
+    /// Сколько держать фронтальную при перевороте.
+    pub front_hold: Duration,
+    /// Какой должна быть соседняя камера во время щипка.
+    pub neighbour: NeighbourCamera,
+}
+
+impl Default for ActionRules {
+    /// Видео и сцены на обычной частоте.
+    fn default() -> Self {
+        Self {
+            front_hold: FRONT_HOLD,
+            neighbour: NeighbourCamera::Warm,
+        }
+    }
 }
 
 impl ActionRun {
     /// Действие в записи видео.
     pub fn new(action: BudgetAction) -> Self {
-        Self::with_pause_proof(action, PauseProof::ShutterAndRenderProbe)
+        Self::build(action, PauseProof::ShutterAndRenderProbe, ActionRules::default())
     }
 
-    /// Действие в записи RAW-сцены: пауза подтверждается фазой рекордера, а не рендером.
-    pub fn for_scene(action: BudgetAction) -> Self {
-        Self::with_pause_proof(action, PauseProof::ShutterAndRecorderPhase)
+    /// Действие в записи RAW-сцены: пауза подтверждается фазой рекордера, а не рендером; правила даёт план сцены.
+    pub fn for_scene(action: BudgetAction, rules: ActionRules) -> Self {
+        Self::build(action, PauseProof::ShutterAndRecorderPhase, rules)
     }
 
-    fn with_pause_proof(action: BudgetAction, pause_proof: PauseProof) -> Self {
+    fn build(action: BudgetAction, pause_proof: PauseProof, rules: ActionRules) -> Self {
         Self {
             pause_proof,
+            front_hold: rules.front_hold,
             action,
             phase: Phase::Begin,
             stills_before: 0,
             zoom_before_milli: 0,
             zoom_target_milli: 0,
             control: action.is_camera_control().then(|| ControlRun::new(action)),
+            lens: LensRun::for_action(action, rules.neighbour),
         }
     }
 
@@ -180,6 +206,9 @@ impl ActionRun {
     fn phase_name(&self) -> &'static str {
         if let Some(control) = &self.control {
             return control.phase_name();
+        }
+        if let Some(lens) = &self.lens {
+            return lens.phase_name();
         }
         match self.phase {
             Phase::Begin => "Begin",
@@ -208,6 +237,10 @@ impl ActionRun {
             BudgetAction::Still => self.poll_still(obs, cmds),
             BudgetAction::Zoom => self.poll_zoom(obs, cmds),
             BudgetAction::FlipFront => self.poll_flip(obs, cmds),
+            BudgetAction::LensTap | BudgetAction::LensPinch => match self.lens.as_mut() {
+                Some(lens) => lens.poll(obs, cmds),
+                None => ActionPoll::Fail("внутренняя ошибка сценария: у смены объектива нет исполнителя".to_owned()),
+            },
             BudgetAction::MeteringTap
             | BudgetAction::LockHold
             | BudgetAction::LockRelease
@@ -335,7 +368,7 @@ impl ActionRun {
                 }
             }
             Phase::FrontHeld { since } => {
-                if obs.now.saturating_duration_since(since) >= FRONT_HOLD {
+                if obs.now.saturating_duration_since(since) >= self.front_hold {
                     cmds.actions.push(ScreenAction::FlipCameraRequested { at: obs.ts });
                     self.phase = Phase::WaitBack;
                 }

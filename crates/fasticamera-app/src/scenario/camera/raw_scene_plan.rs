@@ -15,6 +15,10 @@ use std::time::Duration;
 use serde::Serialize;
 use settings_contract::RawSceneSwitch;
 
+use super::video_budget_actions::ActionRules;
+use super::video_budget_lens::NeighbourCamera;
+use super::video_ui_smoke_steps_record::FRONT_HOLD;
+use crate::scene_recording::RawSceneSection;
 use crate::video_budget_config::{BudgetAction, VideoBudgetPlan};
 
 /// Как исполняется прогон `video-budget` при данном значении тумблера «RAW Scene».
@@ -27,11 +31,20 @@ pub enum RunMode {
 }
 
 /// Выбирает режим прогона по ДЕЙСТВУЮЩЕМУ значению тумблера (закреп запуска уже учтён вызывающим) и проверяет план.
-/// План, который сцене не подходит, — ошибка ДО любых шагов: `Record` не нажимается.
-pub fn choose_run_mode(switch: RawSceneSwitch, plan: &VideoBudgetPlan) -> Result<RunMode, ScenePlanError> {
+/// План, который этому режиму не подходит, — ошибка ДО любых шагов: `Record` не нажимается.
+///
+/// `section` — действующие настройки сцены: от них зависит, чего ждать от действий.
+pub fn choose_run_mode(
+    switch: RawSceneSwitch,
+    plan: &VideoBudgetPlan,
+    section: &RawSceneSection,
+) -> Result<RunMode, ScenePlanError> {
     match switch {
+        RawSceneSwitch::Off if plan.dual_cam && plan.actions.contains(&BudgetAction::FlipFront) => {
+            Err(ScenePlanError::DualCamFlipInVideo)
+        }
         RawSceneSwitch::Off => Ok(RunMode::Video),
-        RawSceneSwitch::On => SceneRunPlan::of(plan).map(RunMode::RawScene),
+        RawSceneSwitch::On => SceneRunPlan::of(plan, section).map(RunMode::RawScene),
     }
 }
 
@@ -97,7 +110,7 @@ impl SkippedItem {
     }
 }
 
-/// План не годится для сцены.
+/// План не годится для режима, который выбрал тумблер «RAW Scene».
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ScenePlanError {
     /// FR90: во время RAW-сцены кнопка снимка скрыта, фото в сцене не делается. План с `still` при включённой сцене —
@@ -117,10 +130,17 @@ pub enum ScenePlanError {
     /// Действие управления кадром (3A) подтверждается состоянием движка и измеряется окном видеопути; в сцене окна нет,
     /// и «подтверждение без измерения» план не обещает.
     #[error(
-        "video_budget.actions: действие {action:?} в режиме RAW-сцены не поддержано (разрешены zoom, flip_front; \
+        "video_budget.actions: действие {action:?} в режиме RAW-сцены не поддержано (разрешены zoom, flip_front, lens_tap, lens_pinch; \
          dual_cam — флагом плана): раздел 3A у сцены не измеряется"
     )]
     ActionNotForScene { action: BudgetAction },
+    /// Переворот в Dual-Cam проверяется только у сцены (FR95: вторая камера уходит, сцена идёт с одной основной). Видео
+    /// этот случай сценарием не обещает.
+    #[error(
+        "video_budget: flip_front вместе с dual_cam = true проверяется только у RAW-сцены. Включите --raw-scene on или \
+         уберите одно из двух"
+    )]
+    DualCamFlipInVideo,
 }
 
 /// План, как его исполняет сцена: только нужное шагу записи и перечень пропущенного.
@@ -130,18 +150,20 @@ pub struct SceneRunPlan {
     pub duration: Duration,
     /// Пауза между «путь взведён» и нажатием `Record`.
     pub pre_record: Duration,
-    /// Действия во время записи (после проверки — только зум и переворот).
+    /// Действия во время записи (после проверки — только зум, переворот и смена объектива).
     pub actions: Vec<BudgetAction>,
+    /// Правила исполнения действий на этом плане.
+    pub action_rules: ActionRules,
     /// Что в этом прогоне не измеряется и почему: уходит в строку результата как есть.
     pub skipped: Vec<SkippedItem>,
 }
 
 impl SceneRunPlan {
     /// Проверяет план для сцены. Первая найденная причина — в `Err`.
-    pub fn of(plan: &VideoBudgetPlan) -> Result<Self, ScenePlanError> {
+    pub fn of(plan: &VideoBudgetPlan, section: &RawSceneSection) -> Result<Self, ScenePlanError> {
         for action in &plan.actions {
             match action {
-                BudgetAction::Zoom | BudgetAction::FlipFront => {}
+                BudgetAction::Zoom | BudgetAction::FlipFront | BudgetAction::LensTap | BudgetAction::LensPinch => {}
                 BudgetAction::PauseResume => return Err(ScenePlanError::PauseButtonHidden),
                 BudgetAction::Still => return Err(ScenePlanError::StillButtonHidden),
                 BudgetAction::MeteringTap
@@ -160,8 +182,32 @@ impl SceneRunPlan {
             duration: plan.duration(),
             pre_record: plan.pre_record(),
             actions: plan.actions.clone(),
+            action_rules: ActionRules {
+                front_hold: if plan.dual_cam {
+                    second_camera_absence_hold(section)
+                } else {
+                    FRONT_HOLD
+                },
+                neighbour: neighbour_during_scene(plan, section),
+            },
             skipped: skipped_by_plan(plan),
         })
+    }
+}
+
+/// Сколько держать фронтальную в Dual-Cam: дольше срока, после которого рекордер считает вторую камеру ушедшей.
+/// Короче — она вернулась бы раньше срока, и уход остался бы непроверенным.
+fn second_camera_absence_hold(section: &RawSceneSection) -> Duration {
+    section.recorder.stream_resume_timeout() + FRONT_HOLD
+}
+
+/// Какой обязана быть соседняя камера в сцене на частоте плана: правило то же, что у службы сцены.
+fn neighbour_during_scene(plan: &VideoBudgetPlan, section: &RawSceneSection) -> NeighbourCamera {
+    let warm_up_to = section.warm_neighbour_up_to_fps.frames_per_second();
+    if u32::from(plan.fps) > warm_up_to {
+        NeighbourCamera::Cold
+    } else {
+        NeighbourCamera::Warm
     }
 }
 

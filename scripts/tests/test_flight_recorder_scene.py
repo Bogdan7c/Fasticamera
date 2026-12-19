@@ -79,6 +79,28 @@ class SceneJournalBuilder:
         self.records.append(self.event(sensor_ns_of(last_seq) + 8_000_000, "scene_frames_discarded", stream=stream, first_seq=first_seq,
                                        last_seq=last_seq, count=last_seq - first_seq + 1, reason=reason))
 
+    def shift_frames_from(self, seq: int, delta_ns: int) -> None:
+        """Кадры камеры от ``seq`` и позже приходят на ``delta_ns`` позже (отрицательное — раньше): так выглядит пауза на смене потока."""
+        for record in self.records:
+            if record["k"] == "camera_frame" and record["seq"] >= seq:
+                record["sensor_ns"] += delta_ns
+                record["t"] += delta_ns
+
+    def stream_changed(self, *, last_seq: int, seq: int, cause: str = "camera_switched", camera: str | None = "1", stream: str = "main",
+                       discarded: int = 0, **overrides) -> None:
+        """Событие ``scene_stream_changed``: метки сенсора берутся у кадров журнала (после ``shift_frames_from``); ``None`` в
+        ``overrides`` убирает поле, как у события, которого поле не несёт."""
+        sensors = {r["seq"]: r["sensor_ns"] for r in self.records if r["k"] == "camera_frame"}
+        fields = {"stream": stream, "cause": cause, "camera": camera, "last_seq": last_seq, "last_sensor_ns": sensors.get(last_seq),
+                  "seq": seq, "sensor_ns": sensors.get(seq), "discarded": discarded, **overrides}
+        present = {name: value for name, value in fields.items() if value is not None}
+        self.records.append(self.event(sensors.get(seq, sensor_ns_of(seq)) + 6_500_000, "scene_stream_changed", **present))
+
+    def stream_ended(self, *, stream: str = "secondary", last_seq: int | None = 120, at_seq: int = FIRST_SEQUENCE + 30) -> None:
+        """Событие ``scene_stream_ended``: поток ``stream`` не вернулся; без ``last_seq`` — он не дал ни одного кадра."""
+        extra = {} if last_seq is None else {"last_seq": last_seq, "last_sensor_ns": sensor_ns_of(last_seq)}
+        self.records.append(self.event(sensor_ns_of(at_seq) + 6_000_000, "scene_stream_ended", stream=stream, **extra))
+
     def drop_frame_record(self, seq: int) -> None:
         self.records = [r for r in self.records if not (r["k"] == "camera_frame" and r["seq"] == seq)]
 
@@ -91,13 +113,17 @@ class SceneJournalBuilder:
         return path
 
 
-def write_scene_directory(directory: Path, sequences: list[int], *, segment_size: int = 15, scene_id: str = SCENE_ID) -> Path:
+def write_scene_directory(directory: Path, sequences: list[int], *, segment_size: int = 15, scene_id: str = SCENE_ID,
+                          segments: list | None = None) -> Path:
     """Каталог сцены: ``series.json`` и индексы кадров ``main-NNNN.frames.jsonl`` (по ``segment_size`` строк в сегменте).
 
     Первое поле каждой строки — печать ``text_crc32c``, как в настоящей сцене; инструмент её не проверяет, но обязан разобрать строку.
     """
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "series.json").write_text(json.dumps({"text_crc32c": "0ac75f39", "format": "fasticamera-raw-series", "version": 2, "scene_id": scene_id}), encoding="utf-8")
+    manifest = {"text_crc32c": "0ac75f39", "format": "fasticamera-raw-series", "version": 2, "scene_id": scene_id}
+    if segments is not None:  # список сегментов манифеста (``segments[]`` из FORMAT.md); без него манифест, как в старых тестах
+        manifest["segments"] = segments
+    (directory / "series.json").write_text(json.dumps(manifest), encoding="utf-8")
     for segment, start in enumerate(range(0, len(sequences), segment_size)):
         rows = [
             json.dumps({"text_crc32c": f"{start + offset:08x}", "index": start + offset, "sequence": seq, "sensor_timestamp": sensor_ns_of(seq),
@@ -181,7 +207,7 @@ class SceneDiscardedFramesTests(SceneTestCase):
         code, out, _ = base.run_tool(["summary", str(self.scene_journal(builder)), "--json"])
         scene = json.loads(out)["scene"]
         self.assertEqual(scene["frames_discarded"], [{"stream": "main", "first_seq": FIRST_SEQUENCE + 10, "last_seq": FIRST_SEQUENCE + 12,
-                                                      "count": 3, "reason": "stream_changed"}])
+                                                      "count": 3, "reason": "stream_changed", "scene_continued": True}])
         self.assertEqual(scene["frames_not_recorded"][0]["stream"], "secondary")
 
     def test_discarded_frames_are_not_an_anomaly_but_a_real_loss_names_its_stream(self) -> None:

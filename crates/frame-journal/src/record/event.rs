@@ -8,7 +8,8 @@ use super::denoise::{DenoiseResetCause, DenoiseRestartReason};
 use super::label::StaticLabel;
 use super::processing::{ProcessingParamsEffect, ProcessingParamsFailure};
 use super::scene::{
-    MemoryOwner, SceneEndReason, SceneFrameNotRecordedReason, SceneJournalId, SceneJournalStream, SceneMemoryResetCause,
+    MemoryOwner, SceneEndReason, SceneFrameNotRecordedReason, SceneJournalId, SceneJournalStream,
+    SceneMemoryResetCause, SceneStreamChange,
 };
 use super::three_a::{CommandRefusal, FocusFailure, ResultOrigin};
 
@@ -215,6 +216,20 @@ pub enum EventRecord {
         count: u64,
         reason: SceneFrameNotRecordedReason,
     },
+    /// Посреди сцены сменился поток камеры (переворот, объектив, пересборка сессии), сцена продолжается. Событие есть на
+    /// каждую смену, даже если рекордер не выбросил ни кадра: иначе пауза в кадрах осталась бы в журнале без причины.
+    /// [`EventRecord::scene_stream_changed`].
+    SceneStreamChanged(SceneStreamChange),
+    /// Поток второй камеры кончился и за срок не вернулся, сцена идёт дальше с одной основной (переворот на
+    /// фронтальную закрывает вторую камеру). `last_*` — последний записанный кадр потока; нет — не было ни одного.
+    /// [`EventRecord::scene_stream_ended`].
+    SceneStreamEnded {
+        stream: SceneJournalStream,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last_seq: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last_sensor_ns: Option<i64>,
+    },
     /// Сцена кончилась. `last_seq` — последний записанный кадр; нет — не записано ни одного. [`EventRecord::scene_ended`].
     SceneEnded {
         reason: SceneEndReason,
@@ -266,6 +281,8 @@ impl EventRecord {
             Self::SceneWarmUpEnded { .. } => "scene_warm_up_ended",
             Self::SceneFrameNotRecorded { .. } => "scene_frame_not_recorded",
             Self::SceneFramesDiscarded { .. } => "scene_frames_discarded",
+            Self::SceneStreamChanged(_) => "scene_stream_changed",
+            Self::SceneStreamEnded { .. } => "scene_stream_ended",
             Self::SceneEnded { .. } => "scene_ended",
             Self::MemoryReset { .. } => "memory_reset",
         }

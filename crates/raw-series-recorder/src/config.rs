@@ -26,6 +26,11 @@ pub struct SceneRecorderConfig {
     /// Сколько можно не получать ни кадров, ни событий потока (не на паузе), прежде чем назвать сцену
     /// оборванной камерой (камера встала без `end_stream`).
     pub frame_stall_timeout_ms: u32,
+    /// Сколько ждать новый поток после конца прежнего (`end_stream`). Так выглядят переворот, холодная смена объектива
+    /// и пересборка сессии: кадр нового потока пришёл в срок — сцена идёт дальше; не пришёл — камера отключилась, и
+    /// сцена кончается. На телефоне пауза между кадрами 350–530 мс; запас — на горячий телефон и на повторное
+    /// открытие камеры после сбоя (движок ждёт перед ним 200 и 500 мс).
+    pub stream_resume_timeout_ms: u32,
     /// Глубина очереди «ни одного молча»: сколько кадров переживёт рекордер, пока накопитель занят.
     /// 8 кадров при 60 к/с ≈ 133 мс.
     pub queue_depth: NonZeroUsize,
@@ -70,6 +75,7 @@ impl Default for SceneRecorderConfig {
             wait_tick_ms: 20,
             first_frame_timeout_ms: 2_000,
             frame_stall_timeout_ms: 1_000,
+            stream_resume_timeout_ms: 3_000,
             queue_depth: nonzero(8),
             staging_cells: nonzero(6),
             staging_wait_timeout_ms: 3_000,
@@ -113,6 +119,7 @@ impl SceneRecorderConfig {
             ("wait_tick_ms", u64::from(self.wait_tick_ms)),
             ("first_frame_timeout_ms", u64::from(self.first_frame_timeout_ms)),
             ("frame_stall_timeout_ms", u64::from(self.frame_stall_timeout_ms)),
+            ("stream_resume_timeout_ms", u64::from(self.stream_resume_timeout_ms)),
             ("staging_wait_timeout_ms", u64::from(self.staging_wait_timeout_ms)),
             ("scene_limit_bytes", self.scene_limit_bytes),
             ("segment_limit_bytes", self.segment_limit_bytes),
@@ -157,6 +164,10 @@ impl SceneRecorderConfig {
 
     pub(crate) fn frame_stall_timeout(&self) -> Duration {
         Duration::from_millis(u64::from(self.frame_stall_timeout_ms))
+    }
+
+    pub fn stream_resume_timeout(&self) -> Duration {
+        Duration::from_millis(u64::from(self.stream_resume_timeout_ms))
     }
 
     pub(crate) fn staging_wait_timeout(&self) -> Duration {
@@ -225,6 +236,17 @@ mod tests {
         assert_eq!(
             zero_tick.validate(),
             Err(SceneRecorderConfigError::ZeroValue { field: "wait_tick_ms" })
+        );
+        let no_resume_wait = SceneRecorderConfig {
+            stream_resume_timeout_ms: 0,
+            ..SceneRecorderConfig::default()
+        };
+        assert_eq!(
+            no_resume_wait.validate(),
+            Err(SceneRecorderConfigError::ZeroValue {
+                field: "stream_resume_timeout_ms"
+            }),
+            "ноль вернул бы прежний дефект: переворот кончал бы сцену"
         );
         let hold_too_large = SceneRecorderConfig {
             gate_hold_limit_frames: 7,

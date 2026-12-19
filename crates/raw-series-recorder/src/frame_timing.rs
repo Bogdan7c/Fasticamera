@@ -19,6 +19,9 @@ pub(crate) enum StagePhase {
     WriteBlob,
     /// Ожидание свободной ячейки (только когда накопитель не успевает; обычно фаза пуста).
     WaitForCell,
+    /// Первый кадр нового потока: описание новой камеры, новый сегмент у писателя, новые ячейки. Всё это время кадры
+    /// копятся в очереди, поэтому фаза обязана быть короче её глубины.
+    SwitchStream,
 }
 
 /// Фазы стадии B (поток записи).
@@ -59,6 +62,7 @@ pub(crate) struct StageTimings {
     stage_frame: PhaseSamples,
     write_blob: PhaseSamples,
     wait_for_cell: PhaseSamples,
+    switch_stream: PhaseSamples,
 }
 
 impl StageTimings {
@@ -67,6 +71,7 @@ impl StageTimings {
             StagePhase::StageFrame => &mut self.stage_frame,
             StagePhase::WriteBlob => &mut self.write_blob,
             StagePhase::WaitForCell => &mut self.wait_for_cell,
+            StagePhase::SwitchStream => &mut self.switch_stream,
         }
         .record(spent);
     }
@@ -76,6 +81,7 @@ impl StageTimings {
             stage_frame: self.stage_frame.summary(),
             write_blob: self.write_blob.summary(),
             wait_for_cell: self.wait_for_cell.summary(),
+            switch_stream: self.switch_stream.summary(),
         }
     }
 }
@@ -173,6 +179,7 @@ pub(crate) fn log_stage_costs(thread: &str, costs: &StageCosts) {
         stage_frame = %describe(costs.stage_frame),
         write_blob = %describe(costs.write_blob),
         wait_for_cell = %describe(costs.wait_for_cell),
+        switch_stream = %describe(costs.switch_stream),
         "рекордер сцены: время на кадр (p50 / p95 / max, сумма, мс)"
     );
 }

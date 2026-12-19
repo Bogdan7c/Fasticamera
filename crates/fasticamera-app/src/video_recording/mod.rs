@@ -18,6 +18,7 @@ mod arming_support;
 #[cfg(test)]
 mod arming_timing_tests;
 pub mod audio_pipeline;
+mod camera_activity;
 pub mod dual_cam;
 mod encoder_loss_watch;
 pub mod encoder_output_packets;

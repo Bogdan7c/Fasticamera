@@ -26,7 +26,9 @@
 2 — журнал/видео не читается или нет устройства/инструмента; 3 — схема журнала не 1 и не 2; 64 — неверный вызов.
 
 Журнал записи сцены (схема 2, без видеофайла): ``summary``, ``anomalies`` и ``at --seq`` читают его так же, как журнал видео; сверка кадров
-сцены с журналом — ``scene-reconcile`` (модули ``flight_recorder_scene``, ``flight_recorder_scene_reconcile``).
+сцены с журналом — ``scene-reconcile`` (модули ``flight_recorder_scene``, ``flight_recorder_scene_reconcile``). Смена камеры посреди сцены
+(события ``scene_stream_changed`` / ``scene_stream_ended``): ``flight_recorder_scene_switch`` (разбор, строки ``summary``, объяснение разрыва на
+стыке в ``anomalies``) и ``flight_recorder_scene_switch_reconcile`` (справка и проверки ``scene-reconcile``).
 
 Модули: чтение журнала — ``flight_recorder_log``; связь кадр↔пакет — ``flight_recorder_timeline``; команды —
 ``flight_recorder_{summary,anomalies,at,reconcile,pull,zones_cmd}`` (сводки шейдеров по зонам — ещё

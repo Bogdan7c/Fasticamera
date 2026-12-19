@@ -332,6 +332,14 @@ impl CameraHandle {
         self.send(CameraCommand::SetVideoLensLock { policy })
     }
 
+    /// Когда соседнюю камеру можно держать тёплой.
+    pub fn set_standby_policy(
+        &self,
+        policy: camera_contract::zoom::StandbyPolicy,
+    ) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetStandbyPolicy { policy })
+    }
+
     /// Включить или выключить одновременную вторичную камеру для `Dual-Cam` (`VD17`).
     pub fn set_dual_cam(
         &self,

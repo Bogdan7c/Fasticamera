@@ -364,6 +364,7 @@ impl CameraEngine {
             standby: self.standby.status(),
             video_lens_lock: self.video_lens_lock,
             rear_lens_locked: self.is_rear_lens_locked_now(),
+            standby_policy: self.standby_policy,
         }
     }
 }

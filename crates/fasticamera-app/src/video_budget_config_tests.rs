@@ -207,24 +207,20 @@ fn screen_presentation_is_split_out_of_the_mask_that_is_safe_to_apply_before_rec
     );
 }
 
+/// Сам план не знает, что снимется (видео или сцена): переворот в Dual-Cam разрешает или отвергает `choose_run_mode`.
 #[test]
-fn flip_front_cannot_be_combined_with_dual_cam() {
-    assert_eq!(
-        plan_with(|plan| {
-            plan.dual_cam = true;
-            plan.duration_ms = 10_000;
-            plan.actions = vec![BudgetAction::FlipFront];
-        }),
-        Err(VideoBudgetPlanError::FlipFrontWithDualCam)
-    );
-    assert_eq!(
-        plan_with(|plan| {
-            plan.dual_cam = true;
-            plan.duration_ms = 10_000;
-            plan.actions = vec![BudgetAction::Still];
-        }),
-        Ok(())
-    );
+fn dual_cam_goes_together_with_actions() {
+    for action in [BudgetAction::Still, BudgetAction::FlipFront] {
+        assert_eq!(
+            plan_with(|plan| {
+                plan.dual_cam = true;
+                plan.duration_ms = 10_000;
+                plan.actions = vec![action];
+            }),
+            Ok(()),
+            "{action:?}"
+        );
+    }
 }
 
 #[test]

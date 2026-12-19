@@ -12,7 +12,8 @@ use crate::summary::JournalSummaryGrid;
 /// Схема 2 (sim-04): заголовок получил вид записи `mode = "scene"` с блоком `scene` вместо `video`, а словарь — события
 /// сцены (`scene_started`, `scene_warm_up_ended`, `scene_frame_not_recorded`, `scene_frames_discarded`, `scene_ended`,
 /// `memory_reset`) и причину
-/// сброса шумодава `scene_start`. Записи видео остались прежними; инструмент на ПК читает схемы 1 и 2.
+/// сброса шумодава `scene_start`. Новые ВИДЫ событий версию не растят (так же добавлялись записи слоёв): в sim-04c —
+/// `scene_stream_changed`, `scene_stream_ended` и действие `camera_stream_restart`. Записи видео остались прежними; инструмент на ПК читает схемы 1 и 2.
 pub(crate) const SCHEMA_VERSION: u32 = 2;
 
 /// Вид записи в заголовке (`header.mode`).

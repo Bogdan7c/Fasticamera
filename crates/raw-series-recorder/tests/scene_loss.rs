@@ -355,27 +355,6 @@ fn a_camera_that_goes_silent_during_the_scene_interrupts_it() {
 }
 
 #[test]
-fn an_ended_stream_is_a_camera_disconnect_not_a_restart() {
-    let rig = SceneRig::new("stream-ended");
-    let run = rig.prepare_ok("scene-ended");
-    rig.start_recording(&run, 1);
-    rig.main.offer_settled(1 + 3);
-
-    rig.main.end_stream();
-    let ending = rig.wait_for_self_ending(&run);
-    let finished = rig.stop_and_finish(run, StopReason::ByUser);
-    rig.assert_no_leaked_leases();
-
-    assert_eq!(
-        ending,
-        SceneEnding::CameraInterrupted {
-            cause: raw_series::InterruptionCause::CameraDisconnected
-        }
-    );
-    finished.assert_verifies();
-}
-
-#[test]
 fn a_stalled_disk_does_not_hang_the_scene_it_ends_with_a_write_failure() {
     let gate = WriteGate::closed();
     let _open_on_exit = OpenGateOnDrop(Arc::clone(&gate));

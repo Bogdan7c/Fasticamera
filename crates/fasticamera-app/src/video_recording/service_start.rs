@@ -8,7 +8,6 @@
 //! * [`ProductVideoRecorder::start`] / [`ProductVideoRecorder::start_with_mp4_muxer`] /
 //!   [`ProductVideoRecorder::try_start_with_mp4_muxer`] — сценарии и стенды: разовая запись в видеорежиме камеры.
 
-use camera_contract::flash::VideoRecordingActivity;
 use camera_contract::ids::LensFacing;
 use frame_journal::record::{ActionRecord, EventRecord};
 use render_loop::viewfinder::{
@@ -29,7 +28,7 @@ use super::render_confirm::{
     RenderCommandConfirmation, UnattributedVerdict, await_command, judge_unattributed, mark_command_log,
     observed_video_path_phase as source_phase,
 };
-use super::service::{ProductVideoRecorder, log_camera_send};
+use super::service::ProductVideoRecorder;
 use super::start_failure::VideoStartFailure;
 use crate::gpu_services::RenderObservation;
 use crate::viewfinder_control::ControlDelivery;
@@ -303,16 +302,7 @@ impl ProductVideoRecorder {
             }
         };
         // Активность записи держит только защёлку `Torch Auto` и `Lock Camera` (D1 §2); картинку не трогает.
-        if let Some(camera) = self.camera() {
-            log_camera_send(
-                "set_video_recording_activity",
-                camera.set_video_recording_activity(VideoRecordingActivity::Active),
-            );
-            log_camera_send(
-                "set_video_lens_lock",
-                camera.set_video_lens_lock(self.lock_camera_policy()),
-            );
-        }
+        self.tell_camera_recording_started();
         let starts_at = RecordBoundary::at(self.clock.now_boottime());
         if let Err(failure) = self.send_attach(EncoderAttachRequest {
             surface,
@@ -426,15 +416,6 @@ impl ProductVideoRecorder {
         ) {
             tracing::error!(target: LOG_TARGET, %error, "откат кодера после отказа рендера не удался");
         }
-        if let Some(camera) = self.camera() {
-            log_camera_send(
-                "set_video_lens_lock",
-                camera.set_video_lens_lock(camera_contract::zoom::VideoLensLockPolicy::Unlocked),
-            );
-            log_camera_send(
-                "set_video_recording_activity",
-                camera.set_video_recording_activity(VideoRecordingActivity::Inactive),
-            );
-        }
+        self.tell_camera_recording_stopped();
     }
 }

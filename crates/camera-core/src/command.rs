@@ -15,7 +15,7 @@ use camera_contract::three_a::{
     VideoAutoLowLightFps,
 };
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
-use camera_contract::zoom::VideoLensLockPolicy;
+use camera_contract::zoom::{StandbyPolicy, VideoLensLockPolicy};
 
 use serde::Serialize;
 
@@ -189,6 +189,10 @@ pub enum CameraCommand {
     SetVideoLensLock {
         policy: VideoLensLockPolicy,
     },
+    /// Когда соседнюю камеру можно держать тёплой (RAW-сцена на высокой частоте это запрещает).
+    SetStandbyPolicy {
+        policy: StandbyPolicy,
+    },
     /// Включить или выключить одновременную вторичную камеру для `Dual-Cam` (`VD17`).
     SetDualCam {
         request: DualCamCommandRequest,
@@ -240,6 +244,7 @@ impl CameraCommand {
             CameraCommand::SetVideoRecordingActivity { .. } => "set_video_recording_activity",
             CameraCommand::SetOpticalStabilization { .. } => "set_optical_stabilization",
             CameraCommand::SetVideoLensLock { .. } => "set_video_lens_lock",
+            CameraCommand::SetStandbyPolicy { .. } => "set_standby_policy",
             CameraCommand::SetDualCam { .. } => "set_dual_cam",
             CameraCommand::Close => "close",
             CameraCommand::EnterBackground => "enter_background",

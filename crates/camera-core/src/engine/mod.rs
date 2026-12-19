@@ -69,7 +69,7 @@ use camera_contract::flash::VideoRecordingActivity;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::ConfiguredStream;
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MotionShutterCap, VideoAutoLowLightFps};
-use camera_contract::zoom::VideoLensLockPolicy;
+use camera_contract::zoom::{StandbyPolicy, VideoLensLockPolicy};
 
 use crate::backend::{BackendEvent, BackendFailure, CameraBackend, DeviceGeneration, SessionGeneration};
 use crate::cadence::CadenceTracker;
@@ -287,6 +287,8 @@ pub struct CameraEngine {
     video_recording_activity: VideoRecordingActivity,
     /// Политика блокировки смены заднего объектива во время активной записи (`Lock Camera`).
     video_lens_lock: VideoLensLockPolicy,
+    /// Когда соседнюю камеру можно держать тёплой.
+    standby_policy: StandbyPolicy,
     /// Счётчик номеров повторяющихся запросов (FR40): один на жизнь движка и на все пути запросов.
     request_tickets: request_ticket::RequestTicketIssuer,
     last_unavailable: Option<CameraUnavailableReason>,
@@ -369,6 +371,7 @@ impl CameraEngine {
             optical_stabilization: OpticalStabilizationControl::default(),
             video_recording_activity: VideoRecordingActivity::Inactive,
             video_lens_lock: VideoLensLockPolicy::Unlocked,
+            standby_policy: StandbyPolicy::Unrestricted,
             request_tickets: request_ticket::RequestTicketIssuer::new(),
             last_unavailable: None,
             events: Vec::new(),
@@ -615,6 +618,18 @@ impl CameraEngine {
     pub(super) fn is_rear_lens_locked_now(&self) -> bool {
         self.video_recording_activity == VideoRecordingActivity::Active
             && self.video_lens_lock == VideoLensLockPolicy::LockRearLens
+    }
+
+    /// Запрещено ли прямо сейчас держать соседнюю камеру тёплой. Считается по частоте ИДУЩЕГО потока: на фронтальной
+    /// она может быть ниже запрошенной.
+    fn neighbours_must_stay_cold(&self) -> bool {
+        match self.standby_policy {
+            StandbyPolicy::Unrestricted => false,
+            StandbyPolicy::UpToFrameRate(limit) => self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.configured.stream.frame_rate > limit),
+        }
     }
 
     pub(crate) fn is_fatal(&self) -> bool {

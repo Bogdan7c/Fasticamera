@@ -90,6 +90,9 @@ impl PoolPlan {
 pub struct ReaderPool {
     epoch: StreamEpoch,
     max_images: u32,
+    /// Сколько из `max_images` отведено очередям «ни одного молча». Служебный факт хаба, в отчёты не идёт.
+    #[serde(skip)]
+    lossless_slots: u32,
 }
 
 impl ReaderPool {
@@ -98,7 +101,13 @@ impl ReaderPool {
         Self {
             epoch,
             max_images: plan.reader_max_images(),
+            lossless_slots: plan.lossless,
         }
+    }
+
+    /// Хватает ли в этом пуле места очередям, которым сейчас нужно `slots` буферов.
+    pub(crate) fn has_room_for_lossless(&self, slots: usize) -> bool {
+        usize::try_from(self.lossless_slots).unwrap_or(usize::MAX) >= slots
     }
 
     /// Эпоха потока, которой принадлежит reader: смена эпохи — новые буферы, старые в кэше потребителя устарели.

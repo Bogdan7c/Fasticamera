@@ -9,6 +9,7 @@ use std::path::Path;
 use settings_contract::RawSceneSwitch;
 
 use super::CameraScreenService;
+use crate::scene_recording::RawSceneSection;
 use crate::scene_recording::SceneClosingReport;
 
 impl CameraScreenService {
@@ -23,6 +24,11 @@ impl CameraScreenService {
             .store
             .launch_pins()
             .raw_scene_over(settings.store.snapshot().settings.debug.raw_scene)
+    }
+
+    /// Действующие настройки сцены (секция `raw_scene` запуска); `None` — платформа сцен не подключена.
+    pub fn raw_scene_section(&self) -> Option<&RawSceneSection> {
+        self.scene_recording.as_ref().map(|wiring| &wiring.config)
     }
 
     /// Корень каталога сцен на накопителе; `None` — платформа сцен не подключена (сцену снять нечем).

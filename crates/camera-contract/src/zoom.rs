@@ -23,6 +23,7 @@ use crate::auto_exposure::{LateBoundRefreshSignal, SignalDelivery};
 use crate::geometry::PixelSize;
 use crate::ids::{CameraId, LensFacing, LensRole};
 use crate::lens_calibration::OpticalAxis;
+use crate::stream::TargetFrameRate;
 use crate::three_a::{DirectiveGeneration, DirectiveSlot};
 use crate::viewfinder_crop::{CropAspect, CropCenter, ViewfinderCrop, ZoomFactor};
 
@@ -194,6 +195,19 @@ pub enum StandbyDemand {
     /// Тёплые камеры не нужны (пауза до их закрытия — параметр движка).
     #[default]
     NotNeeded,
+}
+
+/// Когда соседнюю камеру можно держать тёплой. Спрос экрана ([`StandbyDemand`]) действует только с этим разрешением;
+/// без тёплой камеры смена объектива идёт обычным путём, с закрытием и открытием.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandbyPolicy {
+    /// Всегда, когда экран просит, — умолчание.
+    #[default]
+    Unrestricted,
+    /// Только пока основная камера идёт не быстрее этой частоты. Две камеры — это два потока с сенсоров, и тому, кто
+    /// пишет основной поток целиком (RAW-сцена), на высокой частоте не хватает скорости накопителя.
+    UpToFrameRate(TargetFrameRate),
 }
 
 /// Политика блокировки переключения задних объективов во время видеозаписи (`VD16`, `Lock Camera`).

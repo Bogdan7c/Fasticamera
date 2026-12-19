@@ -2,6 +2,7 @@
 //! отключение и план пула. Тесты идут через публичные ручки и проверяют, что дошло до потребителя
 //! и что вернулось камере.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
@@ -14,14 +15,18 @@ use camera_contract::raw_format::RawFormat;
 use super::support::{Rig, latest_wins_config, passport, queue_only, take_queued_frame};
 use crate::RawFrameLease;
 use crate::stream::{
-    DefectReason, LosslessFrames, LosslessPoll, LosslessQueuePlan, RawFrameStream, StandbyBegin, StandbyPromotion,
-    StreamInterruption, StreamInterruptionCause, ViewfinderPoll,
+    DefectReason, DiscardedFrames, LosslessFrames, LosslessPoll, LosslessQueuePlan, RawFrameStream, StandbyBegin,
+    StandbyPromotion, StreamInterruption, StreamInterruptionCause, ViewfinderPoll,
 };
 
 /// Запас, который гарантированно больше любого честного времени доставки в тестах.
 const GENEROUS_WAIT: Duration = Duration::from_secs(20);
 /// Пауза публикатора: к её концу ожидающий поток уже уснул на `Condvar`.
 const PUBLISHER_DELAY: Duration = Duration::from_millis(50);
+
+fn two() -> NonZeroUsize {
+    NonZeroUsize::new(2).expect("2 > 0")
+}
 
 /// Кадр сразу со своим результатом: публикуется немедленно.
 fn publish_paired(rig: &Rig, timestamp: i64) {
@@ -239,8 +244,11 @@ fn begin_stream_over_a_running_stream_reports_the_interruption_before_the_frames
         interruption,
         StreamInterruption {
             cause: StreamInterruptionCause::StreamRestarted,
-            discarded_in_queue: 2,
-            last_sequence: Some(FrameSequence(2)),
+            discarded: Some(DiscardedFrames {
+                count: two(),
+                first_sequence: FrameSequence(1),
+                last_sequence: FrameSequence(2),
+            }),
         }
     );
     let after = take_queued_frame(&consumer).expect("кадр новой эпохи идёт после прерывания");
@@ -264,8 +272,14 @@ fn end_stream_reports_the_interruption_and_a_later_stream_continues_after_it() {
 
     let interruption = expect_interruption(&consumer);
     assert_eq!(interruption.cause, StreamInterruptionCause::StreamEnded);
-    assert_eq!(interruption.discarded_in_queue, 2);
-    assert_eq!(interruption.last_sequence, Some(FrameSequence(1)));
+    assert_eq!(
+        interruption.discarded,
+        Some(DiscardedFrames {
+            count: two(),
+            first_sequence: FrameSequence(0),
+            last_sequence: FrameSequence(1),
+        })
+    );
     assert!(rig.log.is_returned(1_000) && rig.log.is_returned(2_000));
     // Поток начат заново: приём остался включён, и это не новое прерывание (поток не шёл).
     rig.restart();
@@ -291,7 +305,7 @@ fn promoting_a_standby_epoch_reports_the_interruption_with_its_own_cause() {
     assert!(matches!(promotion, StandbyPromotion::Promoted { .. }));
     let interruption = expect_interruption(&consumer);
     assert_eq!(interruption.cause, StreamInterruptionCause::StandbyPromoted);
-    assert_eq!(interruption.discarded_in_queue, 1);
+    assert_eq!(interruption.discarded_count(), 1);
     // Новая показываемая эпоха отдаёт кадры очереди как обычно.
     rig.producer
         .offer_capture_result(standby.epoch, super::support::result_for(2_000), rig.at(1));
@@ -331,12 +345,47 @@ fn defects_and_interruptions_stay_separate_events() {
 
     assert_eq!(consumer.drain_defects().len(), 1, "брак — потерянный кадр 2000");
     let interruption = expect_interruption(&consumer);
-    assert_eq!(interruption.discarded_in_queue, 1, "прерывание — выброшенный кадр 1000");
+    let discarded = interruption.discarded.expect("прерывание — выброшенный кадр 1000");
+    assert_eq!(discarded.count.get(), 1);
     assert_eq!(
-        interruption.last_sequence,
-        Some(FrameSequence(0)),
-        "потерянный брак не принят очередью"
+        (discarded.first_sequence, discarded.last_sequence),
+        (FrameSequence(0), FrameSequence(0)),
+        "потерянный брак в отпущенные не входит"
     );
+}
+
+#[test]
+fn the_queue_names_the_frames_it_really_held_even_when_a_neighbour_never_got_its_result() {
+    let (rig, consumer) = rig_with_receiving_consumer(queue_only(8));
+    publish_paired(&rig, 1_000);
+    // Кадр 1 ждёт ответа камеры, а кадр 2 свой уже получил и опубликован раньше него.
+    rig.offer_frame(2_000, 0);
+    publish_paired(&rig, 3_000);
+
+    rig.producer.end_stream(rig.epoch);
+
+    let discarded = expect_interruption(&consumer).discarded.expect("в очереди были кадры");
+    assert_eq!(discarded.count, two(), "кадр без ответа в очередь не попал");
+    assert_eq!(
+        (discarded.first_sequence, discarded.last_sequence),
+        (FrameSequence(0), FrameSequence(2)),
+        "счёт назад от последнего назвал бы кадры 1 и 2, а кадр 0 пропал бы молча"
+    );
+}
+
+#[test]
+fn an_empty_queue_at_the_interruption_names_nothing() {
+    let (rig, consumer) = rig_with_receiving_consumer(queue_only(8));
+    publish_paired(&rig, 1_000);
+    take_queued_frame(&consumer)
+        .expect("кадр забран потребителем")
+        .release_unused();
+
+    rig.producer.end_stream(rig.epoch);
+
+    let interruption = expect_interruption(&consumer);
+    assert_eq!(interruption.discarded, None);
+    assert_eq!(interruption.discarded_count(), 0);
 }
 
 #[test]

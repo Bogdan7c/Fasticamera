@@ -6,13 +6,17 @@
 //! возвращает ячейку в пул. Скорость = максимум из двух стадий, а буфер камеры возвращается сразу после копии.
 //!
 //! # Поколения
-//! Ячейка рассчитана на раскладку одного непрерывного потока. При смене потока (объектив, перезапуск) пул
-//! начинает новое поколение: ячейки прежнего поколения выбрасываются, в том числе те, что вернутся из
-//! стадии B позже. Подсунуть кадр одной раскладки в ячейку другой нельзя: писатель отверг бы ячейку, а размер
-//! мог бы и совпасть.
+//! Ячейка размечена под раскладку одного непрерывного потока. При смене потока (объектив, переворот, перезапуск) пул
+//! начинает новое поколение, а ячейки остаются ТЕМИ ЖЕ: ячейка прежнего поколения размечается заново в момент выдачи.
+//! Подсунуть кадр одной раскладки в ячейку другой без разметки нельзя: писатель отверг бы ячейку, а размер мог бы и
+//! совпасть.
+//!
+//! Новую память посреди сцены брать нельзя: система выдаёт её страницами при первой записи, и копия кадра дорожает с
+//! 5 до 40–90 мс. Шесть таких кадров подряд — около 300 мс, а очередь держит 133 (замер на телефоне 19.12.2026: обмен
+//! с тёплой камерой, где паузы между кадрами нет, кончал сцену потерей рекордера).
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use raw_series::{FrameStager, StagedFrame};
 
@@ -31,6 +35,11 @@ impl PreparedFrame {
     }
 }
 
+/// Запас памяти ячейки — такая доля шага записи первого потока. Камеры одного телефона отличаются на единицы
+/// процентов (основная 15,7 МБ, сверхширик 15,1 МБ), и сцена, начатая на меньшей, должна принять большую без нового
+/// выделения. Нетронутый запас физической памяти не занимает.
+const HEADROOM_SHARE_OF_STEP: u64 = 4;
+
 /// Что вернула попытка взять свободную ячейку.
 pub(crate) enum CellPoll {
     Cell(PreparedFrame),
@@ -44,10 +53,11 @@ pub(crate) enum CellPoll {
 pub(crate) struct CellPool {
     generation: u32,
     stager: FrameStager,
-    cell_count: usize,
-    /// Свежие ячейки текущего поколения, ещё не отданные.
+    /// Ячейки, лежащие в самом пуле: ещё не выданные и возвращённые без записи. Поколение у них может быть прежним.
     ready: Vec<PreparedFrame>,
     returned: Receiver<PreparedFrame>,
+    /// Сколько ячеек пришлось выделить заново: новая раскладка не поместилась в прежнюю память.
+    reallocated: u64,
 }
 
 impl CellPool {
@@ -55,62 +65,75 @@ impl CellPool {
     /// стадия B возвращает ячейки.
     pub(crate) fn new(stager: FrameStager, cell_count: usize) -> (Self, Sender<PreparedFrame>) {
         let (return_to, returned) = channel();
-        let mut pool = Self {
-            generation: 0,
-            stager,
-            cell_count,
-            ready: Vec::new(),
-            returned,
-        };
-        pool.fill_ready();
-        (pool, return_to)
-    }
-
-    fn fill_ready(&mut self) {
-        self.ready = (0..self.cell_count)
+        let ready = (0..cell_count)
             .map(|_| PreparedFrame {
-                generation: self.generation,
-                cell: self.stager.new_cell(),
+                generation: 0,
+                cell: new_cell(&stager),
                 raw_result: Vec::new(),
             })
             .collect();
+        let pool = Self {
+            generation: 0,
+            stager,
+            ready,
+            returned,
+            reallocated: 0,
+        };
+        (pool, return_to)
     }
 
     pub(crate) fn stager(&self) -> &FrameStager {
         &self.stager
     }
 
-    /// Поток сменился: новая раскладка, новое поколение. Прежние ячейки, лежащие в пуле, выбрасываются,
-    /// а возвращённые позже узнаются по поколению и выбрасываются при выдаче.
+    /// Поток сменился: новая раскладка, новое поколение. Ячейки остаются прежними, под новую раскладку каждая
+    /// размечается при выдаче — и те, что лежат в пуле, и те, что вернутся от стадии B позже.
     pub(crate) fn begin_generation(&mut self, stager: FrameStager) {
         self.generation += 1;
         self.stager = stager;
-        self.fill_ready();
     }
 
-    /// Возвращает в пул ячейку, которую не отдали на запись (кадр не понадобился). Ячейку старого
-    /// поколения выбрасывает.
+    /// Возвращает в пул ячейку, которую не отдали на запись (кадр не понадобился).
     pub(crate) fn put_back(&mut self, frame: PreparedFrame) {
+        self.ready.push(frame);
+    }
+
+    /// Сколько ячеек выделено заново с прошлого вопроса.
+    pub(crate) fn take_reallocated(&mut self) -> u64 {
+        std::mem::take(&mut self.reallocated)
+    }
+
+    /// Приводит ячейку к текущей раскладке.
+    fn fit(&mut self, frame: PreparedFrame) -> PreparedFrame {
         if frame.generation == self.generation {
-            self.ready.push(frame);
+            return frame;
+        }
+        let PreparedFrame { cell, raw_result, .. } = frame;
+        let cell = self.stager.adopt_cell(cell).unwrap_or_else(|_too_small| {
+            self.reallocated += 1;
+            new_cell(&self.stager)
+        });
+        PreparedFrame {
+            generation: self.generation,
+            cell,
+            raw_result,
         }
     }
 
     /// Ждёт свободную ячейку текущего поколения не дольше `wait` (`Duration::ZERO` — без ожидания).
     pub(crate) fn take(&mut self, wait: Duration) -> CellPoll {
         if let Some(frame) = self.ready.pop() {
-            return CellPoll::Cell(frame);
+            return CellPoll::Cell(self.fit(frame));
         }
-        let deadline = Instant::now() + wait;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.returned.recv_timeout(left) {
-                Ok(frame) if frame.generation == self.generation => return CellPoll::Cell(frame),
-                // Ячейка прежней раскладки: пул под неё больше не рассчитан, она просто освобождается.
-                Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) => return CellPoll::Pending,
-                Err(RecvTimeoutError::Disconnected) => return CellPoll::WriterStopped,
-            }
+        match self.returned.recv_timeout(wait) {
+            Ok(frame) => CellPoll::Cell(self.fit(frame)),
+            Err(RecvTimeoutError::Timeout) => CellPoll::Pending,
+            Err(RecvTimeoutError::Disconnected) => CellPoll::WriterStopped,
         }
     }
+}
+
+fn new_cell(stager: &FrameStager) -> StagedFrame {
+    let headroom = stager.record_bytes() / HEADROOM_SHARE_OF_STEP;
+    stager.new_cell_with_headroom(usize::try_from(headroom).unwrap_or(0))
 }

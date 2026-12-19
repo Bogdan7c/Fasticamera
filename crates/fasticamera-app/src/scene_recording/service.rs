@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use camera_contract::zoom::StandbyPolicy;
 use camera_screen::{RawSceneEndReason, RawSceneFacts, RawSceneReadiness};
 use raw_series::scene::SceneStream;
 use raw_series_recorder::{PauseError, StopReason};
@@ -99,6 +100,11 @@ impl SceneRecordingService {
             last_facts: None,
             readiness: None,
         }
+    }
+
+    /// Когда во время сцены соседнюю камеру можно держать тёплой.
+    pub fn standby_policy(&self) -> StandbyPolicy {
+        StandbyPolicy::UpToFrameRate(self.config.warm_neighbour_up_to_fps)
     }
 
     /// Идёт ли сцена (в том числе на паузе).

@@ -134,7 +134,12 @@ impl ObservingScenario for VideoBudgetScenario {
         }
         // Режим прогона решает действующее значение тумблера «RAW Scene»; план, негодный для сцены (`still`,
         // действия 3A), отвергается здесь, до шагов: `Record` не нажимается.
-        match choose_run_mode(context.camera_screen.effective_raw_scene_switch(), &plan) {
+        let scene_section = context.camera_screen.raw_scene_section().cloned().unwrap_or_default();
+        match choose_run_mode(
+            context.camera_screen.effective_raw_scene_switch(),
+            &plan,
+            &scene_section,
+        ) {
             Err(error) => return ScenarioStep::Finished(failed(error.to_string())),
             Ok(RunMode::RawScene(scene_plan)) => {
                 return match RawSceneRun::start(context, &plan, scene_plan) {

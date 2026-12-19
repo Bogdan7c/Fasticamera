@@ -50,7 +50,8 @@ enum ConsumerSlot {
     Detached,
     /// Подключён, ждёт сцену.
     Attached(LosslessFrames),
-    /// Забран сценой: он у рекордера, и до конца сцены слот пуст.
+    /// Забран сценой: он у рекордера, и до конца сцены слот пуст. Пока так, тумблер на поток не действует: поток,
+    /// начатый посреди сцены (переворот), обязан читаться процессором, иначе продолжать сцену было бы не на чем.
     WithScene,
 }
 
@@ -83,36 +84,64 @@ impl StreamSide {
         }
     }
 
-    /// Тумблер выключен: флаг снят, ждущий потребитель уничтожен. Потребитель, забранный сценой, остаётся у неё:
-    /// его уничтожит рекордер, а свежий уже не подключится.
+    /// Тумблер выключен: флаг снят, ждущий потребитель уничтожен. Идущую сцену это не трогает: и флаг, и потребитель
+    /// остаются ей до конца, а снимет их [`Self::after_scene`].
     fn want_no_scene(&self) {
-        self.stream.set_cpu_read_wanted(CpuReadWanted::No);
         let mut slot = locked(&self.consumer);
-        if matches!(*slot, ConsumerSlot::Attached(_)) {
-            *slot = ConsumerSlot::Detached;
+        if matches!(*slot, ConsumerSlot::WithScene) {
+            return;
         }
+        self.stream.set_cpu_read_wanted(CpuReadWanted::No);
+        *slot = ConsumerSlot::Detached;
+    }
+
+    /// Сцена кончилась и свой потребитель уничтожила: слот приходит к тому, что тумблер хочет сейчас. `false` — вход
+    /// этого потока сцене не отдавался, менять нечего.
+    ///
+    /// Желание спрашивается ПОД замком слота: тумблер, выключенный в этот же миг, либо уже виден здесь, либо найдёт
+    /// слот подключённым и снимет потребителя сам ([`Self::want_no_scene`]).
+    fn after_scene(&self, scene_wanted: impl FnOnce() -> bool) -> bool {
+        let mut slot = locked(&self.consumer);
+        if !matches!(*slot, ConsumerSlot::WithScene) {
+            return false;
+        }
+        *slot = if scene_wanted() {
+            ConsumerSlot::Attached(self.stream.attach_lossless_consumer(self.queue_plan))
+        } else {
+            // Тумблер выключили, пока шла сцена: следующий поток снова «как сегодня».
+            self.stream.set_cpu_read_wanted(CpuReadWanted::No);
+            ConsumerSlot::Detached
+        };
+        true
+    }
+
+    /// Собран ли идущий поток так, как хочет тумблер: чтение процессором и место в пуле под очередь рекордера.
+    /// `None` — потока нет.
+    fn built_as_wanted(&self, scene_wanted: bool) -> Option<bool> {
+        let shown = self.stream.shown_cpu_read()?;
+        let queue_fits = self.stream.shown_pool_fits_lossless_queues()?;
+        Some(shown.is_enabled() == scene_wanted && queue_fits)
     }
 
     /// Собран ли идущий поток иначе, чем хочет тумблер; `false` и когда потока нет (следующий создастся верно).
     fn mismatches(&self, scene_wanted: bool) -> bool {
-        self.stream
-            .shown_cpu_read()
-            .is_some_and(|shown| shown.is_enabled() != scene_wanted)
+        self.built_as_wanted(scene_wanted) == Some(false)
     }
 
     /// Идёт ли поток и собран ли он как надо.
     fn matches_running(&self, scene_wanted: bool) -> bool {
-        self.stream
-            .shown_cpu_read()
-            .is_some_and(|shown| shown.is_enabled() == scene_wanted)
+        self.built_as_wanted(scene_wanted) == Some(true)
     }
 
     fn availability(&self) -> StreamAvailability {
         match self.stream.shown_cpu_read() {
             None => StreamAvailability::NoStream,
             Some(CpuRead::Disabled) => StreamAvailability::CpuReadNotEnabled,
-            // Потребитель, подключённый уже ПОСЛЕ создания потока, пулом не учтён: такой поток тоже надо пересобрать.
             Some(CpuRead::Enabled) => match *locked(&self.consumer) {
+                // Потребитель, подключённый уже ПОСЛЕ создания потока, пулом не учтён: такой поток тоже надо пересобрать.
+                ConsumerSlot::Attached(_) if self.stream.shown_pool_fits_lossless_queues() == Some(false) => {
+                    StreamAvailability::QueueNotInPool
+                }
                 ConsumerSlot::Attached(_) => StreamAvailability::Ready,
                 ConsumerSlot::Detached | ConsumerSlot::WithScene => StreamAvailability::CpuReadNotEnabled,
             },
@@ -317,18 +346,9 @@ impl SceneStreamSource for SceneStreamControl {
     }
 
     fn attach_fresh_consumer(&self, stream: SceneStream) {
-        let side = self.side(stream);
-        let mut slot = locked(&side.consumer);
         // Страж службы зовёт этот метод ровно по каждому забранному входу; чужое состояние слота не затираем.
-        if !matches!(*slot, ConsumerSlot::WithScene) {
+        if !self.side(stream).after_scene(|| self.scene_wanted()) {
             tracing::warn!(target: LOG_TARGET, ?stream, "свежий потребитель запрошен, а вход потока сцене не отдавался");
-            return;
         }
-        *slot = if self.scene_wanted() {
-            ConsumerSlot::Attached(side.stream.attach_lossless_consumer(side.queue_plan))
-        } else {
-            // Тумблер выключили, пока шла сцена: потребителя не подключаем, поток вернётся «как сегодня».
-            ConsumerSlot::Detached
-        };
     }
 }

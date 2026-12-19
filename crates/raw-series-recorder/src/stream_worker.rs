@@ -12,6 +12,8 @@
 //! * Потеря рекордера (FR69): кадры раньше потерянного пишутся, потерянный и всё после него — нет. Конец
 //!   назначается на первом кадре ПОСЛЕ потерянного, на пустом ожидании или на прерывании потока; за это время
 //!   все кадры очереди перед потерей уже ушли на запись.
+//! * Конец потока камеры (`end_stream`) сцену сразу не кончает: новый поток ждут до срока ([`crate::stream_break`]),
+//!   потому что так выглядят и переворот, и отключение. Пока его ждут, срок тишины не действует.
 //! * Поток всегда говорит стадии B `StreamClosed` (страж), даже при панике: иначе стадия B не закроется.
 
 use std::collections::HashSet;
@@ -22,11 +24,9 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use camera_contract::frame_passport::StreamPassport;
-use frame_journal::record::{BaseRecord, EventRecord, SceneFrameNotRecordedReason};
-use raw_frame_stream::{
-    DefectReason, LosslessFrames, LosslessPoll, StreamDefect, StreamInterruption, StreamInterruptionCause,
-};
-use raw_series::scene::{FramesNotRecorded, SceneEnding, SceneFrameHeader, SceneStream};
+use frame_journal::record::SceneFrameMark;
+use raw_frame_stream::{DefectReason, LosslessFrames, LosslessPoll, StreamDefect, StreamInterruption};
+use raw_series::scene::{SceneEnding, SceneFrameHeader, SceneStream};
 use raw_series::{BufferLayout, FrameHeader, InterruptionCause, SkipReason};
 
 use crate::cells::{CellPoll, CellPool, PreparedFrame};
@@ -38,7 +38,9 @@ use crate::ports::FrameBytesPort;
 use crate::run_report::StageCosts;
 use crate::shared::SceneShared;
 use crate::status::CountedEvent;
-use crate::stream_change::{frames_discarded_by, interruption_cause_of, journal_stream_of, prepare_change};
+use crate::stream_break::{ResumeWait, StreamBreak};
+use crate::stream_change::{StreamChangeKind, frames_discarded_by, prepare_change};
+use crate::stream_notes::StreamNotes;
 use crate::writer_commands::{FrameCommand, WriterCommand};
 
 /// Почему поток кадров прекращает шаги.
@@ -126,11 +128,11 @@ struct StreamWorker {
     known_cameras: HashSet<String>,
     held: Vec<HeldFrame>,
     pending_loss: Option<PendingLoss>,
-    /// Причина смены потока, которую назвало последнее прерывание; пока кадров нового потока нет — ждёт.
-    pending_change_cause: Option<InterruptionCause>,
-    /// Кадры сцены, выброшенные из очереди прерываниями с тех пор, как писался прошлый поток; уйдут в заголовок
-    /// сегмента, который откроет первый кадр нового потока. Несколько прерываний до этого кадра складываются.
-    pending_unrecorded: Option<FramesNotRecorded>,
+    /// Разрыв потока: ждём ли новый и какие кадры он стоил (уйдут в заголовок сегмента, который откроет первый
+    /// записанный кадр нового потока).
+    stream_break: StreamBreak,
+    /// Последний кадр этого потока, отданный на запись: с него журнал отсчитывает паузу на смене камеры.
+    last_recorded: Option<SceneFrameMark>,
     last_activity: Instant,
     timings: StageTimings,
 }
@@ -149,8 +151,8 @@ impl StreamWorker {
             known_cameras: parts.known_cameras,
             held: Vec::new(),
             pending_loss: None,
-            pending_change_cause: None,
-            pending_unrecorded: None,
+            stream_break: StreamBreak::default(),
+            last_recorded: None,
             last_activity: Instant::now(),
             timings: StageTimings::default(),
         }
@@ -204,6 +206,8 @@ impl StreamWorker {
         match self.lossless.wait_next(self.shared.config.wait_tick()) {
             LosslessPoll::Frame(lease) => {
                 self.last_activity = Instant::now();
+                // Кадр после конца потока может прийти только от нового: очередь отдаёт всё строго по порядку.
+                self.stream_break.note_frame_arrived();
                 // Брак мог случиться, пока мы ждали: он раньше этого кадра по порядку очереди.
                 self.drain_defects()?;
                 self.on_frame(LeaseGuard::new(lease))
@@ -264,6 +268,11 @@ impl StreamWorker {
         }
     }
 
+    /// Голос этого потока в журнале.
+    fn notes(&self) -> StreamNotes<'_> {
+        StreamNotes::new(&self.shared, self.stream)
+    }
+
     // --- Потери ----------------------------------------------------------------------------------------
 
     fn drain_defects(&mut self) -> Flow {
@@ -296,7 +305,11 @@ impl StreamWorker {
             }
             LossImpact::EndsScene => {
                 if self.pending_loss.is_none() {
-                    self.announce_loss_in_journal(sequence, timestamp, reason);
+                    let lost = SceneFrameMark {
+                        seq: sequence.0,
+                        sensor_ns: timestamp.as_nanos(),
+                    };
+                    self.notes().frame_lost(lost, reason);
                     self.pending_loss = Some(PendingLoss {
                         sequence,
                         timestamp,
@@ -305,29 +318,6 @@ impl StreamWorker {
                 }
             }
         }
-    }
-
-    fn announce_loss_in_journal(
-        &self,
-        sequence: camera_contract::frame_passport::FrameSequence,
-        timestamp: camera_contract::capture_result::SensorTimestamp,
-        reason: SkipReason,
-    ) {
-        let journal_reason = match reason {
-            SkipReason::BufferReadFailed => SceneFrameNotRecordedReason::BufferReadFailed,
-            // Остальные причины — «рекордер не принял кадр в очередь».
-            SkipReason::QueueOverflow | SkipReason::WriteFailed | SkipReason::OutOfSpace => {
-                SceneFrameNotRecordedReason::QueueOverflow
-            }
-        };
-        self.shared.journal.emit_base(|| {
-            BaseRecord::Event(EventRecord::scene_frame_not_recorded(
-                journal_stream_of(self.stream),
-                sequence.0,
-                timestamp.as_nanos(),
-                journal_reason,
-            ))
-        });
     }
 
     /// Конец сцены из-за ожидающей потери: все кадры перед потерянным уже отправлены.
@@ -391,7 +381,7 @@ impl StreamWorker {
         // Новый сегмент нужен при новом паспорте и при названном пропуске: кадры, выброшенные прерыванием, называет
         // заголовок сегмента, а дыре внутри сегмента назвать себя нечем. Паспорт после прерывания обычно новый (сессию
         // собирают заново), но от этого сцена не зависит.
-        let stream_changed = !Arc::ptr_eq(&frame_stream, &self.passport) || self.pending_unrecorded.is_some();
+        let stream_changed = !Arc::ptr_eq(&frame_stream, &self.passport) || self.stream_break.has_unrecorded();
         if stream_changed {
             if !self.held.is_empty() {
                 // Придержанные кадры старой раскладки не дожили до подтверждения: порядок «старые, потом смена»
@@ -400,7 +390,9 @@ impl StreamWorker {
                 guard.give_back_unused();
                 return Ok(());
             }
+            let switching_since = Instant::now();
             self.switch_stream(&guard)?;
+            self.timings.record(StagePhase::SwitchStream, switching_since.elapsed());
         }
         let mut frame = self.take_cell()?;
         let staged_at = Instant::now();
@@ -452,6 +444,10 @@ impl StreamWorker {
     }
 
     fn send_frame(&mut self, header: SceneFrameHeader, frame: PreparedFrame) -> Flow {
+        self.last_recorded = Some(SceneFrameMark {
+            seq: header.frame.sequence.0,
+            sensor_ns: header.frame.sensor_timestamp.as_nanos(),
+        });
         let command = WriterCommand::Frame(Box::new(FrameCommand {
             stream: self.stream,
             header,
@@ -469,6 +465,10 @@ impl StreamWorker {
             match self.pool.take(self.shared.config.wait_tick()) {
                 CellPoll::Cell(frame) => {
                     self.timings.record(StagePhase::WaitForCell, started.elapsed());
+                    match self.pool.take_reallocated() {
+                        0 => {}
+                        cells => self.shared.status.count(CountedEvent::StagingCellsReallocated(cells)),
+                    }
                     return Ok(frame);
                 }
                 CellPoll::WriterStopped => return Err(write_failed("стадия записи остановилась")),
@@ -487,20 +487,22 @@ impl StreamWorker {
         }
     }
 
-    /// Первый кадр нового потока: писатель начинает новый сегмент, пул получает новое поколение ячеек.
+    /// Первый кадр нового потока: писатель начинает новый сегмент, пул размечает свои ячейки под новую раскладку.
     fn switch_stream(&mut self, guard: &LeaseGuard) -> Flow {
-        let cause = self
-            .pending_change_cause
-            .take()
-            .unwrap_or(InterruptionCause::StreamRestarted);
+        // Что произошло, говорят сами паспорта: камера другая — её сменили, та же — поток пересобрали. Причина
+        // прерывания этого не знает: переворот и пересборка сессии выглядят для очереди одинаково.
+        let kind = StreamChangeKind::between(&self.passport, &guard.lease().passport().stream);
+        let unrecorded = self.stream_break.take_unrecorded();
+        self.notes()
+            .stream_changed(kind, self.last_recorded, guard.lease().passport(), unrecorded);
         let prepared = prepare_change(
             self.stream,
             guard.lease(),
             self.frame_bytes.as_ref(),
             self.shared.descriptions.as_ref(),
             &mut self.known_cameras,
-            cause,
-            self.pending_unrecorded.take(),
+            kind.manifest_cause(),
+            unrecorded,
         )
         .map_err(|error| write_failed(error.to_string()))?;
         self.commands
@@ -519,31 +521,57 @@ impl StreamWorker {
 
     // --- Прерывание потока и тишина ----------------------------------------------------------------------
 
+    /// Поток прерван (кончился, перезапущен или обменян с тёплой камерой): сцену это не кончает, дальше ждём кадры
+    /// нового. Кончает её только срок без нового потока ([`Self::on_idle`]).
     fn on_interruption(&mut self, interruption: StreamInterruption) -> Flow {
-        // Брак очереди раньше прерывания по порядку: его надо принять до расчёта номеров выброшенных кадров (брак
-        // сдвигает счёт номеров) и до решения «потеря раньше прерывания».
+        // Брак очереди раньше прерывания по порядку: его надо принять до решения «потеря раньше прерывания».
         self.drain_defects()?;
-        // Потеря раньше прерывания: сцена кончается ей, а не обрывом.
-        self.end_with_pending_loss()?;
-        if interruption.cause == StreamInterruptionCause::StreamEnded {
-            return Err(Stop::Ending(SceneEnding::CameraInterrupted {
-                cause: interruption_cause_of(interruption.cause),
-            }));
+        // Потеря раньше прерывания: сцена кончается ей, а не сменой потока. Кадры перед потерей ещё лежали в очереди, и
+        // прерывание их выбросило: записать их уже нельзя, но молчать о них тоже.
+        if let Some(loss) = self.pending_loss {
+            self.name_frames_discarded_before(loss.sequence, &interruption)?;
         }
-        // Перезапуск потока или переход на тёплую камеру — не конец: сцена продолжится новым сегментом.
+        self.end_with_pending_loss()?;
         if self.shared.gate.view().status != GateStatus::Closed {
             self.shared.status.count(CountedEvent::FramesDiscardedOnStreamChange(
-                interruption.discarded_in_queue as u64,
+                interruption.discarded_count() as u64,
             ));
         }
         self.note_discarded_frames(&interruption)?;
-        self.pending_change_cause = Some(interruption_cause_of(interruption.cause));
-        self.last_activity = Instant::now();
+        let now = Instant::now();
+        tracing::info!(stream = %self.stream, cause = ?interruption.cause, "рекордер сцены: поток камеры прерван, ждём новый");
+        self.stream_break.note_interruption(interruption.cause, now);
+        self.last_activity = now;
         Ok(())
     }
 
-    /// Выброшенные прерыванием кадры очереди: если они входили в сцену, пропуск становится явным. Журнал узнаёт о нём
-    /// сразу, сегмент — когда первый кадр нового потока откроет его (`pending_unrecorded`).
+    /// Сцена кончается потерей кадра `lost`, а прерывание выбросило из очереди кадры раньше него: журнал называет их
+    /// сразу, сегмента для них уже не будет.
+    fn name_frames_discarded_before(
+        &self,
+        lost: camera_contract::frame_passport::FrameSequence,
+        interruption: &StreamInterruption,
+    ) -> Flow {
+        let discarded = frames_discarded_by(interruption).map_err(|error| write_failed(error.to_string()))?;
+        let Some(before_loss) = discarded.and_then(|discarded| discarded.clipped_before(lost)) else {
+            return Ok(());
+        };
+        if let DiscardImpact::Gap(gap) = self
+            .shared
+            .gate
+            .classify_discarded_on_stream_change(self.stream, before_loss)
+        {
+            self.shared
+                .status
+                .count(CountedEvent::FramesDiscardedOnStreamChange(gap.count.get()));
+            self.notes().frames_discarded(gap);
+        }
+        Ok(())
+    }
+
+    /// Выброшенные прерыванием кадры очереди: если они входили в сцену, пропуск станет явным, когда первый кадр нового
+    /// потока откроет сегмент. До тех пор назвать его нельзя: если камера не вернётся, это не дыра в сцене, а кадры
+    /// после её конца.
     fn note_discarded_frames(&mut self, interruption: &StreamInterruption) -> Flow {
         let discarded = frames_discarded_by(interruption).map_err(|error| write_failed(error.to_string()))?;
         let Some(discarded) = discarded else {
@@ -562,33 +590,45 @@ impl StreamWorker {
                     "рекордер сцены: смена потока выбросила кадры начала сцены, старт отказан"
                 );
             }
-            DiscardImpact::Gap(gap) => {
-                self.announce_discarded_in_journal(gap);
-                self.pending_unrecorded = Some(match self.pending_unrecorded.take() {
-                    Some(earlier) => earlier.followed_by(gap),
-                    None => gap,
-                });
-            }
+            DiscardImpact::Gap(gap) => self.stream_break.add_unrecorded(gap),
         }
         Ok(())
     }
 
-    fn announce_discarded_in_journal(&self, gap: FramesNotRecorded) {
-        self.shared.journal.emit_base(|| {
-            BaseRecord::Event(EventRecord::scene_frames_discarded(
-                journal_stream_of(self.stream),
-                gap.first_sequence.0,
-                gap.last_sequence.0,
-                gap.count.get(),
-                SceneFrameNotRecordedReason::StreamChanged,
-            ))
-        });
+    /// Поток кончился и за срок не вернулся. Основная камера — конец сцены. Вторая (Dual-Cam) — нет: её закрывает
+    /// переворот на фронтальную, и сцена идёт дальше с одной основной (решение владельца 19.12.2026).
+    fn on_stream_gone(&mut self) -> Flow {
+        match self.stream {
+            SceneStream::Main => Err(Stop::Ending(SceneEnding::CameraInterrupted {
+                cause: InterruptionCause::CameraDisconnected,
+            })),
+            SceneStream::Secondary => {
+                tracing::warn!("рекордер сцены: вторая камера не вернулась, сцена идёт с одной основной");
+                self.notes().stream_ended(self.last_recorded);
+                self.stream_break.accept_absence();
+                Ok(())
+            }
+        }
     }
 
-    /// Пустое ожидание: очередь пуста, значит все кадры перед потерей уже лежат в сцене; заодно проверка, не
-    /// встала ли камера (на паузе и до подтверждения границы тишина — норма).
+    /// Пустое ожидание: очередь пуста, значит все кадры перед потерей уже лежат в сцене; заодно проверка, вернулась ли
+    /// камера после конца потока и не встала ли она без него (на паузе и до подтверждения границы тишина — норма).
     fn on_idle(&mut self) -> Flow {
         self.end_with_pending_loss()?;
+        let now = Instant::now();
+        match self
+            .stream_break
+            .resume_wait(now, self.shared.config.stream_resume_timeout())
+        {
+            // Поток кончился, и нового нет: это отключение. Пауза и граница ни при чём — камеры действительно нет.
+            ResumeWait::Expired => return self.on_stream_gone(),
+            // У ожидания свой срок; срок тишины начнётся заново с первого кадра нового потока.
+            ResumeWait::Waiting | ResumeWait::AbsenceAccepted => {
+                self.last_activity = now;
+                return Ok(());
+            }
+            ResumeWait::NotWaiting => {}
+        }
         let recording = matches!(self.shared.gate.view().status, GateStatus::Confirmed { .. });
         if self.shared.gate.is_paused() || !recording {
             self.last_activity = Instant::now();

@@ -23,6 +23,8 @@ mod scene_fakes;
 #[path = "scene_recording_service/harness.rs"]
 mod scene_parts;
 
+#[path = "scene_recording_service/camera_switch.rs"]
+mod camera_switch;
 #[path = "scene_recording_service/lifecycle.rs"]
 mod lifecycle;
 #[path = "scene_recording_service/recording.rs"]

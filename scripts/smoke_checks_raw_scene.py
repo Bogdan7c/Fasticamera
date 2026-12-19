@@ -109,7 +109,7 @@ def _sensor_row(sensor: object) -> dict | None:
 
 # Фазы стадий рекордера и имена их ключей в отчёте сценария. Строка пишет ТОЛЬКО перечисленное: новый ключ отчёта
 # без записи здесь молча не дойдёт до строки (поэтому тест строки проверяет каждый).
-STAGE_PHASES = ("stage_frame", "write_blob", "wait_for_cell")
+STAGE_PHASES = ("stage_frame", "write_blob", "wait_for_cell", "switch_stream")
 WRITER_PHASES = (
     "frame_call",
     "frame_bytes_to_storage",
@@ -133,6 +133,7 @@ RECORDER_COUNTER_FIELDS = (
     "frames_dropped_while_paused",
     "frames_discarded_on_stream_change",
     "stream_changes",
+    "staging_cells_reallocated",
     "sensor_samples_rejected",
     "audio_items_rejected",
     "memory_rows_rejected",

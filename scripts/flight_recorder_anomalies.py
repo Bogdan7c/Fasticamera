@@ -17,6 +17,7 @@ from flight_recorder_denoise_anomalies import explained_base_event_keys, find_de
 from flight_recorder_exposure import HANDLED_BASE_EVENTS
 from flight_recorder_exposure_anomalies import find_three_a_anomalies
 from flight_recorder_scene import SCENE_EVENT_NAMES, find_scene_anomalies
+from flight_recorder_scene_switch import is_stream_junction, main_stream_junctions
 from flight_recorder_speed_anomalies import find_speed_anomalies
 from flight_recorder_stab_anomalies import find_stab_anomalies
 from flight_recorder_timeline import (
@@ -99,7 +100,7 @@ def analyze_journal(journal: Journal, timeline: Timeline, thresholds: Thresholds
     frames = _camera_frames(journal)
     period_ns = _median_sensor_period_ns(frames)  # один период кадра на обе проверки: разрыв сенсора и шаг видео
     _events(journal, collector, thresholds)
-    _camera_frame_gaps(frames, period_ns, collector, thresholds)
+    _camera_frame_gaps(frames, period_ns, collector, thresholds, main_stream_junctions(journal))
     _video_steps(journal, collector, thresholds, period_ns, warnings)
     _submits_and_packets(journal, timeline, collector)
     _screen_skip_runs(timeline, collector, thresholds)
@@ -216,8 +217,17 @@ def _median_sensor_period_ns(frames: list[dict]) -> float | None:
     return statistics.median(sensor_steps) if len(sensor_steps) >= MIN_INTERVALS_FOR_MEDIAN else None
 
 
-def _camera_frame_gaps(frames: list[dict], period_ns: float | None, collector: _Collector, thresholds: Thresholds) -> None:
+def _camera_frame_gaps(
+    frames: list[dict], period_ns: float | None, collector: _Collector, thresholds: Thresholds, junctions: dict[int, int]
+) -> None:
+    """``seq_gap`` и ``sensor_gap`` между соседними по номеру кадрами камеры.
+
+    ``junctions`` — стыки основного потока из событий ``scene_stream_changed`` (журнал сцены): разрыв номеров и времени на
+    самом стыке объяснён сменой камеры (пауза 350-530 мс и номера, не дождавшиеся ответа камеры) и аномалией не считается;
+    он назван в ``summary``. Разрыв где-либо ещё, в том числе внутри потока, находится как раньше."""
     for previous, current in zip(frames, frames[1:]):
+        if is_stream_junction(junctions, previous["seq"], current["seq"]):
+            continue
         seq_jump = current["seq"] - previous["seq"]
         if seq_jump != 1:
             missing = f"seq {previous['seq'] + 1}..{current['seq'] - 1} нет" if seq_jump > 1 else "seq не растёт"
