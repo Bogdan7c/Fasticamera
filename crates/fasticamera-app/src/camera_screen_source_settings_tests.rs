@@ -288,6 +288,15 @@ impl Stand {
     }
 
     fn start_with_presence(store: SettingsStore, presence: CameraPresence) -> Self {
+        Self::start_with_sharing(store, presence, None)
+    }
+
+    /// Экран над хранилищем с настоящим владельцем раздачи сцен (если дан): раздача просит паузу камеры (FR106).
+    fn start_with_sharing(
+        store: SettingsStore,
+        presence: CameraPresence,
+        sharing: Option<crate::lan_sharing::SceneSharingHandle>,
+    ) -> Self {
         let engine = FakeEngine::new();
         let render = Arc::new(ScriptedRender::default());
         let haptics = Arc::new(RecordingHaptics::default());
@@ -305,6 +314,20 @@ impl Stand {
         let runtime = wiring.runtime_for_screen(Box::new(SharedEngine(Arc::clone(&engine))), render.clone());
         let (sender, receiver) = screen_input_channel(16);
         let board = Arc::new(ScreenBoard::default());
+        let mut executor = EffectExecutor::new(EffectTargets {
+            camera: Box::new(camera),
+            haptics: Arc::clone(&haptics) as Arc<dyn HapticsService>,
+            commands: Arc::new(QuietCommands),
+            render: render.clone(),
+            capture: Arc::clone(&capture) as Arc<dyn CaptureService>,
+            shutter_sound: Arc::new(crate::camera_screen_service::SilentShutterSound::default()),
+            lens: camera_contract::zoom::LensIntentChannel::new(),
+            look: None,
+        })
+        .with_settings(runtime);
+        if let Some(handle) = sharing {
+            executor = executor.with_scene_sharing(handle);
+        }
         let source = CameraScreenSource::new(ScreenSourceParts {
             look_white_stops: crate::look_white_stops::LookWhiteStopsWatcher::silent(),
             scope_labels: crate::scope_labels::ScopeLabelsWatcher::silent(),
@@ -320,17 +343,7 @@ impl Stand {
             gravity: GravityLink::Unavailable {
                 reason: "тест".to_owned(),
             },
-            executor: EffectExecutor::new(EffectTargets {
-                camera: Box::new(camera),
-                haptics: Arc::clone(&haptics) as Arc<dyn HapticsService>,
-                commands: Arc::new(QuietCommands),
-                render: render.clone(),
-                capture: Arc::clone(&capture) as Arc<dyn CaptureService>,
-                shutter_sound: Arc::new(crate::camera_screen_service::SilentShutterSound::default()),
-                lens: camera_contract::zoom::LensIntentChannel::new(),
-                look: None,
-            })
-            .with_settings(runtime),
+            executor,
             board: Arc::clone(&board),
             report_min_interval: Duration::ZERO,
         });
@@ -734,3 +747,6 @@ fn low_light_priority_and_iso_limit_changes_reach_the_engine_live() {
 
 #[path = "camera_screen_source_settings_denoise_tests.rs"]
 mod denoise_tests;
+
+#[path = "camera_screen_source_preview_pause_tests.rs"]
+mod preview_pause_tests;

@@ -2,10 +2,11 @@
 //!
 //! Весь `unsafe` crate-а — в safety-модулях с `// SAFETY:`: [`native_window`],
 //! `motion_event`, `sensor_thread` (датчики платформы и датчики сцены: список датчиков, описание датчика), `still_unsafe` (direct buffer и дескриптор снимка), `choreographer_thread`, `thermal_ffi`, `performance_hint_ffi`. Остальные модули безопасны
-//! (`power_sampler` — поток опроса батареи через JNI, `battery_state_reader` — лёгкое чтение состояния батареи, без `unsafe`).
+//! (`power_sampler` — поток опроса батареи через JNI, `battery_state_reader` — лёгкое чтение состояния батареи, `battery_sample_reader` — однократное чтение полного показания с током для журнала, без `unsafe`).
 
 mod aaudio_capture;
 mod audio_capture;
+mod battery_sample_reader;
 mod battery_state_reader;
 mod callback_policy;
 mod choreographer_thread;

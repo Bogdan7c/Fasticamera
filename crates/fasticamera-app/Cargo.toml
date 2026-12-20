@@ -71,6 +71,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 libc.workspace = true
+# Раздача RAW-сцен по домашней сети (sim-04b): сервер HTTP на std; полку сцен и владельца включения даёт это приложение.
+lan-share.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
@@ -108,3 +110,10 @@ android_log-sys.workspace = true
 
 [lints]
 workspace = true
+
+# Раздача сцен на ПК, сквозная проверка (sim-04b): настоящий сервер приложения и настоящий скрипт переноса
+# `scripts/raw_series_pull.py`. Свой `main`, потому что тот же исполняемый файл служит проверяющей программой
+# для скрипта (`--act-as-checker`): вложенной сборки `raw-series-check` внутри теста нет.
+[[test]]
+name = "lan_share_pull_end_to_end"
+harness = false

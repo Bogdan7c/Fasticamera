@@ -11,7 +11,7 @@
 #                           [--encoder-operating-rate-percent N] [--encoder-max-b-frames N] [--encoder-muxer-write inline|decoupled]
 #                           [--flight-recorder on|off] [--flight-recorder-layers all|none|имя[,имя]]
 #                           [--flight-recorder-grid 4|8|16|32] [--flight-recorder-warp-grid full|summary_only]
-#                           [--raw-scene on|off]
+#                           [--raw-scene on|off] [--pause-preview on|off]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
@@ -66,6 +66,10 @@
 # --flight-recorder-warp-grid full|summary_only — подробность сетки искажения стабилизатора на этот запуск: full — полная сетка каждого
 # кадра (около +18 МБ журнала в минуту в 1080p60), summary_only — только сводка в записи кадра. Сильнее тумблера «Full Warp Grid» в
 # настройках; слой сам не включает (нужен --flight-recorder-layers stabilization или all). Без флага — решает настройка (сводка).
+# --pause-preview on|off — тумблер «Pause Preview» (Настройки → Debug, FR106) на этот запуск: on — пока сцены раздаются по сети (тумблер «Share
+# Scenes»), камера на тёплой паузе на любом экране, off — камера живая и во время раздачи. Сильнее настройки (умолчание «включено»); прогон
+# идёт с -e settings_memory none, и это единственный способ задать паузу без нажатий на экране. В файл настроек не пишется. Неверное значение
+# (не on и не off, пустое, с большой буквы) отвергается до телефона.
 # --raw-scene on|off — тумблер «RAW Scene» (Настройки → Debug, sim-04) на этот запуск: on — кнопка записи в режиме ВИДЕО снимает RAW-сцену
 # вместо видео (каталог: /sdcard/Android/data/<пакет>/files/raw-scenes/, забирать `scripts/raw_series_pull.py`), off — видео как обычно.
 # Сильнее настройки; прогон идёт с -e settings_memory none, и это единственный способ включить сцену без нажатий на экране. В файл
@@ -266,6 +270,8 @@ flight_recorder_warp_grid=""
 flight_recorder_warp_grid_given=false
 raw_scene=""
 raw_scene_given=false
+pause_preview=""
+pause_preview_given=false
 timeout_given=false
 neutral_card=false
 keep_captures=false
@@ -307,6 +313,7 @@ while [[ $# -gt 0 ]]; do
         --flight-recorder-grid) flight_recorder_grid="${2:-}"; flight_recorder_grid_given=true; shift 2 ;;
         --flight-recorder-warp-grid) flight_recorder_warp_grid="${2:-}"; flight_recorder_warp_grid_given=true; shift 2 ;;
         --raw-scene) raw_scene="${2:-}"; raw_scene_given=true; shift 2 ;;
+        --pause-preview) pause_preview="${2:-}"; pause_preview_given=true; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
         --keep-captures) keep_captures=true; shift ;;
         -h|--help) usage; exit "$EXIT_OK" ;;
@@ -443,6 +450,10 @@ fi
 # Пустое значение — тоже ошибка (флаг дан, но без значения), как у слоёв и сетки журнала.
 if [[ "$raw_scene_given" == true && ! "$raw_scene" =~ ^(on|off)$ ]]; then
     log_error "--raw-scene ждёт on или off, а не '$raw_scene'"
+    exit "$EXIT_USAGE"
+fi
+if [[ "$pause_preview_given" == true && ! "$pause_preview" =~ ^(on|off)$ ]]; then
+    log_error "--pause-preview ждёт on или off, а не '$pause_preview'"
     exit "$EXIT_USAGE"
 fi
 if [[ ( -n "$encoder_max_b_frames" || -n "$encoder_muxer_write" ) && ! "$scenario" =~ ^(video|video-.*)$ ]]; then
@@ -666,6 +677,7 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${flight_recorder_grid:+-e flight_recorder_grid "$flight_recorder_grid"} \
     ${flight_recorder_warp_grid:+-e flight_recorder_warp_grid "$flight_recorder_warp_grid"} \
     ${raw_scene:+-e raw_scene "$raw_scene"} \
+    ${pause_preview:+-e pause_preview "$pause_preview"} \
     -e white_memory none \
     -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"

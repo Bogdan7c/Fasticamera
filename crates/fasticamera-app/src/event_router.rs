@@ -325,6 +325,13 @@ impl EventRouter {
         self.saf_picker = Some(broker);
     }
 
+    /// Подключает владельца раздачи сцен по сети: пауза и возврат приложения доходят до него через сервис экрана.
+    #[must_use]
+    pub fn with_scene_sharing(mut self, handle: crate::lan_sharing::SceneSharingHandle) -> Self {
+        self.camera_screen.set_scene_sharing(handle);
+        self
+    }
+
     /// Работает, пока живы отправители событий (на телефоне — весь процесс).
     pub fn run(mut self) {
         self.install_camera_screen();

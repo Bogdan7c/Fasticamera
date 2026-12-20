@@ -369,6 +369,41 @@ class VideoBudgetScriptTests(unittest.TestCase):
         syntax = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, timeout=30)
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
+    # ---- тумблер «Pause Preview» (FR106) ----
+
+    def test_pause_preview_reaches_the_phone_as_given_and_only_when_asked(self) -> None:
+        for value in ("on", "off"):
+            with self.subTest(value):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                self.run_script("--pause-preview", value, "video-budget")
+
+                start = self.start_call()
+                self.assertIn(f"-e pause_preview {value}", start)
+                self.assertIn("-e settings_memory none", start, "закреп идёт при памяти настроек none")
+                self.assertNotIn("raw_scene", start, "паузу превью с флагом сцены не путаем")
+        self.adb_log.write_text("", encoding="utf-8")
+
+        self.run_script("video-budget")
+
+        self.assertNotIn("pause_preview", self.start_call(), "без флага extra нет вообще: решает настройка")
+
+    def test_bad_pause_preview_values_are_refused_before_the_phone(self) -> None:
+        for label, value in {"слово не из набора": "yes", "с большой буквы": "On", "пустое значение": "", "с пробелом": "on "}.items():
+            with self.subTest(label):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                completed = self.run_script("--pause-preview", value, "video-budget")
+
+                self.assert_refused_before_the_phone(completed)
+                self.assertIn("--pause-preview ждёт on или off", completed.stderr + completed.stdout)
+
+    def test_the_header_describes_the_pause_preview_flag(self) -> None:
+        text = (SCRIPTS_DIR / "device-smoke.sh").read_text(encoding="utf-8")
+
+        self.assertIn("[--pause-preview on|off]", text, "флаг есть в строке использования")
+        self.assertIn("# --pause-preview on|off —", text, "и описан в шапке")
+
     def test_the_stabilization_layer_name_reaches_the_phone_as_given(self) -> None:
         self.adb_log.write_text("", encoding="utf-8")
 

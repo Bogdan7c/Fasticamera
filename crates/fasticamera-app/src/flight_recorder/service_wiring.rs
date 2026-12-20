@@ -18,9 +18,12 @@ use std::time::Duration;
 use frame_journal::{AppInfo, DeviceInfo, JournalDirectory, JournalService, JournalSink};
 use render_loop::config::VideoPerformanceHint;
 use settings_contract::DebugSettings;
-use shell_contract::power::BatteryStateSource;
+use shell_contract::power::{BatterySampleSource, BatteryStateSource};
 use shell_contract::thermal_policy::ThermalPolicy;
 
+use super::battery_current::{
+    BatteryCurrentCounters, BatteryCurrentSampler, BatteryCurrentSettings, DeviceCurrentConvention,
+};
 use super::control::{ControlHandle, ControlOutcome, JournalControl, PostOutcome};
 use super::environment::EnvironmentSampler;
 use super::environment_mapping::performance_hint_mode_of;
@@ -69,6 +72,8 @@ struct Running {
     /// Нагрев, питание и режим подсказки для заголовков записей; части подключаются позже журнала
     /// (`attach_thermal_policy`, `attach_battery_source`, `attach_performance_hint`).
     environment: StartEnvironmentSource,
+    /// Ток и напряжение батареи раз в секунду; источник подключается позже журнала (`attach_battery_current`).
+    battery_current: BatteryCurrentSampler,
 }
 
 enum LinkState {
@@ -194,6 +199,36 @@ impl FlightRecorderLink {
         }
     }
 
+    /// Подключает источник тока батареи: пока журнал включён, раз в период (`flight_recorder.battery_current`) в него
+    /// попадает `battery_current`. Источник — одно чтение «сейчас» без заявки на датчик, поэтому сценарии замера тока
+    /// не мешают журналу и журнал не мешает им. Единица и знак тока — правила устройства (`convention`). Подключается
+    /// отдельно и один раз, как и остальные части оболочки. `false` — журнала нет или источник уже подключён.
+    pub fn attach_battery_current(
+        &self,
+        source: Arc<dyn BatterySampleSource>,
+        convention: DeviceCurrentConvention,
+    ) -> bool {
+        match &*self.state {
+            LinkState::Running(running) => running.battery_current.attach_source(
+                source,
+                BatteryCurrentSettings {
+                    period: running.launch.battery_current().period(),
+                    convention,
+                    warn_every: running.launch.environment().failure_log_every(),
+                },
+            ),
+            LinkState::Unavailable { .. } => false,
+        }
+    }
+
+    /// Счётчики чтения тока батареи (диагностика и тесты); у недоступного журнала — нули.
+    pub fn battery_current_counters(&self) -> BatteryCurrentCounters {
+        match &*self.state {
+            LinkState::Running(running) => running.battery_current.counters(),
+            LinkState::Unavailable { .. } => BatteryCurrentCounters::default(),
+        }
+    }
+
     /// Фиксирует режим подсказки системе (ADPF) на эту сборку по тому же переключателю, что читает рендер
     /// (`render.video_path_ab.performance_hint`): режим попадает в заголовок каждой записи, чтобы инструмент
     /// отличал «подсказка выключена» от «слой выключен». `false` — журнала нет или режим уже зафиксирован.
@@ -266,12 +301,22 @@ impl FlightRecorder {
         // Журнал включился (желаемое состояние применено) — выборка питания греет кэш батареи на СВОЁМ потоке: так
         // старт записи берёт готовое состояние и не ждёт чтения (E10). Не включился — вызов ничего не делает.
         let power = environment.power.clone();
-        let control = JournalControl::spawn(Arc::clone(&service), Box::new(move || power.note_journal_enabled()))
-            .map_err(|error| format!("поток управления журналом не запущен: {error}"))?;
+        // Тот же момент запускает чтение тока (поток чтения сам выйдет, когда журнал выключат).
+        let battery_current = BatteryCurrentSampler::new(sink.clone());
+        let battery_current_hook = battery_current.clone();
+        let control = JournalControl::spawn(
+            Arc::clone(&service),
+            Box::new(move || {
+                power.note_journal_enabled();
+                battery_current_hook.note_journal_active();
+            }),
+        )
+        .map_err(|error| format!("поток управления журналом не запущен: {error}"))?;
         let running = Running {
             service,
             control: control.handle(),
             environment,
+            battery_current,
             sink,
             identity,
             launch: launch.clone(),

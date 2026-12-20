@@ -13,6 +13,8 @@
 //!   учёт потерь и сбоев чтения;
 //! * [`battery_state`] — лёгкое чтение состояния батареи «сейчас» (зарядка, питание, температура, уровень) без
 //!   подписки и без тока: для журнала «чёрный ящик», не мешает замеру тока;
+//! * [`battery_sample`] — ОДНО полное показание «сейчас» (с током) без подписки и без заявки на датчик: для журнала
+//!   «чёрный ящик», который читает ток раз в секунду и не должен занимать датчик, нужный сценариям замера;
 //! * `fake` (фича `fake-power-source` или тесты) — подставной источник для тестов потребителей.
 //!
 //! Знак тока — ловушка. По документации Android положительный `CURRENT_NOW` — ток В батарею
@@ -37,6 +39,7 @@ use serde::Serialize;
 
 use crate::clock::MonotonicNanos;
 
+pub mod battery_sample;
 pub mod battery_state;
 #[cfg(any(test, feature = "fake-power-source"))]
 pub mod fake;
@@ -44,6 +47,7 @@ pub mod sampling;
 #[cfg(test)]
 mod tests;
 
+pub use battery_sample::BatterySampleSource;
 pub use battery_state::{BatteryState, BatteryStateError, BatteryStateSource};
 pub use sampling::{
     PowerPushOutcome, PowerReadFailure, PowerSampleRing, PowerSampling, PowerSamplingPeriod, PowerSamplingRequest,

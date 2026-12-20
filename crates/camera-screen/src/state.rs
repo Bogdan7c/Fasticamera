@@ -30,7 +30,7 @@ use crate::outcome::RejectionCounters;
 use crate::pip::{DualCamPipState, point_in_rect};
 use crate::saving::SavingShots;
 use crate::settings::{CaptureSettings, FlashMode, TimerSetting};
-use crate::settings_view::{CameraActivityWish, SettingsView};
+use crate::settings_view::SettingsView;
 use crate::shutter::{ShotRequestId, ShutterState, ThumbnailState};
 use crate::thumbnail::{PictureTiming, ThumbnailBlend, ThumbnailCounters, ThumbnailTracker};
 use crate::tools::ToolId;
@@ -215,19 +215,6 @@ impl ScreenState {
     /// Шаг и пределы EV, действующие сейчас (из снимка настроек; до него — из конфига экрана).
     pub fn exposure_config(&self) -> ExposureConfig {
         self.settings_view.exposure_config()
-    }
-
-    /// Чего экран хочет от камеры (решение 350): пока страница настроек открыта — тёплой паузы. Уровневый запрос:
-    /// приложение читает его каждый кадр, как `white_tracking_hold()`.
-    ///
-    /// Пока снимок ещё добирает кадры (затвор не `Idle`, см. [`ShutterState::needs_live_camera`]), пожелание
-    /// остаётся `Live` даже при открытой странице: пауза остановила бы повторяющийся запрос и провалила бы
-    /// вспышку или серию. Как только кадры захвачены (`CaptureSecured`), пожелание становится паузой.
-    pub fn camera_activity_wish(&self) -> CameraActivityWish {
-        if self.shutter.needs_live_camera() {
-            return CameraActivityWish::Live;
-        }
-        self.settings_view.camera_activity_wish()
     }
 
     /// Открыта ли страница настроек (любая подстраница).

@@ -407,6 +407,13 @@ pub struct OverlayLayout {
     pub quicktake_mask_peak_alpha: f32,
     /// Текст по центру кадра, когда камеры нет (`is_camera_unavailable()`).
     pub unavailable_text: String,
+    /// Первая строка надписи, когда камера на паузе ради раздачи сцен (FR106): «Preview paused».
+    pub preview_paused_text: String,
+    /// Вторая строка надписи под паузой ради раздачи: причина («Sharing scenes»).
+    pub preview_paused_reason_text: String,
+    /// Расстояние между базовыми линиями строк двустрочной надписи по центру кадра, pt. `[estimate]` 24 при кегле
+    /// роли `MenuItem`: строки не слипаются и читаются как один блок.
+    pub notice_line_pitch_pt: f64,
 }
 
 impl Default for OverlayLayout {
@@ -429,6 +436,9 @@ impl Default for OverlayLayout {
             quicktake_mask_ramp_ms: 250.0,
             quicktake_mask_peak_alpha: 0.55,
             unavailable_text: "Camera unavailable".to_owned(),
+            preview_paused_text: "Preview paused".to_owned(),
+            preview_paused_reason_text: "Sharing scenes".to_owned(),
+            notice_line_pitch_pt: 24.0,
         }
     }
 }
@@ -606,6 +616,7 @@ impl WidgetLayoutConfig {
             ("focus.sun_touch_width_pt", focus.sun_touch_width_pt),
             ("focus.sun_touch_height_pt", focus.sun_touch_height_pt),
             ("focus.sun_scale_extent_pt", focus.sun_scale_extent_pt),
+            ("overlay.notice_line_pitch_pt", overlay.notice_line_pitch_pt),
             ("overlay.grid_line_width_pt", overlay.grid_line_width_pt),
             ("overlay.level_length_pt", overlay.level_length_pt),
             ("overlay.level_thickness_pt", overlay.level_thickness_pt),

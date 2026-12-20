@@ -28,6 +28,7 @@ mod golden_files;
 mod metering_rate_goldens;
 mod mode_capsule_goldens;
 mod photo_surface_goldens;
+mod preview_pause_goldens;
 mod quicktake_goldens;
 mod raw_scene_goldens;
 mod render_rig;

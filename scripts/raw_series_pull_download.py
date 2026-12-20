@@ -5,6 +5,10 @@
 Инвариант: размер ``.part`` на диске всегда равен числу байтов, принятых из потока подряд с начала файла, поэтому
 после обрыва (Ctrl+C, отвал adb, перегрев выключил Wi-Fi-отладку) смещение берётся прямо из размера файла, а стык
 не теряет и не дублирует ни байта. Итоговое имя файл получает только после проверки размера и суммы.
+Откуда берутся байты (adb, прямой TCP, приложение по сети), загрузчик не знает: источник выдаёт ``FileTransport``.
+Большой файл способ, который умеет отрезки (``RangedFileTransport``), качает по частям: карта принятого — в
+``raw_series_pull_pieces``, а правило «итоговое имя только после проверки» одно на оба пути и живёт здесь.
+Сумму CRC32C считает внедряемая функция (``raw_series_pull_crc``: быстрый бинарь или запасной Python).
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from raw_series_pull_common import (
     Clock,
     FileTransport,
     PullError,
+    RangedFileTransport,
     RemoteFileStreamer,
     Reporter,
     format_bytes,
@@ -43,40 +48,13 @@ from raw_series_pull_config import (
     STREAM_CHUNK_BYTES,
     STREAM_STALL_TIMEOUT_SECONDS,
 )
+from raw_series_pull_crc import Crc32cCalculator, crc32c_of_file
 from raw_series_pull_manifest import FileSeal
+from raw_series_pull_pieces import PendingPiece, PiecedFile, collapse_to_prefix
 
 # Код «adb не ответил»: как у ``run_adb_subprocess`` в ``device_thermal_log`` при зависании.
 EXIT_STALLED = 124
 EXIT_ADB_NOT_STARTED = 127
-
-# CRC32C (полином Кастаньоли, отражённый вид) — как в ``raw_series::crc32c``; ``zlib.crc32`` — другой полином.
-_CRC32C_POLYNOMIAL_REFLECTED = 0x82F63B78
-_CRC32C_INITIAL = 0xFFFFFFFF
-
-
-def _build_crc32c_table() -> tuple[int, ...]:
-    table = []
-    for byte_value in range(256):
-        remainder = byte_value
-        for _ in range(8):
-            remainder = (remainder >> 1) ^ _CRC32C_POLYNOMIAL_REFLECTED if remainder & 1 else remainder >> 1
-        table.append(remainder)
-    return tuple(table)
-
-
-_CRC32C_TABLE = _build_crc32c_table()
-
-
-def crc32c_of_file(path: Path) -> str:
-    """CRC32C всех байтов файла: восемь цифр ``0-9a-f`` (как в ``files[].crc32c`` манифеста)."""
-    state = _CRC32C_INITIAL
-    table = _CRC32C_TABLE
-    with path.open("rb") as stream:
-        while chunk := stream.read(STREAM_CHUNK_BYTES):
-            for byte_value in chunk:
-                state = table[(state ^ byte_value) & 0xFF] ^ (state >> 8)
-    return f"{state ^ 0xFFFFFFFF:08x}"
-
 
 class TransferProgress:
     """Ход забора одной записи: сколько принято, скорость, оставшееся время; строка не чаще раза в интервал.
@@ -185,23 +163,28 @@ class ResumableFileDownloader:
     звать из нескольких потоков для РАЗНЫХ файлов: у каждого файла свои ``.part`` и свой источник.
     """
 
-    def __init__(self, transport: FileTransport, local_directory: Path, progress: TransferProgress) -> None:
+    def __init__(
+        self,
+        transport: FileTransport,
+        local_directory: Path,
+        progress: TransferProgress,
+        crc32c: Crc32cCalculator = crc32c_of_file,
+    ) -> None:
         self._transport = transport
         self._local_directory = local_directory
         self._progress = progress
+        self._crc32c = crc32c
 
     def fetch(self, remote_path: str, name: str, remote_size: int, seal: FileSeal | None) -> FetchResult:
         """Приводит файл на ПК к виду телефона: пропускает целый, докачивает частичный, иначе качает с нуля.
 
         ``seal`` — печать из манифеста (если файл в ней есть): после скачивания сверяется CRC32C.
         """
+        if self._already_whole(name, remote_size, seal):
+            return FetchResult(name, FetchKind.ALREADY_COMPLETE)
         final_path = self._local_directory / name
         part_path = self._local_directory / (name + PARTIAL_SUFFIX)
-        if final_path.exists():
-            if self._is_intact(final_path, remote_size, seal):
-                self._progress.credit_existing(remote_size)
-                return FetchResult(name, FetchKind.ALREADY_COMPLETE)
-            final_path.unlink()  # лежит под итоговым именем, но не сходится: качаем заново, как будто его нет
+        collapse_to_prefix(self._local_directory, name, remote_size)  # прошлый запуск мог качать этот файл по частям
         resumed_from = self._usable_partial_size(part_path, remote_size)
         self._progress.credit_existing(resumed_from)
         if resumed_from < remote_size:
@@ -209,6 +192,49 @@ class ResumableFileDownloader:
         self._verify_partial(part_path, name, remote_size, seal)
         os.replace(part_path, final_path)
         return FetchResult(name, FetchKind.RESUMED if resumed_from else FetchKind.DOWNLOADED, resumed_from)
+
+    def open_pieces(self, name: str, remote_size: int, seal: FileSeal | None, piece_bytes: int) -> PiecedFile | None:
+        """Готовит загрузку большого файла по частям; ``None`` — файл уже лежит целый, качать нечего."""
+        if self._already_whole(name, remote_size, seal):
+            return None
+        pieced = PiecedFile.open(self._local_directory, name, remote_size, piece_bytes)
+        self._progress.credit_existing(pieced.received_bytes)
+        return pieced
+
+    def fetch_piece(
+        self, transport: RangedFileTransport, remote_path: str, pieced: PiecedFile, piece: PendingPiece
+    ) -> None:
+        """Принимает одну часть. Разные части одного файла можно качать из разных потоков одновременно."""
+        received = 0
+
+        def write_and_count(chunk: bytes) -> None:
+            nonlocal received
+            write_chunk(chunk)
+            received += len(chunk)
+            self._progress.add_received(len(chunk))
+
+        with pieced.writer(piece) as write_chunk, transport.lease_range_streamer() as stream_range:
+            result = stream_range(remote_path, piece.offset, piece.length, write_and_count)
+        if received < piece.length:
+            raise self._connection_lost(pieced.name, pieced.received_bytes, pieced.size, result)
+
+    def finish_pieces(self, pieced: PiecedFile, resumed_from: int, seal: FileSeal | None) -> FetchResult:
+        """Все части приняты: та же проверка и то же переименование, что у файла, принятого подряд."""
+        self._verify_partial(pieced.data_path, pieced.name, pieced.size, seal)
+        os.replace(pieced.data_path, self._local_directory / pieced.name)
+        pieced.forget_map()
+        return FetchResult(pieced.name, FetchKind.RESUMED if resumed_from else FetchKind.DOWNLOADED, resumed_from)
+
+    def _already_whole(self, name: str, remote_size: int, seal: FileSeal | None) -> bool:
+        """Файл уже лежит под итоговым именем и сходится. Не сходится — стирается: качаем заново, как будто его нет."""
+        final_path = self._local_directory / name
+        if not final_path.exists():
+            return False
+        if self._is_intact(final_path, remote_size, seal):
+            self._progress.credit_existing(remote_size)
+            return True
+        final_path.unlink()
+        return False
 
     def _usable_partial_size(self, part_path: Path, remote_size: int) -> int:
         """Сколько байтов уже принято. Недокачка длиннее файла на телефоне — мусор: стираем, начинаем с нуля."""
@@ -231,11 +257,15 @@ class ResumableFileDownloader:
             result = stream_file(remote_path, offset_bytes, write_chunk)
         received_total = part_path.stat().st_size
         if received_total < remote_size:
-            reason = result.stderr.strip() or f"код {result.returncode}"
-            raise PullError(
-                f"{name}: связь оборвалась на {received_total} из {remote_size} Б ({reason}); "
-                "скачанное сохранено, повторите ту же команду — докачает с этого места"
-            )
+            raise self._connection_lost(name, received_total, remote_size, result)
+
+    @staticmethod
+    def _connection_lost(name: str, received_total: int, remote_size: int, result: AdbResult) -> PullError:
+        reason = result.stderr.strip() or f"код {result.returncode}"
+        return PullError(
+            f"{name}: связь оборвалась на {received_total} из {remote_size} Б ({reason}); "
+            "скачанное сохранено, повторите ту же команду — докачает с этого места"
+        )
 
     def _verify_partial(self, part_path: Path, name: str, remote_size: int, seal: FileSeal | None) -> None:
         """Размер и (если есть печать) сумма: расхождение — файл стирается, чтобы не докачивать порчу."""
@@ -250,9 +280,8 @@ class ResumableFileDownloader:
     def _is_intact(self, path: Path, remote_size: int, seal: FileSeal | None) -> bool:
         return path.stat().st_size == remote_size and (seal is None or self._matches_seal(path, seal))
 
-    @staticmethod
-    def _matches_seal(path: Path, seal: FileSeal) -> bool:
-        return path.stat().st_size == seal.byte_count and crc32c_of_file(path) == seal.crc32c
+    def _matches_seal(self, path: Path, seal: FileSeal) -> bool:
+        return path.stat().st_size == seal.byte_count and self._crc32c(path) == seal.crc32c
 
 
 # Код «передачу отменили снаружи» (Ctrl+C в главном потоке): как «убит сигналом INT».

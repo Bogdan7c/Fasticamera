@@ -133,12 +133,13 @@ fn read_one_sample(
 }
 
 /// Итог JNI-части чтения: массив нужной длины или ошибка раскладки (не ошибка JNI).
-enum SnapshotRead {
+/// Общий с однократным чтением для журнала (`battery_sample_reader`).
+pub(super) enum SnapshotRead {
     Slots([i64; slot::COUNT]),
     Malformed(BatterySnapshotError),
 }
 
-fn read_snapshot_slots(env: &mut Env<'_>, platform: &JObject<'_>) -> jni::errors::Result<SnapshotRead> {
+pub(super) fn read_snapshot_slots(env: &mut Env<'_>, platform: &JObject<'_>) -> jni::errors::Result<SnapshotRead> {
     let returned = env
         .call_method(platform, jni_str!("readBatterySnapshot"), jni_sig!("()[J"), &[])?
         .l()?;

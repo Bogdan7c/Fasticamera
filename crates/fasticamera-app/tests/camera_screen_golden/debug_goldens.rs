@@ -199,7 +199,10 @@ fn the_drawn_badge_follows_the_apps_word_over_the_snapshot_choice() {
 fn the_debug_page_shows_a_yellow_switch_only_when_the_recorder_is_on() {
     with_rig(|rig| {
         let open_debug = |switch: FlightRecorderSwitch| {
-            let mut driver = driver_with_page(|settings| settings.debug.flight_recorder = switch);
+            let mut driver = driver_with_page(|settings| {
+                settings.debug.pause_preview = settings_contract::PausePreviewSwitch::Off;
+                settings.debug.flight_recorder = switch;
+            });
             driver.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
             driver.run(SETTLE_MS);
             driver
@@ -285,13 +288,32 @@ fn the_armed_clear_row_changes_only_its_own_row() {
     });
 }
 
-/// Страница `Debug` с настройками из `edit`, открытая и устоявшаяся.
+/// Страница `Debug` с настройками из `edit`, открытая и устоявшаяся. Тумблер «Pause Preview» по умолчанию включён
+/// (жёлтый), а эти тесты считают жёлтые переключатели журнала, слоёв и сетки: он здесь выключен, чтобы счёт
+/// оставался про их предмет. Сам тумблер проверяет `preview_pause_goldens`.
 fn debug_page_with(edit: impl FnOnce(&mut settings_contract::AppSettings)) -> ScreenDriver {
-    let mut driver = driver_with_page(edit);
+    let mut driver = driver_with_page(|settings| {
+        settings.debug.pause_preview = settings_contract::PausePreviewSwitch::Off;
+        edit(settings);
+    });
     driver.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
     driver.run(SETTLE_MS);
     driver
 }
+
+/// Страница `Debug` с настройками из `edit`, сдвинутая протяжкой на [`WARP_TEST_SCROLL_PT`]. Группа «Scene Sharing»
+/// (`sim-04b`) подняла «Full Warp Grid» ниже первого экрана; сдвиг одинаков на всех страницах теста, поэтому
+/// порядок строк друг относительно друга сохраняется, а выше сдвига остаются только выключенные строки.
+fn debug_page_scrolled_with(edit: impl FnOnce(&mut settings_contract::AppSettings)) -> ScreenDriver {
+    let mut driver = debug_page_with(edit);
+    driver.drag(Point::new(220.0, 600.0), Point::new(220.0, 600.0 - WARP_TEST_SCROLL_PT));
+    driver.run(SETTLE_MS);
+    driver
+}
+
+/// На сколько pt листается страница в тесте «Full Warp Grid»: выше этого сдвига — журнал, «RAW Scene», «Share Scenes» и «Pause Preview»,
+/// у которых в тесте жёлтых переключателей нет.
+const WARP_TEST_SCROLL_PT: f64 = 250.0;
 
 /// Центры жёлтых переключателей сверху вниз.
 fn yellow_switch_ys_px(driver: &ScreenDriver) -> Vec<f32> {
@@ -418,7 +440,8 @@ fn all_layers_on_shows_the_all_row_and_every_layer_row_on_and_a_chosen_layer_alo
 #[test]
 fn the_full_warp_grid_switch_is_a_single_yellow_row_below_the_layer_rows_and_independent_of_all_layers() {
     with_rig(|rig| {
-        let full = debug_page_with(|settings| settings.debug.warp_grid = settings_contract::WarpGridSetting::Full);
+        let full =
+            debug_page_scrolled_with(|settings| settings.debug.warp_grid = settings_contract::WarpGridSetting::Full);
         let full_shot = render(rig, &full);
         let full_ys = yellow_switch_ys_px(&full);
         assert_eq!(
@@ -427,7 +450,7 @@ fn the_full_warp_grid_switch_is_a_single_yellow_row_below_the_layer_rows_and_ind
             "полная сетка включена — один жёлтый переключатель: {full_ys:?}"
         );
 
-        let all_layers = debug_page_with(|settings| {
+        let all_layers = debug_page_scrolled_with(|settings| {
             settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::On);
         });
         let all_layers_ys = yellow_switch_ys_px(&all_layers);
@@ -436,7 +459,7 @@ fn the_full_warp_grid_switch_is_a_single_yellow_row_below_the_layer_rows_and_ind
             "тумблер сетки стоит ниже самой нижней строки слоёв: {full_ys:?} / {all_layers_ys:?}"
         );
 
-        let both = debug_page_with(|settings| {
+        let both = debug_page_scrolled_with(|settings| {
             settings.debug.warp_grid = settings_contract::WarpGridSetting::Full;
             settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::On);
         });

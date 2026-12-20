@@ -1,7 +1,7 @@
 //! Конфиг хранилища настроек: имя файла, режим, частота записи.
 
 use serde::{Deserialize, Serialize};
-use settings_contract::{DebugSettings, MeteringPeriod, RawSceneSwitch};
+use settings_contract::{DebugSettings, MeteringPeriod, PausePreviewSwitch, RawSceneSwitch};
 
 /// Самый длинный допустимый интервал между записями: больше — правка успеет потеряться при закрытии.
 const MAX_WRITE_INTERVAL_MS: u64 = 10_000;
@@ -50,8 +50,9 @@ pub enum ConfigError {
 /// Закреплённое значение сильнее того, что лежит в настройках, но в `settings.json` НЕ попадает и снимка не меняет:
 /// после запуска без закрепления действует выбор человека, как раньше. Получатели значения (старт приложения и
 /// исполнитель настроек экрана) спрашивают итог у хранилища ([`crate::SettingsStore::launch_pins`]), а не сравнивают
-/// сами. Закрепляются: частота замера автоматики (FR39) и тумблер «RAW Scene» (sim-04): сценарий на телефоне
-/// задаёт их флагами, а режим `settings_memory none` иначе молча затёр бы флаг умолчанием настроек.
+/// сами. Закрепляются: частота замера автоматики (FR39), тумблер «RAW Scene» (sim-04) и тумблер «Pause Preview»
+/// (FR106): сценарий на телефоне задаёт их флагами, а режим `settings_memory none` иначе молча затёр бы флаг
+/// умолчанием настроек.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct LaunchPins {
@@ -61,6 +62,10 @@ pub struct LaunchPins {
     /// включённый человеком тумблер (замер без сцены), а не «ничего не задано».
     #[serde(deserialize_with = "raw_scene_pin_from_launch_config")]
     pub raw_scene: Option<RawSceneSwitch>,
+    /// Тумблер «Pause Preview» на этот запуск (FR106); `None` — решает настройка. Закреп `Off` тоже закреп: приёмка
+    /// на телефоне может раздавать сцены при живой камере, даже если человек оставил паузу включённой.
+    #[serde(deserialize_with = "pause_preview_pin_from_launch_config")]
+    pub pause_preview: Option<PausePreviewSwitch>,
 }
 
 /// Разбор закрепа `raw_scene` из конфига запуска: serde-ошибка варианта не называет поля, а запуск обязан
@@ -71,6 +76,15 @@ where
 {
     Option::<RawSceneSwitch>::deserialize(deserializer)
         .map_err(|error| serde::de::Error::custom(format!("launch_pins.raw_scene: {error}")))
+}
+
+/// Разбор закрепа `pause_preview` из конфига запуска: имя поля в ошибке — по той же причине, что у `raw_scene`.
+fn pause_preview_pin_from_launch_config<'de, D>(deserializer: D) -> Result<Option<PausePreviewSwitch>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<PausePreviewSwitch>::deserialize(deserializer)
+        .map_err(|error| serde::de::Error::custom(format!("launch_pins.pause_preview: {error}")))
 }
 
 impl LaunchPins {
@@ -84,12 +98,18 @@ impl LaunchPins {
         self.raw_scene.unwrap_or(chosen)
     }
 
-    /// Группа «Debug» с действующим тумблером сцены: закреп запуска подменяет только `raw_scene`, остальные поля
-    /// (журнал, слои, сетки) остаются выбором человека. Именно эту группу получают потребители, которым нужен
-    /// итог (журнал «чёрного ящика», экран, исполнитель настроек), а не снимок с диска.
+    /// Тумблер паузы камеры, который действует на самом деле: закреплённый запуском, иначе выбранный человеком.
+    pub fn pause_preview_over(&self, chosen: PausePreviewSwitch) -> PausePreviewSwitch {
+        self.pause_preview.unwrap_or(chosen)
+    }
+
+    /// Группа «Debug» с действующими тумблерами сцены и паузы камеры: закреп запуска подменяет только `raw_scene` и
+    /// `pause_preview`, остальные поля (журнал, слои, сетки) остаются выбором человека. Именно эту группу получают
+    /// потребители, которым нужен итог (журнал «чёрного ящика», экран, исполнитель настроек), а не снимок с диска.
     pub fn debug_over(&self, chosen: DebugSettings) -> DebugSettings {
         DebugSettings {
             raw_scene: self.raw_scene_over(chosen.raw_scene),
+            pause_preview: self.pause_preview_over(chosen.pause_preview),
             ..chosen
         }
     }

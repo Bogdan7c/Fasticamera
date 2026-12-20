@@ -2,7 +2,7 @@
 //! журналов и сцен (план `flight-recorder`, FR12, FR16–FR19, FR21, FR70).
 //!
 //! Страница — последняя строка главной (после «Advanced»). Значения берутся из снимка настроек. Порядок групп:
-//! журнал → «RAW Scene» → слои («All Layers» и по строке на слой) → полная сетка искажения (тумблер «Full Warp
+//! журнал → «RAW Scene» → «Scene Sharing» (состояние экрана, не настройка) → «Pause Preview» → слои («All Layers» и по строке на слой) → полная сетка искажения (тумблер «Full Warp
 //! Grid») → сетка зон → очистка журналов → очистка сцен. Строки очистки — действия, а не настройки: нажатие идёт
 //! через двойное касание ([`crate::settings_view::ClearConfirmation`]), общее для обеих строк.
 //!
@@ -13,10 +13,11 @@ use settings_contract::{DebugLayer, SettingItem, SummaryGridSetting};
 use ui_kit::list::RowAccessory;
 
 use super::content::{GroupContent, PageContent, RowContent, RowIntent, ToggleTarget};
+use super::debug_scene_sharing::scene_sharing_group;
 use super::debug_text::DebugSettingsText;
 use super::pages::{PageInputs, check_of, choice_row, group, switch_row};
 use super::text::SettingsPageText;
-use crate::settings_view::{ClearConfirmation, ClearTarget, SettingsPage};
+use crate::settings_view::{ClearConfirmation, ClearTarget, SceneSharing, SettingsPage};
 
 /// Строка входа на страницу `Debug` — отдельная группа без подписи, последняя на главной странице.
 pub(super) fn entry_group(text: &SettingsPageText) -> GroupContent {
@@ -55,6 +56,19 @@ pub(super) fn debug_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
                 ToggleTarget::DebugRawScene,
             )],
             Some(text.raw_scene_footnote.clone()),
+        ),
+        // Раздача сцен — состояние экрана: здесь группа «выключено», живую подставляет `current_page`.
+        scene_sharing_group(&SceneSharing::default(), text),
+        // Строка СРАЗУ под раздачей: отдельная группа со своей сноской, чтобы строка «Address» и сноска раздачи не
+        // разрывали её связь с тумблером раздачи (сноска у группы одна).
+        group(
+            &text.pause_preview_group,
+            vec![switch_row(
+                &text.pause_preview,
+                inputs.settings.debug.pause_preview.is_on(),
+                ToggleTarget::DebugPausePreview,
+            )],
+            Some(text.pause_preview_footnote.clone()),
         ),
         layers_group(inputs),
         group(

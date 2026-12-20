@@ -48,6 +48,8 @@ pub enum NoChangeReason {
     /// Прежний запрос к платформе (системный SAF-пикер, цифровая клавиатура) ещё в пути: повторный тап не
     /// открывает второй диалог. Отличается от `ValueUnchanged`: значение тут ни при чём, ждём ответ платформы.
     RequestAlreadyInFlight,
+    /// Факт о раздаче сцен пришёл при выключенном тумблере: он относится к прошлому включению и отброшен.
+    StaleSceneSharingFact,
 }
 
 /// Причина отказа.
@@ -128,11 +130,14 @@ pub enum Rejection {
     /// Действие недоступно, пока идёт RAW-сцена: фото во время записи (снимок нагрузил бы процессор и накопитель и
     /// мог бы оборвать сцену, FR90) и пауза (на паузе обработка идёт на кадрах, которых нет в сцене, FR92).
     NotAvailableDuringRawScene,
+    /// Камера на паузе ради раздачи сцен (тумблер «Pause Preview», FR106): снимать и записывать нечем. Отказ снимается
+    /// выключением раздачи, выключением тумблера или тем, что камера занята (занятую камеру пауза не трогает).
+    PreviewPausedForSharing,
 }
 
 impl Rejection {
     /// Число причин (размер таблицы счётчиков). Сверяется с [`Rejection::ALL`] на этапе компиляции.
-    const COUNT: usize = 36;
+    const COUNT: usize = 37;
 
     /// Номер ячейки счётчика. `match` без `_`: новый вариант `Rejection` не скомпилируется, пока ему
     /// не дали номер, — забытая ячейка невозможна. Согласованность номеров с `ALL` проверяет тест.
@@ -174,6 +179,7 @@ impl Rejection {
             Rejection::VideoStillBusy => 33,
             Rejection::StabilizationUnavailableForFormat => 34,
             Rejection::NotAvailableDuringRawScene => 35,
+            Rejection::PreviewPausedForSharing => 36,
         }
     }
 
@@ -215,6 +221,7 @@ impl Rejection {
         Rejection::VideoStillBusy,
         Rejection::StabilizationUnavailableForFormat,
         Rejection::NotAvailableDuringRawScene,
+        Rejection::PreviewPausedForSharing,
     ];
 }
 

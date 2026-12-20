@@ -70,8 +70,20 @@ import org.json.JSONObject
  * `rawScene` — закрепление тумблера «RAW Scene» на один запуск (intent-параметр `raw_scene`: `on` или `off`, поле
  * `app_config.launch_pins.raw_scene`). Сильнее тумблера в настройках, в `settings.json` не пишется: приёмка на телефоне
  * идёт с `settings_memory none`, и без закрепления тумблер по умолчанию молча затёр бы флаг. Регистр и пробелы по краям
- * не важны (см. [RawSceneLaunchPin]); другое значение — громкое исключение при запуске. Закреп `on` сам включает
+ * не важны (см. [OnOffLaunchPin]); другое значение — громкое исключение при запуске. Закреп `on` сам включает
  * журнал «чёрного ящика» даже при `flight_recorder off`.
+ *
+ * `pausePreview` — закрепление тумблера «Pause Preview» (камера на паузе, пока сцены раздаются, FR106) на один запуск
+ * (intent-параметр `pause_preview`: `on` или `off`, поле `app_config.launch_pins.pause_preview`). Сильнее тумблера в
+ * настройках, в `settings.json` не пишется: приёмка на телефоне идёт с `settings_memory none`, и без закрепления
+ * умолчание настроек («включено») молча затёрло бы флаг. Разбор — общий с `raw_scene` ([OnOffLaunchPin]).
+ *
+ * `shareScenes` — закрепление раздачи сцен по домашней сети на один запуск (intent-параметр `share_scenes`: `on` или
+ * `off`, поле `lan_share.start`). `on` включает раздачу без касания тумблера «Share Scenes»; в `settings.json` не
+ * пишется, как и сам тумблер (он живёт до закрытия приложения). Разбор — общий с `raw_scene` ([OnOffLaunchPin]).
+ *
+ * `applicationId` — имя пакета запущенной сборки (`BuildConfig.APPLICATION_ID`, у debug с суффиксом `.debug`), поле
+ * `lan_share.package`: приложение называет его в ответе раздачи `/v1/info`, чтобы ПК знал, с какой сборкой говорит.
  *
  * `flightRecorderDirectory` — каталог журналов «чёрного ящика» (`getExternalFilesDir(null)/flight-recorder`, то есть
  * `Android/data/<пакет>/files/flight-recorder`: папку забирают по USB и из release). Передаётся ВСЕМ сборкам, поле
@@ -182,6 +194,9 @@ data class NativeConfig(
     val settingsMemory: String? = null,
     val meteringPeriod: String? = null,
     val rawScene: String? = null,
+    val shareScenes: String? = null,
+    val pausePreview: String? = null,
+    val applicationId: String? = null,
     val rawSceneDirectory: String? = null,
     val flightRecorderDirectory: String? = null,
     val flightRecorder: String? = null,
@@ -341,8 +356,21 @@ data class NativeConfig(
             val pins = appConfig.optJSONObject("launch_pins") ?: JSONObject().also { appConfig.put("launch_pins", it) }
             pins.put("raw_scene", value)
         }
+        // Закрепление тумблера «Pause Preview» (уже нормализовано в `fromIntent`: `on` или `off`); тот же объект
+        // `launch_pins`, что у частоты замера и «RAW Scene»: одно не затирает другое.
+        pausePreview?.let { value ->
+            val pins = appConfig.optJSONObject("launch_pins") ?: JSONObject().also { appConfig.put("launch_pins", it) }
+            pins.put("pause_preview", value)
+        }
         if (appConfig.length() > 0) {
             json.put("app_config", appConfig)
+        }
+        // Раздача сцен по сети: имя пакета есть у всех сборок, закреп `start` — только если дан параметр запуска.
+        if (shareScenes != null || applicationId != null) {
+            val lanShare = JSONObject()
+            shareScenes?.let { value -> lanShare.put("start", value) }
+            applicationId?.let { value -> lanShare.put("package", value) }
+            json.put("lan_share", lanShare)
         }
         // Запись RAW-сцен: каталог есть у всех сборок (тумблер включает человек или приёмка, а не сборка).
         rawSceneDirectory?.let { directory -> json.put("raw_scene", JSONObject().put("directory", directory)) }
@@ -461,8 +489,14 @@ data class NativeConfig(
         /** Intent-параметр с частотой замера автоматики на один запуск: 1…15 кадров (границы проверяет Rust). */
         const val EXTRA_METERING_PERIOD = "metering_period"
 
-        /** Intent-параметр с закреплением тумблера «RAW Scene» на один запуск: `on` или `off` (разбор — [RawSceneLaunchPin]). */
+        /** Intent-параметр с закреплением тумблера «RAW Scene» на один запуск: `on` или `off` (разбор — [OnOffLaunchPin]). */
         const val EXTRA_RAW_SCENE = "raw_scene"
+
+        /** Intent-параметр с закреплением раздачи сцен по сети на один запуск: `on` или `off` (разбор — [OnOffLaunchPin]). */
+        const val EXTRA_SHARE_SCENES = "share_scenes"
+
+        /** Intent-параметр с закреплением тумблера «Pause Preview» на один запуск: `on` или `off` (разбор — [OnOffLaunchPin]). */
+        const val EXTRA_PAUSE_PREVIEW = "pause_preview"
 
         /** Подкаталог внешней папки приложения для сцен RAW. */
         private const val RAW_SCENE_DIRECTORY_NAME = "raw-scenes"
@@ -563,7 +597,13 @@ data class NativeConfig(
             // Нет параметра — null, закрепления нет, частоту замера решает настройка.
             meteringPeriod = intent.getStringExtra(EXTRA_METERING_PERIOD),
             // Нет параметра — null, закрепления нет, тумблер решает настройка; неверное значение — исключение.
-            rawScene = intent.getStringExtra(EXTRA_RAW_SCENE)?.let(RawSceneLaunchPin::normalize),
+            rawScene = intent.getStringExtra(EXTRA_RAW_SCENE)?.let { OnOffLaunchPin.normalize(EXTRA_RAW_SCENE, it) },
+            // Нет параметра — null, закрепа нет, раздачу включает человек; неверное значение — исключение.
+            shareScenes = intent.getStringExtra(EXTRA_SHARE_SCENES)?.let { OnOffLaunchPin.normalize(EXTRA_SHARE_SCENES, it) },
+            // Нет параметра — null, закрепа нет, паузу решает настройка; неверное значение — исключение.
+            pausePreview = intent.getStringExtra(EXTRA_PAUSE_PREVIEW)?.let { OnOffLaunchPin.normalize(EXTRA_PAUSE_PREVIEW, it) },
+            // Пакет есть у каждой сборки: раздача называет его в `/v1/info`.
+            applicationId = BuildConfig.APPLICATION_ID,
             // Каталог сцен есть у всех сборок; нет внешней папки — null, секции в JSON нет.
             rawSceneDirectory = externalFilesDirectory?.let { File(it, RAW_SCENE_DIRECTORY_NAME).absolutePath },
             // Каталог журналов есть у всех сборок; нет внешней папки — null, поле в JSON не попадает.

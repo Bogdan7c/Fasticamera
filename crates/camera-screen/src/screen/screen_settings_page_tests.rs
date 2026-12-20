@@ -17,7 +17,7 @@ use crate::settings_view::{CameraActivityWish, SettingsPage};
 use crate::test_support::settings_facts;
 
 /// Открывает шторку и нажимает девятый (последний) круглый пункт «Settings» настоящим пальцем.
-fn open_settings_page(rig: &mut Rig) {
+pub(super) fn open_settings_page(rig: &mut Rig) {
     rig.act(ScreenAction::ControlsMenuOpenRequested);
     rig.run(700);
     let last_slot = rig.screen.state().menu_tools().len() - 1;
@@ -30,36 +30,36 @@ fn open_settings_page(rig: &mut Rig) {
     rig.run(100);
 }
 
-fn now(rig: &Rig) -> shell_contract::clock::MonotonicNanos {
+pub(super) fn now(rig: &Rig) -> shell_contract::clock::MonotonicNanos {
     ms(rig.now_ms)
 }
 
-fn row_center(rig: &Rig, label: &str) -> Point {
+pub(super) fn row_center(rig: &Rig, label: &str) -> Point {
     rig.screen
         .settings_row_frame(label)
         .unwrap_or_else(|| panic!("строки «{label}» нет на странице"))
         .center()
 }
 
-fn tap_row(rig: &mut Rig, label: &str) {
+pub(super) fn tap_row(rig: &mut Rig, label: &str) {
     let center = row_center(rig, label);
     rig.tap(center);
     rig.run(100);
 }
 
 /// Пальцем листает страницу до конца (последние группы на первом экране не помещаются).
-fn scroll_to_bottom(rig: &mut Rig) {
+pub(super) fn scroll_to_bottom(rig: &mut Rig) {
     for _ in 0..3 {
         rig.drag(Point::new(220.0, 800.0), Point::new(220.0, 40.0), 120);
     }
     rig.run(3_000);
 }
 
-fn route_current(rig: &Rig) -> Option<SettingsPage> {
+pub(super) fn route_current(rig: &Rig) -> Option<SettingsPage> {
     rig.screen.state().settings_view().route().current()
 }
 
-fn settings_effects(effects: &[Effect]) -> Vec<SettingChange> {
+pub(super) fn settings_effects(effects: &[Effect]) -> Vec<SettingChange> {
     effects
         .iter()
         .filter_map(|effect| match effect {
@@ -645,3 +645,14 @@ mod screen_debug_tests;
 
 #[path = "screen_raw_scene_debug_tests.rs"]
 mod screen_raw_scene_debug_tests;
+
+// Тумблер «Share Scenes» (`sim-04b`) — отдельный файл, но в этом же модуле: помощники страницы (`open_settings_page`,
+// `tap_row`, …) общие, а у `screen/mod.rs` нет места на ещё одну строку (жёсткий предел 800).
+#[cfg(test)]
+#[path = "screen_scene_sharing_tests.rs"]
+mod screen_scene_sharing_tests;
+
+// Пауза превью ради раздачи (FR106): тот же довод, что у тумблера «Share Scenes» (общие помощники страницы).
+#[cfg(test)]
+#[path = "screen_preview_pause_tests.rs"]
+mod screen_preview_pause_tests;

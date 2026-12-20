@@ -22,6 +22,8 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "raw-frame-stream" = "platform_neutral"
 "raw-series" = "platform_neutral"
 "raw-series-recorder" = "platform_neutral"
+# План flight-recorder, сессия sim-04b: сервер раздачи по домашней сети (HTTP на std). Лист графа.
+"lan-share" = "platform_neutral"
 # План flight-recorder, сессия 01: чёрный ящик (словарь записей, приёмник, поток записи журнала). Лист графа.
 "frame-journal" = "platform_neutral"
 "still-contract" = "platform_neutral"
@@ -141,6 +143,13 @@ applies_to_crates = ["look-contract"]
 forbid = []
 forbid_other_crates = true
 reason = "look-contract — словарь вида картинки без логики и без зависимостей от других crate-ов проекта (лист, как camera-contract), решение 178"
+
+[[rules]]
+id = "lan-share-is-leaf"
+applies_to_crates = ["lan-share"]
+forbid = []
+forbid_other_crates = true
+reason = "lan-share — сетевой сервер раздачи: TCP, HTTP, соединения, остановка; не знает ни путей сцен, ни камеры, ни формата записей (полка сцен приходит портом SceneShelf из приложения), поэтому не зависит от других crate-ов проекта, план flight-recorder, сессия sim-04b (FR104)"
 
 [[rules]]
 id = "frame-journal-is-leaf"

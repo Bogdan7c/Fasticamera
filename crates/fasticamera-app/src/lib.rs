@@ -73,6 +73,7 @@ pub mod gpu_services;
 mod gpu_test_support;
 pub mod horizon_facts;
 pub mod jni_boundary;
+pub mod lan_sharing;
 pub mod lens_shading_profile;
 pub mod logging;
 pub mod look_effects;
@@ -111,6 +112,8 @@ pub mod saf_picker_broker;
 pub mod saturation_bench;
 pub mod saturation_scenario_config;
 pub mod scenario;
+#[cfg(test)]
+mod scene_directory_fixtures;
 pub mod scene_platform;
 pub mod scene_recording;
 pub mod scope_effects;

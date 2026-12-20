@@ -27,6 +27,7 @@
 
 pub mod action;
 pub mod calibration;
+mod camera_activity;
 pub mod config;
 pub mod debug_badge_layout;
 pub mod display_roll;
@@ -114,8 +115,8 @@ pub use settings_page::{
     SafNotice, SafPickerTarget, SettingsPageConfig, SettingsPageText, SliderTarget, SliderValue,
 };
 pub use settings_view::{
-    BackOutcome, CameraActivityWish, ClearConfirmation, ClearTarget, DebugBadgeVisibility, SettingsPage, SettingsRoute,
-    SettingsView,
+    BackOutcome, CameraActivityWish, ClearConfirmation, ClearTarget, DebugBadgeVisibility, SceneSharing,
+    SceneSharingStatus, SceneSharingSwitch, SceneSharingView, SettingsPage, SettingsRoute, SettingsView,
 };
 pub use state::{PanelState, ScreenState, ShutterVisibility, ViewfinderUnavailable};
 pub use video::{

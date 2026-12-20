@@ -13,6 +13,7 @@ mod change;
 mod debug;
 mod debug_grid;
 mod debug_layers;
+mod debug_pause_preview;
 mod debug_raw_scene;
 mod debug_warp_grid;
 mod denoise;
@@ -39,6 +40,7 @@ pub use debug_grid::{
     SummaryGridSettingError,
 };
 pub use debug_layers::{DebugLayer, DebugLayerSelection, DebugLayerSet, LayerSwitch};
+pub use debug_pause_preview::{PAUSE_PREVIEW_DEFAULT, PausePreviewSwitch};
 pub use debug_raw_scene::RawSceneSwitch;
 pub use debug_warp_grid::WarpGridSetting;
 pub use denoise::{

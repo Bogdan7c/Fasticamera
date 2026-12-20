@@ -13,12 +13,15 @@
 //!   с каждым показанием монитора нагрева;
 //! * [`environment`] — `power_sample` (нагрев + батарея) на КАЖДОЕ показание монитора и питание для заголовка;
 //!   чтение батареи — на своём потоке ([`environment_worker`]), перевод в словарь журнала — в [`environment_mapping`];
+//! * [`battery_current`] — `battery_current` (ток и напряжение батареи) раз в секунду, пока журнал включён: свой поток
+//!   чтения, датчик батареи не занимается (сценарии замера тока работают независимо);
 //! * [`thermal_source`] — уровень нагрева на старте записи для заголовка (читает `ThermalPolicy`, копии не держит);
 //! * [`start_environment`] — нагрев, питание и режим подсказки системе на старте записи одним снимком.
 //!
 //! Правило сессии: журнал только наблюдает. Ни одна из этих частей не меняет решений записи; сбой журнала —
 //! предупреждение в лог и исход, не паника и не отказ записи.
 
+pub mod battery_current;
 pub mod control;
 mod debug_mapping;
 pub mod environment;
@@ -34,6 +37,10 @@ pub mod start_environment;
 pub mod thermal;
 pub mod thermal_source;
 
+pub use battery_current::{
+    BatteryCurrentConfig, BatteryCurrentConfigError, BatteryCurrentCounters, BatteryCurrentSampler,
+    BatteryCurrentSection, BatteryCurrentSettings, DeviceCurrentConvention,
+};
 pub use control::{ControlHandle, ControlOutcome, PostOutcome};
 pub use environment::{EnvironmentCounters, EnvironmentSampler, EnvironmentSettings};
 pub use launch::{

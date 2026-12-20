@@ -26,12 +26,14 @@ mod mode_change;
 mod mode_guard;
 mod pip;
 mod presets;
+mod preview_pause;
 mod quicktake;
 mod scope_labels;
 mod scopes;
 mod sensors;
 mod settings;
 mod settings_debug;
+mod settings_scene_sharing;
 mod settings_video;
 mod shutter;
 mod video;
@@ -84,6 +86,9 @@ mod pip_tests;
 #[path = "presets_tests.rs"]
 mod presets_tests;
 #[cfg(test)]
+#[path = "preview_pause_tests.rs"]
+mod preview_pause_tests;
+#[cfg(test)]
 #[path = "saving_tests.rs"]
 mod saving_tests;
 #[cfg(test)]
@@ -101,6 +106,9 @@ mod settings_debug_scenes_tests;
 #[cfg(test)]
 #[path = "settings_debug_tests.rs"]
 mod settings_debug_tests;
+#[cfg(test)]
+#[path = "settings_scene_sharing_tests.rs"]
+mod settings_scene_sharing_tests;
 #[cfg(test)]
 #[path = "settings_tests.rs"]
 mod settings_tests;
@@ -351,6 +359,9 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
     if let Err(rejected) = settings::require_page_closed(ctx, &action) {
         return rejected;
     }
+    if let Err(rejected) = preview_pause::require_preview_running(ctx, &action) {
+        return rejected;
+    }
     if let Err(rejected) = mode_guard::require_camera_controls(ctx, &action) {
         return rejected;
     }
@@ -478,6 +489,7 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
             outcome
         }
         ScreenAction::DebugBadgeFactChanged(visibility) => settings::on_debug_badge_changed(ctx, visibility),
+        ScreenAction::PausePreviewFactChanged(switch) => preview_pause::on_fact_changed(ctx, switch),
         ScreenAction::SettingRejected(rejected) => settings::on_setting_rejected(ctx, rejected),
         ScreenAction::ShootingRestored(restored) => settings::on_shooting_restored(ctx, restored),
         ScreenAction::SettingsPagePushed(page) => settings::on_page_pushed(ctx, page),
@@ -488,6 +500,9 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         }
         ScreenAction::ClearJournalsTapped => settings_debug::on_clear_tapped(ctx, ClearTarget::Journals),
         ScreenAction::ClearScenesTapped => settings_debug::on_clear_tapped(ctx, ClearTarget::Scenes),
+        ScreenAction::SceneSharingTapped => settings_scene_sharing::on_tapped(ctx),
+        ScreenAction::SceneSharingSwitchRestored(switch) => settings_scene_sharing::on_switch_restored(ctx, switch),
+        ScreenAction::SceneSharingStatusChanged(status) => settings_scene_sharing::on_status_changed(ctx, status),
         ScreenAction::SafPickerRequested(target) => settings_video::on_saf_picker_requested(ctx, target),
         ScreenAction::SafDirectoryRequestIssued { id, target } => {
             settings_video::on_saf_request_issued(ctx, id, target)

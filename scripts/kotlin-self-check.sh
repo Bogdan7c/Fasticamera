@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Самопроверка чистой Kotlin-логики: замер слива кодера, развязанная запись пакетов, журнал пакетов системного MP4,
-# путь пакета в журнал «Speed & Encoder» (encoder_output, muxer_write), разбор параметра запуска `raw_scene`, отказ от повтора старого интента (`LaunchReplayGuard`).
+# путь пакета в журнал «Speed & Encoder» (encoder_output, muxer_write), разбор параметров запуска `raw_scene`, `share_scenes` и `pause_preview` (`on|off`), отказ от повтора старого интента (`LaunchReplayGuard`).
 #
 # Компилирует EncoderDrainTiming.kt, DecoupledPacketWriter.kt, EncoderExperiment.kt, MuxerPacketJournal.kt,
 # FilePtsMapper.kt, PacketClocks.kt, EncoderOutputJournal.kt, VideoDrainTelemetry.kt, MuxerWriteTelemetry.kt,
-# PacketJournalSetup.kt, QueueHandoff.kt, RawSceneLaunchPin.kt, LaunchReplayGuard.kt и проверки
+# PacketJournalSetup.kt, QueueHandoff.kt, OnOffLaunchPin.kt, LaunchReplayGuard.kt и проверки
 # android/app/src/test/kotlin/dev/fasticamera/{EncoderDrainSelfCheck,MuxerPacketJournalSelfCheck,PacketPathSelfCheck,
-# RawSceneLaunchPinSelfCheck,LaunchReplayGuardSelfCheck}.kt встроенным компилятором Kotlin из кэша Gradle
+# OnOffLaunchPinSelfCheck,LaunchReplayGuardSelfCheck}.kt встроенным компилятором Kotlin из кэша Gradle
 # (ничего не скачивает и не добавляет в зависимости приложения) и запускает проверки на обычной JVM.
 # Нужно: JDK, один раз собранный проект (кэш ~/.gradle заполнен), ANDROID_HOME (android.jar нужен только для
 # ссылки на MediaFormat в EncoderExperiment.kt: тела методов Android в самопроверке не вызываются).
@@ -23,7 +23,8 @@ android_home="${ANDROID_HOME:-$HOME/Android/Sdk}"
 # Самый новый jar артефакта из кэша Gradle (порядок по версии).
 newest_jar() {
     local group="$1" artifact="$2"
-    find "$gradle_cache/$group/$artifact" -name "$artifact-[0-9]*.jar" ! -name '*-sources.jar' 2>/dev/null | sort -V | tail -n 1
+    # `|| true`: нужного артефакта в кэше может не быть (компилятор Kotlin 2.4 уже не использует trove4j); тогда пусто.
+    { find "$gradle_cache/$group/$artifact" -name "$artifact-[0-9]*.jar" ! -name '*-sources.jar' 2>/dev/null || true; } | sort -V | tail -n 1
 }
 
 compiler_jar="$(newest_jar org.jetbrains.kotlin kotlin-compiler-embeddable)"
@@ -64,12 +65,12 @@ java -cp "$compiler_classpath" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     "$kotlin_sources/MuxerWriteTelemetry.kt" \
     "$kotlin_sources/PacketJournalSetup.kt" \
     "$kotlin_sources/QueueHandoff.kt" \
-    "$kotlin_sources/RawSceneLaunchPin.kt" \
+    "$kotlin_sources/OnOffLaunchPin.kt" \
     "$kotlin_sources/LaunchReplayGuard.kt" \
     "$self_check_directory/EncoderDrainSelfCheck.kt" \
     "$self_check_directory/MuxerPacketJournalSelfCheck.kt" \
     "$self_check_directory/PacketPathSelfCheck.kt" \
-    "$self_check_directory/RawSceneLaunchPinSelfCheck.kt" \
+    "$self_check_directory/OnOffLaunchPinSelfCheck.kt" \
     "$self_check_directory/LaunchReplayGuardSelfCheck.kt"
 
 # Пять независимых самопроверок: падение одной не должно скрыть остальные, итоговый код — худший из них.
@@ -77,6 +78,6 @@ exit_code=0
 java -cp "$output_directory:$stdlib_jar:$android_jar" dev.fasticamera.EncoderDrainSelfCheckKt || exit_code=1
 java -cp "$output_directory:$stdlib_jar:$android_jar" dev.fasticamera.MuxerPacketJournalSelfCheckKt || exit_code=1
 java -cp "$output_directory:$stdlib_jar:$android_jar" dev.fasticamera.PacketPathSelfCheckKt || exit_code=1
-java -cp "$output_directory:$stdlib_jar:$android_jar" dev.fasticamera.RawSceneLaunchPinSelfCheckKt || exit_code=1
+java -cp "$output_directory:$stdlib_jar:$android_jar" dev.fasticamera.OnOffLaunchPinSelfCheckKt || exit_code=1
 java -cp "$output_directory:$stdlib_jar:$android_jar" dev.fasticamera.LaunchReplayGuardSelfCheckKt || exit_code=1
 exit "$exit_code"

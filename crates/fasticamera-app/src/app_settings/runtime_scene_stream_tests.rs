@@ -15,7 +15,7 @@ use crate::still_plan_settings::StillPlanSettingsSource;
 
 /// Порт потоков, который записывает всё, что ему сказали, и отвечает по сценарию.
 #[derive(Default)]
-struct RecordingPort {
+pub(super) struct RecordingPort {
     wanted: Mutex<Vec<RawSceneSwitch>>,
     reconciles: Mutex<usize>,
     /// Ответы на сверки по порядку; когда кончились — «совпало».
@@ -23,11 +23,11 @@ struct RecordingPort {
 }
 
 impl RecordingPort {
-    fn wanted(&self) -> Vec<RawSceneSwitch> {
+    pub(super) fn wanted(&self) -> Vec<RawSceneSwitch> {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn reconciles(&self) -> usize {
+    pub(super) fn reconciles(&self) -> usize {
         *self.reconciles.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

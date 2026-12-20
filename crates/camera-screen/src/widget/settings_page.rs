@@ -577,6 +577,10 @@ impl BuiltPage {
             (RowIntent::ClearScenes, RowEvent::Activated) => {
                 out.actions.push(ScreenAction::ClearScenesTapped);
             }
+            // Тумблер раздачи сцен: положение решает редьюсер (состояние экрана), поэтому `to` не нужен.
+            (RowIntent::SceneSharing, RowEvent::SwitchToggled { .. }) => {
+                out.actions.push(ScreenAction::SceneSharingTapped);
+            }
             // Строка-уведомление не нажимается; остальные сочетания несовместимы с видом аксессуара.
             (RowIntent::Inert, _)
             | (
@@ -588,7 +592,7 @@ impl BuiltPage {
                 RowEvent::SwitchToggled { .. } | RowEvent::SliderValueTapped | RowEvent::SliderChanged { .. },
             )
             | (
-                RowIntent::Toggle(_),
+                RowIntent::Toggle(_) | RowIntent::SceneSharing,
                 RowEvent::Activated | RowEvent::SliderValueTapped | RowEvent::SliderChanged { .. },
             )
             | (RowIntent::Slider { .. }, RowEvent::Activated | RowEvent::SwitchToggled { .. }) => {}

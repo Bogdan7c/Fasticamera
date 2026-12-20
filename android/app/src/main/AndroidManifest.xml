@@ -3,6 +3,9 @@
 
     <!-- Камера — runtime-разрешение, запрашивается командой Rust (ShellPlatform.requestCameraPermission). -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Раздача RAW-сцен на компьютер по домашней Wi-Fi сети (sim-04b): сервер слушает порт, пока включён тумблер
+         «Share Scenes» и приложение на экране. Без этого разрешения система запрещает приложению сокеты вообще. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- Хаптика через Vibrator (обычное разрешение, решение владельца 02). -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Гироскоп 400 Гц (V3): без этого разрешения частота датчиков ограничена 200 Гц. -->

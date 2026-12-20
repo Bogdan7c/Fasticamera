@@ -17,12 +17,13 @@ mod debug_badge_fact;
 mod fallback;
 pub(crate) mod memory;
 mod route;
+mod scene_sharing;
 pub(crate) mod storage_watch;
 mod wish;
 
 use std::sync::Arc;
 
-use settings_contract::{Aid, FramingAids, SettingsSnapshot};
+use settings_contract::{Aid, FramingAids, PausePreviewSwitch, SettingsSnapshot};
 use shell_contract::saf_storage::SafPickRequestId;
 use shell_contract::text_input::TextRequestId;
 
@@ -30,6 +31,8 @@ pub use clear_confirmation::{ClearConfirmation, ClearTarget};
 pub use debug_badge_fact::DebugBadgeVisibility;
 pub use fallback::FallbackValues;
 pub use route::{BackOutcome, SettingsPage, SettingsRoute};
+pub(crate) use scene_sharing::StatusVerdict;
+pub use scene_sharing::{SceneSharing, SceneSharingStatus, SceneSharingSwitch, SceneSharingView};
 pub use wish::CameraActivityWish;
 
 use crate::config::ScreenConfig;
@@ -87,6 +90,12 @@ pub struct SettingsView {
     /// Показан ли значок «Debug»: факт приложения о ДЕЙСТВУЮЩИХ тумблерах (закреп запуска поверх выбора), а не
     /// вывод из снимка.
     debug_badge: DebugBadgeVisibility,
+    /// Раздача RAW-сцен по сети: положение тумблера «Share Scenes» и факт приложения. Состояние экрана, живёт до
+    /// закрытия приложения, в настройки не пишется.
+    scene_sharing: SceneSharing,
+    /// Тумблер «Pause Preview», как он ДЕЙСТВУЕТ (факт приложения: закреп запуска поверх выбора человека, в снимке
+    /// его нет). Пока приложение ничего не сообщило — «выключено»: паузу без его слова не ставим.
+    preview_pause: PausePreviewSwitch,
 }
 
 impl SettingsView {
@@ -104,6 +113,8 @@ impl SettingsView {
             clear_confirmation: ClearConfirmation::default(),
             storage_watch: storage_watch::StorageWatch::default(),
             debug_badge: DebugBadgeVisibility::default(),
+            scene_sharing: SceneSharing::default(),
+            preview_pause: PausePreviewSwitch::Off,
         }
     }
 
@@ -272,6 +283,38 @@ impl SettingsView {
         self.debug_badge = visibility;
     }
 
+    /// Раздача сцен по сети: тумблер и последний факт приложения.
+    pub fn scene_sharing(&self) -> &SceneSharing {
+        &self.scene_sharing
+    }
+
+    /// Нажатие на тумблер «Share Scenes»: возвращает новое положение, о котором надо попросить приложение.
+    pub(crate) fn tap_scene_sharing(&mut self) -> SceneSharingSwitch {
+        self.scene_sharing.tap()
+    }
+
+    /// Положение тумблера, которое сообщило приложение (закреп запуска, экран поставлен заново). `false` — не менялось.
+    pub(crate) fn restore_scene_sharing_switch(&mut self, switch: SceneSharingSwitch) -> bool {
+        self.scene_sharing.restore_switch(switch)
+    }
+
+    /// Факт приложения о службе раздачи (положение тумблера он не меняет).
+    pub(crate) fn accept_scene_sharing_status(&mut self, status: SceneSharingStatus) -> StatusVerdict {
+        self.scene_sharing.accept_status(status)
+    }
+
+    /// Приложение сообщило действующее положение тумблера «Pause Preview».
+    pub(crate) fn accept_preview_pause_fact(&mut self, switch: PausePreviewSwitch) {
+        self.preview_pause = switch;
+    }
+
+    /// Просят ли раздача и тумблер «Pause Preview» вместе поставить камеру на паузу: раздача включена (НАМЕРЕНИЕ
+    /// человека, а не статус «Ready») и пауза действует. Занятость камеры сюда не входит — её судит
+    /// `ScreenState::camera_activity_wish`, который знает затвор и запись.
+    pub fn sharing_asks_for_pause(&self) -> bool {
+        self.scene_sharing.switch().is_on() && self.preview_pause.is_on()
+    }
+
     /// Включена ли сетка.
     pub fn grid_is_on(&self) -> bool {
         self.framing_aids().grid == Aid::On
@@ -360,7 +403,8 @@ impl SettingsView {
             })
     }
 
-    /// Чего экран хочет от камеры: пока страница открыта — паузы (решение 350).
+    /// Чего хочет от камеры ТОЛЬКО страница настроек: пока она открыта — паузы (решение 350). Общее пожелание экрана
+    /// (с раздачей и занятостью камеры) — `ScreenState::camera_activity_wish`.
     pub fn camera_activity_wish(&self) -> CameraActivityWish {
         if self.route.is_open() {
             CameraActivityWish::PausedForSettings

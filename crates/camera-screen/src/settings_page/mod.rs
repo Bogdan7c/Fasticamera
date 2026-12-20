@@ -11,6 +11,7 @@ mod choices;
 mod config;
 mod content;
 mod debug;
+mod debug_scene_sharing;
 mod debug_text;
 mod labels;
 mod metering_rate;
@@ -28,7 +29,11 @@ mod video_text;
 #[path = "content_tests.rs"]
 mod content_tests;
 #[cfg(test)]
+mod debug_pause_preview_tests;
+#[cfg(test)]
 mod debug_raw_scene_tests;
+#[cfg(test)]
+mod debug_scene_sharing_tests;
 #[cfg(test)]
 mod debug_tests;
 #[cfg(test)]
@@ -85,6 +90,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::Haptics => &items.haptics,
         SettingItem::FlightRecorder => &text.debug.flight_recorder,
         SettingItem::DebugRawScene => &text.debug.raw_scene,
+        SettingItem::DebugPausePreview => &text.debug.pause_preview,
         SettingItem::DebugAllLayers => &text.debug.all_layers,
         SettingItem::DebugSummaryGrid => &text.debug.summary_grid,
         SettingItem::JpegQuality => &items.jpeg_quality,
@@ -204,5 +210,7 @@ pub fn current_page(state: &crate::state::ScreenState, config: &SettingsPageConf
     let mut content = build_page(page, route.parent(), &inputs);
     // Подтверждение очистки журналов — состояние экрана, а не настройка: подпись строки меняется здесь.
     debug::show_clear_confirmation(&mut content, state.settings_view().clear_confirmation(), &config.text);
+    // Раздача сцен по сети — тоже состояние экрана: группа тумблера заменяется живой.
+    debug_scene_sharing::show_scene_sharing(&mut content, state.settings_view().scene_sharing(), &config.text);
     Some(content)
 }

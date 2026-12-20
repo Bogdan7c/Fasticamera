@@ -84,6 +84,8 @@ mod edges;
 mod scene;
 #[path = "camera_screen_service_settings.rs"]
 mod settings;
+#[path = "camera_screen_service_sharing.rs"]
+mod sharing;
 #[path = "camera_screen_service_video.rs"]
 mod video;
 
@@ -287,6 +289,8 @@ pub struct CameraScreenService {
     video: video::ScreenVideoLink,
     /// Платформа RAW-сцен (sim-04): порты, каталог и настройки; `None` — сцены в сборке не снимаются.
     scene_recording: Option<SceneRecordingWiring>,
+    /// Владелец раздачи сцен по сети (один на процесс, переживает переустановку экрана); `None` — раздачи нет.
+    scene_sharing: Option<crate::lan_sharing::SceneSharingHandle>,
 }
 
 impl CameraScreenService {
@@ -321,6 +325,7 @@ impl CameraScreenService {
             settings: None,
             video: video::ScreenVideoLink::new(),
             scene_recording: None,
+            scene_sharing: None,
         }
     }
 
@@ -339,12 +344,14 @@ impl CameraScreenService {
             settings.write_pending_now();
         }
         self.video.app_paused();
+        self.pause_scene_sharing();
     }
 
     /// Приложение снова на экране: служба видеозаписи перепроверяет носитель. Маршрутизатору событий нужно
     /// звать это на `ShellEvent::Resumed` (запасной путь — первое действие экрана после возвращения).
     pub fn app_resumed(&self) {
         self.video.app_resumed();
+        self.resume_scene_sharing();
     }
 
     /// Состояние видеозаписи службы: не `Idle` — файл ещё пишется или дописывается.
@@ -692,6 +699,9 @@ impl CameraScreenService {
         }
         if let Some(cleaner) = self.video.scene_cleaner() {
             executor = executor.with_scene_cleaner(cleaner);
+        }
+        if let Some(handle) = &self.scene_sharing {
+            executor = executor.with_scene_sharing(handle.clone());
         }
         // Факты о виде есть, только когда есть библиотека: каталог полос и проба ручек — из конфига рендера.
         let look_facts = self.look.clone().map(|handle| {

@@ -288,6 +288,18 @@ fn every_event_has_exact_line() {
             r#"{"t":42,"k":"event","event":"frame_discarded","seq":17,"sensor_ns":850,"place":"stabilizer_look_ahead","cause":"stream_ended"}"#,
         ),
         (
+            EventRecord::lan_share(LanSharePhase::Off, 0, 0),
+            r#"{"t":42,"k":"event","event":"lan_share","phase":"off","connections":0,"bytes_sent":0}"#,
+        ),
+        (
+            EventRecord::lan_share(LanSharePhase::Serving, 2, 1_048_576),
+            r#"{"t":42,"k":"event","event":"lan_share","phase":"serving","connections":2,"bytes_sent":1048576}"#,
+        ),
+        (
+            EventRecord::lan_share(LanSharePhase::WaitingForRecording, 1, 18_446_744_073_709_551_615),
+            r#"{"t":42,"k":"event","event":"lan_share","phase":"waiting_for_recording","connections":1,"bytes_sent":18446744073709551615}"#,
+        ),
+        (
             EventRecord::VideoChainLeaked,
             r#"{"t":42,"k":"event","event":"video_chain_leaked"}"#,
         ),
@@ -424,6 +436,86 @@ fn frame_discard_words_are_frozen() {
         (FrameDiscardCause::TimestampNotNewer, "timestamp_not_newer"),
     ] {
         assert_eq!(serde_json::to_value(cause).unwrap(), name);
+    }
+}
+
+#[test]
+fn lan_share_phase_words_are_frozen() {
+    for (phase, name) in [
+        (LanSharePhase::Off, "off"),
+        (LanSharePhase::Serving, "serving"),
+        (LanSharePhase::WaitingForRecording, "waiting_for_recording"),
+    ] {
+        assert_eq!(serde_json::to_value(phase).unwrap(), name);
+        let back: LanSharePhase = serde_json::from_value(serde_json::json!(name)).unwrap();
+        assert_eq!(back, phase, "слово `{name}` читается обратно в ту же фазу");
+    }
+}
+
+/// Строка события, как её пишет журнал, читается обратно в те же фазу и счётчики вместе с меткой времени.
+#[test]
+fn lan_share_line_reads_back_with_its_timestamp() {
+    let line = line_of(BaseRecord::Event(EventRecord::lan_share(
+        LanSharePhase::WaitingForRecording,
+        3,
+        7_000_000_000,
+    )));
+    let (timestamp_ns, state) = LanShareState::parse_line(line.trim_end()).unwrap();
+    assert_eq!(timestamp_ns, 42);
+    assert_eq!(
+        state,
+        LanShareState {
+            phase: LanSharePhase::WaitingForRecording,
+            connections: 3,
+            bytes_sent: 7_000_000_000,
+        }
+    );
+}
+
+#[test]
+fn lan_share_line_with_an_unknown_phase_or_a_missing_field_is_rejected() {
+    let unknown_phase = r#"{"t":42,"k":"event","event":"lan_share","phase":"paused","connections":1,"bytes_sent":5}"#;
+    let missing_phase = r#"{"t":42,"k":"event","event":"lan_share","connections":1,"bytes_sent":5}"#;
+    let missing_connections = r#"{"t":42,"k":"event","event":"lan_share","phase":"serving","bytes_sent":5}"#;
+    let missing_bytes = r#"{"t":42,"k":"event","event":"lan_share","phase":"serving","connections":1}"#;
+    let negative_connections =
+        r#"{"t":42,"k":"event","event":"lan_share","phase":"serving","connections":-1,"bytes_sent":5}"#;
+    for (line, reason) in [
+        (unknown_phase, "paused"),
+        (missing_phase, "phase"),
+        (missing_connections, "connections"),
+        (missing_bytes, "bytes_sent"),
+        (negative_connections, "invalid value"),
+    ] {
+        match LanShareState::parse_line(line) {
+            Err(LanShareParseError::Malformed(error)) => {
+                assert!(error.to_string().contains(reason), "{line}: {error}");
+            }
+            other => panic!("{line}: ждали Malformed, получили {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn lan_share_parser_does_not_take_other_records_for_its_own() {
+    let other_event = line_of(BaseRecord::Event(EventRecord::frame_discarded(
+        1,
+        2,
+        FrameDiscardPlace::VideoIntake,
+        FrameDiscardCause::PathClosed,
+    )));
+    match LanShareState::parse_line(other_event.trim_end()) {
+        Err(LanShareParseError::NotLanShare { kind, event }) => {
+            assert_eq!((kind.as_str(), event.as_deref()), ("event", Some("frame_discarded")));
+        }
+        other => panic!("ждали NotLanShare, получили {other:?}"),
+    }
+    let action = r#"{"t":42,"k":"action","action":"record_start"}"#;
+    match LanShareState::parse_line(action) {
+        Err(LanShareParseError::NotLanShare { kind, event }) => {
+            assert_eq!((kind.as_str(), event), ("action", None));
+        }
+        other => panic!("ждали NotLanShare, получили {other:?}"),
     }
 }
 

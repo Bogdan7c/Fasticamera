@@ -7,6 +7,7 @@ use serde::Serialize;
 use super::denoise::{DenoiseResetCause, DenoiseRestartReason};
 use super::discard::{FrameDiscardCause, FrameDiscardPlace};
 use super::label::StaticLabel;
+use super::lan_share::LanSharePhase;
 use super::processing::{ProcessingParamsEffect, ProcessingParamsFailure};
 use super::scene::{
     MemoryOwner, SceneEndReason, SceneFrameNotRecordedReason, SceneJournalId, SceneJournalStream,
@@ -88,6 +89,13 @@ pub enum EventRecord {
         sensor_ns: i64,
         place: FrameDiscardPlace,
         cause: FrameDiscardCause,
+    },
+    /// Состояние раздачи сцен по Wi-Fi (sim-05): фаза, открытые соединения и отданные байты. Раздача грузит процессор,
+    /// сеть и накопитель во время видео и RAW-сцены, поэтому журнал называет её. [`EventRecord::lan_share`].
+    LanShare {
+        phase: LanSharePhase,
+        connections: u32,
+        bytes_sent: u64,
     },
     /// Хвост стопа не дождался кадра границы за срок. Поля (sim-04d) говорят, чего не хватило файлу: граница стопа и
     /// последний записанный кадр (метки сенсора); неизвестное не пишется.
@@ -269,6 +277,7 @@ impl EventRecord {
         match self {
             Self::FrameLost { .. } => "frame_lost",
             Self::FrameDiscarded { .. } => "frame_discarded",
+            Self::LanShare { .. } => "lan_share",
             Self::StopTailTimeout { .. } => "stop_tail_timeout",
             Self::VideoChainLeaked => "video_chain_leaked",
             Self::StepRingLeaked => "step_ring_leaked",

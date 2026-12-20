@@ -25,6 +25,7 @@ use crate::camera_screen_white_facts::range_facts_of;
 use crate::device_config::{DeviceConfig, DeviceIdentityError};
 use crate::flight_recorder::{FlightRecorderConfigError, FlightRecorderLaunch, FlightRecorderSection};
 use crate::gpu_config::GpuConfig;
+use crate::lan_sharing::{LanShareSection, LanShareSectionError};
 use crate::photo_config::{PhotoConfig, PhotoConfigError};
 use crate::scenario::ScenarioConfig;
 use crate::scene_recording::{RawSceneConfigError, RawSceneSection};
@@ -130,6 +131,9 @@ struct RuntimeConfigJson {
     /// Запись RAW-сцен (sim-04): каталог, рекордер, граница с рендером. Тумблер — в настройках пользователя.
     #[serde(default)]
     raw_scene: RawSceneSection,
+    /// Раздача RAW-сцен по домашней сети (sim-04b): порт, пределы сервера и закреп запуска `start: on|off`.
+    #[serde(default)]
+    lan_share: LanShareSection,
 }
 
 /// Проверенный конфиг нативной части.
@@ -151,6 +155,7 @@ pub struct RuntimeConfig {
     app_config: StoreConfig,
     flight_recorder: FlightRecorderLaunch,
     raw_scene: RawSceneSection,
+    lan_share: LanShareSection,
 }
 
 impl RuntimeConfig {
@@ -186,6 +191,8 @@ impl RuntimeConfig {
         let flight_recorder = parsed.flight_recorder.validate()?;
         // Запись сцен: нулевые сроки и неверный конфиг рекордера отвергают запуск с именем поля.
         parsed.raw_scene.validate()?;
+        // Раздача сцен: нулевой предел или срок сервера отвергает запуск с именем поля.
+        parsed.lan_share.validate()?;
         // Сетки, которые предлагает страница Debug, против предела журнала: конфиги двух crate-ов.
         flight_recorder.check_summary_grid_choices(&parsed.camera_screen.screen.settings_page.summary_grid_choices)?;
         // Имена и значения встроенных пресетов проверяются здесь, а не при открытии файла: опечатка в конфиге
@@ -231,7 +238,13 @@ impl RuntimeConfig {
             app_config: parsed.app_config,
             flight_recorder,
             raw_scene: parsed.raw_scene,
+            lan_share: parsed.lan_share,
         })
+    }
+
+    /// Раздача RAW-сцен по сети: порт, пределы и закреп запуска.
+    pub fn lan_share(&self) -> &LanShareSection {
+        &self.lan_share
     }
 
     /// Настройки записи RAW-сцен (каталог, рекордер, граница с рендером).
@@ -361,6 +374,8 @@ pub enum ConfigError {
     FlightRecorder(#[from] FlightRecorderConfigError),
     #[error("неверные настройки RAW-сцен (raw_scene): {0}")]
     RawScene(#[from] RawSceneConfigError),
+    #[error("неверные настройки раздачи сцен: {0}")]
+    LanShare(#[from] LanShareSectionError),
     #[error(
         "render.release_receipt_budget_ms ({render_budget_ms}) должен быть меньше shell.surface_release_timeout_ms ({shell_timeout_ms})"
     )]
@@ -380,6 +395,9 @@ mod photo_tests;
 #[cfg(test)]
 #[path = "runtime_config_flight_recorder_tests.rs"]
 mod flight_recorder_tests;
+#[cfg(test)]
+#[path = "runtime_config_lan_share_tests.rs"]
+mod lan_share_tests;
 #[cfg(test)]
 #[path = "runtime_config_launch_params_tests.rs"]
 mod launch_params_tests;

@@ -28,5 +28,10 @@ raw-series = { path = ".", features = ["synthetic-scene"] }
 name = "raw-series-check"
 path = "src/bin/raw-series-check.rs"
 
+# Быстрый счёт CRC32C файла для скрипта переноса сцен (Python считает ~12 МБ/с).
+[[bin]]
+name = "raw-series-crc32c"
+path = "src/bin/raw-series-crc32c.rs"
+
 [lints]
 workspace = true

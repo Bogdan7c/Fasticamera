@@ -52,9 +52,10 @@ use crate::camera_wiring::{CameraBackendParts, CameraLinks, RenderLinks, start_c
 use crate::denoise_profiles::{DenoiseProfileError, embedded_denoise_runtime};
 use crate::event_router::{EventRouter, LogcatScenarioOutput, RouterParts, ScenarioStarter};
 use crate::flash_still_relay::FlashStillRelay;
-use crate::flight_recorder::FlightRecorderLink;
+use crate::flight_recorder::{DeviceCurrentConvention, FlightRecorderLink};
 use crate::gpu_services::{GpuDiagnostics, GpuServices, ValidationState};
 use crate::jni_boundary::run_guarded;
+use crate::lan_sharing::assemble_scene_sharing;
 use crate::lens_shading_profile::{LensShadingProfileError, embedded_lens_shading};
 use crate::look_startup::{catalog_environment, open_look_service};
 use crate::pipeline_cache_file::PipelineCacheFile;
@@ -161,6 +162,13 @@ pub fn ensure_installed(
     flight_recorder.attach_battery_source(
         Arc::clone(&services) as Arc<dyn shell_contract::power::BatteryStateSource>,
         std::time::Duration::from_millis(config.shell().thermal_poll_interval_ms),
+    );
+    // Ток и напряжение батареи раз в секунду, пока журнал включён: тот же сервис оболочки, но ОДНО чтение «сейчас» без
+    // заявки на датчик, поэтому сценарии замера тока (подписка `PowerSource`) журналу не мешают. Единица и знак тока —
+    // правила устройства из той же секции `camera.scenarios.power`, по которой работают эти сценарии.
+    flight_recorder.attach_battery_current(
+        Arc::clone(&services) as Arc<dyn shell_contract::power::BatterySampleSource>,
+        DeviceCurrentConvention::from_power_config(&config.camera().scenarios.power),
     );
     flight_recorder.attach_performance_hint(config.render().video_path_ab.performance_hint);
     let validation = config.validation_mode();
@@ -271,6 +279,18 @@ pub fn ensure_installed(
             denoise_presets: &denoise_presets,
         })
     });
+    // Раздача сцен по домашней сети (sim-04b): владелец собирается над каталогом сцен. Нет каталога — нет и раздачи.
+    let scene_sharing = scene_recording.as_ref().and_then(|wiring| {
+        assemble_scene_sharing(
+            config.lan_share(),
+            config.device(),
+            &wiring.catalog,
+            flight_recorder.sink().clone(),
+        )
+    });
+    if scene_sharing.is_none() && config.lan_share().start.is_some() {
+        tracing::warn!(target: "fasticamera::lan_sharing", "закреп раздачи сцен задан, но каталога сцен нет: раздачи не будет");
+    }
     // Снимок: настоящая служба, если есть рендер, камера и паспорт телефона; иначе явный запасной фейк.
     let still = assemble_still(config, &services, render.still, &camera, flash_relay);
     // План снимка стартует со значениями настроек (качество, каталог, зеркало, виньетирование) — до первого кадра.
@@ -311,6 +331,10 @@ pub fn ensure_installed(
         .with_text_input(text_input)
         .with_saf_picker(saf_picker)
         .with_journal_sink(flight_recorder.thermal_journal());
+    let router = match scene_sharing {
+        Some(handle) => router.with_scene_sharing(handle),
+        None => router,
+    };
     thread::Builder::new()
         .name("fasticamera-router".to_owned())
         .spawn(move || {

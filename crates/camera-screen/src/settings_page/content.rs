@@ -39,6 +39,8 @@ pub enum ToggleTarget {
     DebugWarpGrid,
     /// Тумблер «RAW Scene»: кнопка записи в режиме ВИДЕО снимает сцену вместо видео.
     DebugRawScene,
+    /// Тумблер «Pause Preview»: пока сцены раздаются, камера на паузе (FR106).
+    DebugPausePreview,
 }
 
 impl ToggleTarget {
@@ -46,8 +48,8 @@ impl ToggleTarget {
     pub fn change_for(self, state: SwitchState) -> SettingChange {
         use settings_contract::{
             AutoLowLightFpsSetting, DenoiseLayerToggle, FlightRecorderSwitch, FrontMirror, Haptics,
-            ImageAlignmentSetting, LayerSwitch, LockCameraSetting, MotionShutterCapSetting, Preserve, RawSceneSwitch,
-            VideoQuickChoice, VideoRecordSoundSetting, WarpGridSetting,
+            ImageAlignmentSetting, LayerSwitch, LockCameraSetting, MotionShutterCapSetting, PausePreviewSwitch,
+            Preserve, RawSceneSwitch, VideoQuickChoice, VideoRecordSoundSetting, WarpGridSetting,
         };
         use video_contract::{AudioLimiterToggle, ViewAssistMode};
 
@@ -129,6 +131,11 @@ impl ToggleTarget {
             ToggleTarget::DebugRawScene => {
                 SettingChange::DebugRawScene(if on { RawSceneSwitch::On } else { RawSceneSwitch::Off })
             }
+            ToggleTarget::DebugPausePreview => SettingChange::DebugPausePreview(if on {
+                PausePreviewSwitch::On
+            } else {
+                PausePreviewSwitch::Off
+            }),
         }
     }
 }
@@ -167,6 +174,9 @@ pub enum RowIntent {
     ClearJournals,
     /// Очистить RAW-сцены: тоже двойное касание, подтверждение держит экран (одно на обе строки очистки).
     ClearScenes,
+    /// Тумблер «Share Scenes»: раздача RAW-сцен по сети. Это состояние экрана, а не настройка: положение
+    /// берётся из `SettingsView::scene_sharing`, нажатие даёт `ScreenAction::SceneSharingTapped` (не `SettingChange`).
+    SceneSharing,
 }
 
 /// Строка страницы.

@@ -31,6 +31,7 @@ mod render_link;
 mod resources;
 mod running;
 mod service;
+mod shelf;
 mod start;
 mod start_parts;
 mod stopwatch;

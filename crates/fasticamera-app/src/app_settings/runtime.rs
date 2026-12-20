@@ -25,7 +25,8 @@ use camera_core::StreamingPause;
 use camera_screen::{CameraActivityWish, DebugBadgeVisibility, ScreenAction};
 use render_loop::viewfinder::{VideoProbeCommand, ViewfinderCommand};
 use settings_contract::{
-    AppSettings, DebugSettings, Haptics, RawSceneSwitch, SettingChange, SettingsSnapshot, ShootingMemory,
+    AppSettings, DebugSettings, Haptics, PausePreviewSwitch, RawSceneSwitch, SettingChange, SettingsSnapshot,
+    ShootingMemory,
 };
 
 use app_config::{ChangeOutcome, PersistenceOutcome, RememberOutcome, SettingsStore};
@@ -108,17 +109,20 @@ impl SettingsWiring {
             debug_settings: AcknowledgedLevel::new("настройки журнала Flight Recorder (тумблер, слои, сетка)"),
             raw_scene: AcknowledgedLevel::new("тумблер RAW Scene (потоки кадров сцены)"),
             debug_badge: AcknowledgedLevel::new("значок Debug на экране камеры"),
+            pause_preview_fact: AcknowledgedLevel::new("действующий тумблер Pause Preview на экране камеры"),
+            scene_sharing_on: false,
             stream_reconcile_pending: false,
             counters: SettingsCounters::default(),
         }
     }
 }
 
-/// Перевод желания экрана в уровень паузы движка.
+/// Перевод желания экрана в уровень паузы движка. Обе причины паузы для движка одинаковы: тёплая пауза (сессия
+/// открыта, повторяющийся запрос остановлен). Явный `match` без `_`: новая причина без решения не соберётся.
 fn streaming_pause_of(wish: CameraActivityWish) -> StreamingPause {
     match wish {
         CameraActivityWish::Live => StreamingPause::Running,
-        CameraActivityWish::PausedForSettings => StreamingPause::Paused,
+        CameraActivityWish::PausedForSettings | CameraActivityWish::PausedForSharing => StreamingPause::Paused,
     }
 }
 
@@ -157,6 +161,11 @@ pub struct SettingsRuntime {
     raw_scene: AcknowledgedLevel<RawSceneSwitch>,
     /// Значок «Debug», как его видит экран: по ДЕЙСТВУЮЩЕЙ группе (закреп запуска поверх выбора человека).
     debug_badge: AcknowledgedLevel<DebugBadgeVisibility>,
+    /// Тумблер «Pause Preview», как его видит экран: по ДЕЙСТВУЮЩЕЙ группе (закреп запуска `pause_preview` поверх
+    /// выбора человека, FR106). Решение о самой паузе принимает экран (`camera_activity_wish`), а не исполнитель.
+    pause_preview_fact: AcknowledgedLevel<PausePreviewSwitch>,
+    /// Включена ли раздача сцен по сети (намерение человека): отладочная возможность, значок «Debug» её тоже показывает.
+    scene_sharing_on: bool,
     counters: SettingsCounters,
 }
 
@@ -234,12 +243,19 @@ impl SettingsRuntime {
             actions.push(ScreenAction::ShootingRestored(self.store.restored_shooting()));
         }
         self.drive_debug_badge(&snapshot.settings.debug, &mut actions);
+        self.drive_pause_preview_fact(&snapshot.settings.debug, &mut actions);
         self.drive_receivers(&snapshot.settings);
         let paused_before = self.pause.acknowledged() == Some(StreamingPause::Paused);
         self.pause
             .drive(streaming_pause_of(wish), |pause| self.engine.set_streaming_pause(pause));
         self.reconcile_scene_stream_after_settings(wish, paused_before);
         actions
+    }
+
+    /// Включена ли раздача сцен по сети: значок «Debug» на экране камеры виден, пока она включена (решает приложение).
+    /// Зовётся каждый кадр перед [`Self::drive`]; значение запоминается и доходит до экрана тем же путём, что значок.
+    pub fn set_scene_sharing_on(&mut self, is_on: bool) {
+        self.scene_sharing_on = is_on;
     }
 
     /// Действующая группа «Debug»: закреп запуска поверх выбора человека. Одна точка для всех, кто должен видеть
@@ -252,9 +268,25 @@ impl SettingsRuntime {
     /// значок, которого выбор человека не просит, а `off` скрывает значок при выбранном «вкл». Новый экран
     /// получает значение на первом кадре (запись о принятом у каждого экрана своя).
     fn drive_debug_badge(&mut self, chosen: &DebugSettings, actions: &mut Vec<ScreenAction>) {
-        let wanted = DebugBadgeVisibility::of_effective(self.effective_debug(*chosen));
+        let wanted = if self.scene_sharing_on {
+            // Раздача сцен включена: значок виден, даже когда журнал и запись сцен выключены.
+            DebugBadgeVisibility::Shown
+        } else {
+            DebugBadgeVisibility::of_effective(self.effective_debug(*chosen))
+        };
         self.debug_badge.drive(wanted, |visibility| {
             actions.push(ScreenAction::DebugBadgeFactChanged(visibility));
+            Delivery::Accepted
+        });
+    }
+
+    /// Сообщает экрану ДЕЙСТВУЮЩЕЕ положение тумблера «Pause Preview»: закреп запуска (`--pause-preview`) сильнее выбора
+    /// человека, а в снимке закрепа нет. Новый экран получает значение на первом кадре (запись о принятом у каждого
+    /// экрана своя), так что экран, поставленный заново при живой раздаче, снова просит паузу сам.
+    fn drive_pause_preview_fact(&mut self, chosen: &DebugSettings, actions: &mut Vec<ScreenAction>) {
+        let effective = self.effective_debug(*chosen).pause_preview;
+        self.pause_preview_fact.drive(effective, |switch| {
+            actions.push(ScreenAction::PausePreviewFactChanged(switch));
             Delivery::Accepted
         });
     }

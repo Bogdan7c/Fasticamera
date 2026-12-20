@@ -136,7 +136,8 @@ impl ShutterWidget {
     }
 
     fn look_for(ctx: &Ctx<'_>) -> ShutterLook {
-        if ctx.state.is_camera_unavailable() {
+        // Камеры нет или она на паузе ради раздачи сцен: нажатие ничего не снимет, затвор выглядит недоступным.
+        if ctx.state.is_camera_unavailable() || ctx.state.is_preview_paused_for_sharing() {
             return ShutterLook::Disabled;
         }
         if matches!(ctx.state.video().quicktake(), QuickTakePhase::HoldingTouch { .. }) {

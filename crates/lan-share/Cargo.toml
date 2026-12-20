@@ -1,0 +1,17 @@
+[package]
+name = "lan-share"
+description = "Сервер раздачи по домашней сети: HTTP/1.1 на std, службы сцен и пробы скорости, шов под будущие живые потоки (план flight-recorder, sim-04b)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -6,10 +6,12 @@ from datetime import datetime, timezone
 
 from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_scene_switch import render_scene_with_streams_lines, scene_summary_with_streams
+from flight_recorder_battery_current import battery_current_summary, render_battery_current_lines
 from flight_recorder_config import Thresholds
 from flight_recorder_denoise_summary import denoise_summary, render_denoise_lines
 from flight_recorder_discard import discard_summary, render_discard_lines
 from flight_recorder_exposure_summary import render_three_a_lines, three_a_summary
+from flight_recorder_lan_share import lan_share_summary, render_lan_share_lines
 from flight_recorder_speed_summary import render_speed_power_lines, speed_power_summary
 from flight_recorder_stab_summary import render_stab_lines, stab_summary
 from flight_recorder_timeline import census_untimed_presents
@@ -149,6 +151,8 @@ def build_summary(
         "three_a": three_a_summary(journal, thresholds, three_a_report, compare=compare_three_a),
         "events": _name_counts(journal, "event", "event"),
         "frame_discarded": discard_summary(journal),
+        "lan_share": lan_share_summary(journal),  # раздача сцен по Wi-Fi (sim-05); без событий — None
+        "battery_current": battery_current_summary(journal),  # ток и напряжение батареи (доприёмка sim-04); без отсчётов — None
         "actions": _name_counts(journal, "action", "action"),
         "scene": scene_summary_with_streams(journal),  # только у журнала сцены (схема 2); у видео — None
     }
@@ -213,6 +217,8 @@ def render_summary_text(summary: dict) -> str:
         f"сводки шейдеров по стадиям: {_format_counts(summary['shader_summaries'])}",
         f"События: {_format_counts(summary['events'])}",
         *render_discard_lines(summary["frame_discarded"]),
+        *render_lan_share_lines(summary["lan_share"]),
+        *render_battery_current_lines(summary["battery_current"]),
         f"Действия: {_format_counts(summary['actions'])}",
     ]
     lines.extend(render_scene_with_streams_lines(summary["scene"]))

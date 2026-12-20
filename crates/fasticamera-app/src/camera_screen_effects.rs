@@ -48,6 +48,7 @@ use crate::camera_screen_saf_effects::SafEffects;
 use crate::camera_screen_video::{self, AbsentVideoPort, ScreenVideoMode, VideoPortContext, VideoScreenPort};
 use crate::camera_white_effects::{ManualWhiteEdit, PendingWhite, WhiteEffects};
 use crate::camera_white_hold::WhiteHoldLink;
+use crate::lan_sharing::ScreenSharingLink;
 use crate::look_effects::LookEffects;
 use crate::look_service::LookHandle;
 use crate::saf_picker_broker::SafPickerBroker;
@@ -58,6 +59,9 @@ use crate::text_input_broker::TextInputBroker;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
 
 const LOG_TARGET: &str = "fasticamera::camera_screen";
+
+#[path = "camera_screen_effects_sharing.rs"]
+mod sharing;
 
 pub use crate::camera_screen_camera_port::{
     AbsentCameraPort, CameraIntentOutcome, CameraIntentPort, HandleCameraPort, invert_sensor_point_through_warp,
@@ -111,6 +115,8 @@ pub struct EffectExecutor {
     video_context: VideoPortContext,
     /// Очистка закрытых RAW-сцен (sim-04); `None` — сцены в этой сборке не снимаются.
     scene_cleaner: Option<SceneCleaner>,
+    /// Связь этого экрана с владельцем раздачи сцен по сети (sim-04b); `None` — раздачи в сборке нет.
+    scene_sharing: Option<ScreenSharingLink>,
 }
 
 /// Конец жизни исполнителя = конец жизни экрана: источник кадров снимают сценарий, рендер или переустановка, и
@@ -148,6 +154,7 @@ impl EffectExecutor {
             video: Box::new(AbsentVideoPort),
             video_context: VideoPortContext::default(),
             scene_cleaner: None,
+            scene_sharing: None,
         }
     }
 
@@ -216,10 +223,17 @@ impl EffectExecutor {
     /// Каждый кадр: доносит настройки до получателей и ведёт паузу камеры; возвращает действия экрану (факты
     /// настроек, запомненная съёмка). Без исполнителя настроек — пусто.
     pub fn drive_settings(&mut self, wish: CameraActivityWish) -> Vec<ScreenAction> {
-        self.settings
+        let sharing_is_on = self.scene_sharing_is_on();
+        let mut actions = self
+            .settings
             .as_mut()
-            .map(|settings| settings.drive(wish))
-            .unwrap_or_default()
+            .map(|settings| {
+                settings.set_scene_sharing_on(sharing_is_on);
+                settings.drive(wish)
+            })
+            .unwrap_or_default();
+        actions.extend(self.poll_scene_sharing());
+        actions
     }
 
     /// Подключает брокер запросов текста (решение 197): без него просьба экрана «спроси имя» получает
@@ -399,6 +413,8 @@ impl EffectExecutor {
                     Some(cleaner) => cleaner.clear_in_background(),
                     None => tracing::warn!("очистка RAW-сцен запрошена, но сцены в этой сборке не снимаются"),
                 },
+                // Раздача сцен по сети: просьба владельцу (он запускает и останавливает сервер на своём потоке).
+                Effect::SetSceneSharing(requested) => feedback.extend(self.request_scene_sharing(requested)),
                 Effect::UpdateDualCamRender(intent) => self.deliver_dual_cam_render(intent),
                 Effect::Video(intent) => {
                     if let Some(settings) = &self.settings {

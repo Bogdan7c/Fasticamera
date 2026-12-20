@@ -599,3 +599,7 @@ mod look_stops;
 
 #[path = "camera_screen_source_scope_labels_tests.rs"]
 mod scope_labels;
+
+#[cfg(test)]
+#[path = "camera_screen_source_sharing_tests.rs"]
+mod sharing_tests;

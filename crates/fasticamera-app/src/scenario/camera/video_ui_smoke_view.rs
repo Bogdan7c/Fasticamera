@@ -81,6 +81,7 @@ impl RowOffer {
             RowIntent::RequestSafPicker(target) => Some(ScreenAction::SafPickerRequested(*target)),
             RowIntent::ClearJournals => Some(ScreenAction::ClearJournalsTapped),
             RowIntent::ClearScenes => Some(ScreenAction::ClearScenesTapped),
+            RowIntent::SceneSharing => Some(ScreenAction::SceneSharingTapped),
             RowIntent::Inert | RowIntent::Slider { .. } => None,
         }
     }

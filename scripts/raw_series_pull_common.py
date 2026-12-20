@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from device_thermal_log import AdbResult
 
@@ -14,8 +14,11 @@ ByteSink = Callable[[bytes], None]
 AdbStreamer = Callable[[list[str], ByteSink], AdbResult]
 # Источник байтов одного файла телефона с позиции: (путь на телефоне, смещение с нуля, приёмник) → итог передачи.
 # Итог — как у ``AdbStreamer``: код 0 и пустой stderr значат «поток кончился штатно», остальное — обрыв; сколько
-# байтов дошло, знает приёмник (загрузчик смотрит на размер ``.part``). Реализации: через adb и прямой TCP.
+# байтов дошло, знает приёмник (загрузчик смотрит на размер ``.part``). Реализации: через adb, прямой TCP и приложение
+# по сети (там «путь на телефоне» — адрес ``/v1/scenes/<сцена>/files/<файл>``).
 RemoteFileStreamer = Callable[[str, int, ByteSink], AdbResult]
+# То же для отрезка: (путь, смещение, сколько байтов, приёмник). Больше запрошенного источник не отдаёт.
+RemoteRangeStreamer = Callable[[str, int, int, ByteSink], AdbResult]
 Reporter = Callable[[str], None]
 Clock = Callable[[], float]
 
@@ -23,8 +26,9 @@ Clock = Callable[[], float]
 class FileTransport(Protocol):
     """Способ доставки байтов файлов с телефона: выдаёт источник на время одной передачи и умеет всё остановить.
 
-    Загрузчик не знает, adb это или прямой TCP: ему нужен только ``lease_streamer`` и подпись способа для итога.
-    Разные потоки одновременно берут разные источники (у прямого TCP — каждому свой порт).
+    Загрузчик не знает, adb это, прямой TCP или приложение по сети: ему нужен только ``lease_streamer`` и подпись
+    способа для итога. Разные потоки одновременно берут разные источники (у прямого TCP — каждому свой порт, у
+    приложения — своё соединение).
     """
 
     @property
@@ -41,8 +45,30 @@ class FileTransport(Protocol):
         ...
 
 
+@runtime_checkable
+class RangedFileTransport(FileTransport, Protocol):
+    """Способ, который умеет отдать отрезок файла, а не только «с места и до конца».
+
+    Умеет приложение; adb и прямой TCP читают файл командой ``tail`` и останавливаться посреди файла не могут. Для
+    такого способа большие файлы качаются частями сразу несколькими потоками (``raw_series_pull_pieces``).
+    """
+
+    @property
+    def piece_bytes(self) -> int:
+        """Файл крупнее этого выгодно резать на части такого размера."""
+        ...
+
+    def lease_range_streamer(self) -> AbstractContextManager[RemoteRangeStreamer]:
+        """Источник отрезков на время одной передачи; по выходу из ``with`` соединение возвращается."""
+        ...
+
+
 class PullError(RuntimeError):
     """Запись нельзя обработать дальше (причина — в тексте, попадает в таблицу итога)."""
+
+
+class RecordBeingWritten(PullError):
+    """Запись пишется прямо сейчас: файлы не отдаются, перенос её осознанно пропускает (это не проблема)."""
 
 
 def streams_word(count: int) -> str:

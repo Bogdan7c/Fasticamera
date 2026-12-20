@@ -190,7 +190,11 @@ fn a_scene_that_could_not_start_resets_the_shutter_and_shows_its_banner() {
 fn the_debug_page_shows_the_raw_scene_switch_yellow_when_on() {
     with_rig(|rig| {
         let open_debug = |switch: RawSceneSwitch| {
-            let mut driver = driver_with_page(|settings| settings.debug.raw_scene = switch);
+            let mut driver = driver_with_page(|settings| {
+                // «Pause Preview» по умолчанию включён (жёлтый): здесь считается только переключатель «RAW Scene».
+                settings.debug.pause_preview = settings_contract::PausePreviewSwitch::Off;
+                settings.debug.raw_scene = switch;
+            });
             driver.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
             driver.run(SETTLE_MS);
             driver

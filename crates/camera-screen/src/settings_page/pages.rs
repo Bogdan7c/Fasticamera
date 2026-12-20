@@ -40,7 +40,7 @@ pub(super) fn apply_moment_footnote(text: &SettingsPageText, items: &[SettingIte
     }
 }
 
-fn switch_state(on: bool) -> SwitchState {
+pub(super) fn switch_state(on: bool) -> SwitchState {
     if on { SwitchState::On } else { SwitchState::Off }
 }
 

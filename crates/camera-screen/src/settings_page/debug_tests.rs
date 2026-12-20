@@ -128,6 +128,8 @@ fn the_debug_page_rows_come_in_the_decided_order() {
         [
             "Flight Recorder",
             "RAW Scene",
+            "Share Scenes",
+            "Pause Preview",
             "All Layers",
             "Processing & Zoom",
             "Speed & Encoder",

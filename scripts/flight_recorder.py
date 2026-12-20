@@ -3,6 +3,7 @@
 
     flight_recorder.py pull [--serial S] [--package dev.fasticamera] [--dest DIR] [--with-video]
     flight_recorder.py summary <журнал> [--video-budget ОТЧЁТ.json] [--smoke-log ВЫВОД_СМОУКА.txt] [--three-a РАЗДЕЛ.json] [--json]
+    flight_recorder.py current <журнал>... [--discharge-sign negative|positive] [--json]
     flight_recorder.py anomalies <журнал> [--thresholds FILE] [--limit N] [--json]
     flight_recorder.py at <журнал> (--file-time СЕК [--video FILE --frame-out PNG] | --seq N) [--window-ms 100] [--json]
     flight_recorder.py reconcile <журнал> --video FILE [--thresholds FILE] [--json]
@@ -51,6 +52,15 @@ reconcile}`` (разделы ``at``/``summary`` и сверка с раздел�
 ``frame_discarded`` — сознательные выбросы видеопути: сводка, справка в ``anomalies``, строка в ``lost``; причиной пропуска в сцене
 не служат), ``flight_recorder_stab_key`` (ключ потока стабилизатора ``stab_input.stream``: смены и лишние смены, источник геометрии
 ``geometry.source``), ``flight_recorder_stop_tail`` (``stop_tail_timeout``: сколько миллисекунд не хватило файлу до границы стопа).
+
+Раздача сцен по Wi-Fi (sim-05): ``flight_recorder_lan_share`` (события ``lan_share``: фаза ``off`` / ``serving`` / ``waiting_for_recording``,
+открытые соединения и отданные байты; раздел ``lan_share`` в ``summary`` — время по фазам, последние и максимальные значения; справка в
+``anomalies``: раздача — возможная причина просадок видео; у записей без раздачи раздела нет).
+
+Ток батареи (доприёмка sim-04): ``flight_recorder_battery_current`` (записи ``battery_current`` раз в секунду, пока журнал включён: ток в мкА
+со знаком вендора, напряжение, температура, зарядка и питание; раздел ``battery_current`` в ``summary`` — окна «идёт запись» и «записи нет»,
+ток разряда (положительное число — РАЗРЯД), мощность, пометка «СРАВНИВАТЬ НЕЛЬЗЯ» при зарядке) и команда ``current`` (несколько журналов и
+сводная таблица, ``flight_recorder_current_cmd``).
 """
 
 from __future__ import annotations
@@ -67,6 +77,8 @@ import flight_recorder_config as config
 from device_thermal_log import AdbRunner, ThermalLogError, find_device_serial
 from flight_recorder_anomalies import Anomaly, analyze_journal, count_by_kind
 from flight_recorder_at import attach_frame_png, locate_frame, locate_frame_by_seq, render_at_text
+from flight_recorder_current_cmd import build_current_report, render_current_text
+from flight_recorder_battery_current import SIGN_CLI_CHOICES
 from flight_recorder_denoise_render import render_denoise_text
 from flight_recorder_denoise_report import PER_FRAME as DENOISE_PER_FRAME
 from flight_recorder_denoise_report import PER_SECOND as DENOISE_PER_SECOND
@@ -139,6 +151,11 @@ def build_parser() -> argparse.ArgumentParser:
     summary.add_argument("--three-a", type=Path, default=None, help="готовый JSON раздела three_a (слитые части detail_three_a); главнее раздела из --video-budget и --smoke-log")
     summary.add_argument("--thresholds", type=Path, default=None)
     summary.add_argument("--json", action="store_true")
+
+    current = sub.add_parser("current", help="ток батареи (battery_current) по одному или нескольким журналам: окна «идёт запись» и «записи нет», таблица")
+    current.add_argument("journals", type=Path, nargs="+", help="журналы в нужном порядке (сцена и видео — в таблицу в том же порядке)")
+    current.add_argument("--discharge-sign", choices=sorted(SIGN_CLI_CHOICES), default=None, help="знак тока платформы при разряде: negative — как в документации Android, positive — инвертирован вендором (иначе берётся из записей или определяется по показаниям на батарее)")
+    current.add_argument("--json", action="store_true")
 
     anomalies = sub.add_parser("anomalies", help="аномалии: по строке на каждую")
     anomalies.add_argument("journal", type=Path)
@@ -270,6 +287,13 @@ def _format_anomaly(anomaly: Anomaly) -> str:
         frame_part += f" sensor_ns={anomaly.sensor_ns}"
     prehistory = " [предыстория]" if anomaly.prehistory else ""
     return f"{file_part} | {journal_part} | {frame_part} | {anomaly.kind}: {anomaly.text}{prehistory}"
+
+
+def run_current(args: argparse.Namespace, out: TextIO) -> int:
+    forced = None if args.discharge_sign is None else SIGN_CLI_CHOICES[args.discharge_sign]
+    report = build_current_report([_load_journal(path) for path in args.journals], forced)
+    _emit(out, args.json, report, render_current_text(report))
+    return config.EXIT_OK
 
 
 def run_anomalies(args: argparse.Namespace, out: TextIO) -> int:
@@ -470,6 +494,7 @@ def main(
             return run_stab_replay(args, err, run_command)
         handlers = {
             "summary": run_summary,
+            "current": run_current,
             "anomalies": run_anomalies,
             "at": run_at,
             "reconcile": run_reconcile,

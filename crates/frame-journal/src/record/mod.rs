@@ -7,12 +7,14 @@
 //! `String`/`Vec`: создание записи не выделяет память. Строки есть только у заголовка, итога и `panic`.
 
 mod action;
+mod battery_current;
 mod denoise;
 mod discard;
 mod encoder;
 mod event;
 mod frame;
 mod label;
+mod lan_share;
 mod line;
 mod power;
 mod processing;
@@ -28,6 +30,7 @@ use serde::Serialize;
 use crate::summary::ShaderSummaryLine;
 
 pub use action::{ActionRecord, CameraFacing};
+pub use battery_current::{BatteryCurrentRecord, CurrentSignConvention};
 pub use denoise::{
     DENOISE_ALIGN_TILE_CAPACITY, DenoiseAlignModel, DenoiseAlignRecord, DenoiseAlignStatus, DenoiseAlignTile,
     DenoiseAlignTiles, DenoiseAnchorMissing, DenoiseContext, DenoiseFold, DenoiseFoldAlignment, DenoiseFrameRecord,
@@ -44,6 +47,7 @@ pub use encoder::{
 pub use event::{EventRecord, FrameLostReason, JournalOwnEvent, LossLane, StabilizationCause, ThermalLevel};
 pub use frame::{CameraFrameRecord, MetaState, VideoStepGpuRecord, VideoStepOutcome, VideoStepRecord};
 pub use label::StaticLabel;
+pub use lan_share::{LanShareParseError, LanSharePhase, LanShareState};
 pub(crate) use line::append_json_line;
 pub use power::{ChargingState, PowerSampleRecord, PowerSource};
 pub use processing::{
@@ -105,6 +109,8 @@ pub enum BaseRecord {
     Event(EventRecord),
     Action(ActionRecord),
     PowerSample(PowerSampleRecord),
+    /// Ток и напряжение батареи раз в секунду (отдельный вид, не `power_sample`; схема остаётся 2).
+    BatteryCurrent(BatteryCurrentRecord),
 }
 
 /// Запись пробного слоя: только для тестов механизма слоёв.
@@ -212,6 +218,7 @@ fn base_kind_name(record: &BaseRecord) -> &'static str {
         BaseRecord::Event(_) => "event",
         BaseRecord::Action(_) => "action",
         BaseRecord::PowerSample(_) => "power_sample",
+        BaseRecord::BatteryCurrent(_) => "battery_current",
     }
 }
 
@@ -233,6 +240,8 @@ impl From<BaseRecord> for QueuedRecord {
     }
 }
 
+#[cfg(test)]
+mod battery_current_tests;
 #[cfg(test)]
 mod speed_tests;
 #[cfg(test)]

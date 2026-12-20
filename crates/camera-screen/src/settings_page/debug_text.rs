@@ -25,6 +25,22 @@ pub struct DebugSettingsText {
     /// применяется сразу (`ApplyMoment::Immediately`), а поток камеры пересобирается позже (E100), поэтому про
     /// «когда вступит» говорит этот текст.
     pub raw_scene_footnote: String,
+    /// Подпись группы раздачи сцен по сети.
+    pub scene_sharing_group: String,
+    /// Название тумблера раздачи сцен.
+    pub scene_sharing: String,
+    /// Название строки с адресом для компьютера (есть только пока раздача готова).
+    pub scene_sharing_address: String,
+    /// Пояснение, пока тумблер выключен: что он делает и когда выключится сам.
+    pub scene_sharing_off_footnote: String,
+    /// Пояснение, пока служба запускается.
+    pub scene_sharing_starting_footnote: String,
+    /// Пояснение, пока служба готова: что делать на компьютере и чем это опасно.
+    pub scene_sharing_ready_footnote: String,
+    /// Пояснение, когда тумблер включён, а Wi-Fi нет.
+    pub scene_sharing_no_network_footnote: String,
+    /// Пояснение, когда служба не запустилась.
+    pub scene_sharing_failed_footnote: String,
     /// Подпись группы со слоями журнала.
     pub layers_group: String,
     /// Название общего тумблера слоёв.
@@ -47,6 +63,12 @@ pub struct DebugSettingsText {
     pub layers_footnote: String,
     /// Пояснение под слоями, пока «All Layers» включён: отдельные тумблеры не нажимаются.
     pub layers_footnote_all_on: String,
+    /// Подпись группы с тумблером паузы камеры на время раздачи сцен.
+    pub pause_preview_group: String,
+    /// Название тумблера паузы камеры.
+    pub pause_preview: String,
+    /// Пояснение под тумблером: что он делает и зачем (чтобы телефон не грелся, пока сцены раздаются).
+    pub pause_preview_footnote: String,
     /// Подпись группы с подробностью сетки искажения стабилизатора.
     pub warp_grid_group: String,
     /// Название тумблера полной сетки искажения.
@@ -92,6 +114,26 @@ impl Default for DebugSettingsText {
                                  uncompressed sensor frames with sensors and sound, about 16 s at 60 fps after a \
                                  short warm-up. The journal is switched on with it. Applies when you close Settings."
                 .to_owned(),
+            scene_sharing_group: "Scene Sharing".to_owned(),
+            scene_sharing: "Share Scenes".to_owned(),
+            scene_sharing_address: "Address".to_owned(),
+            scene_sharing_off_footnote: "Lets a computer on the same Wi-Fi download and delete RAW scenes. Turns off \
+                                         when you close the app."
+                .to_owned(),
+            scene_sharing_starting_footnote: "Starting the sharing server.".to_owned(),
+            scene_sharing_ready_footnote: "On your computer, run the scene pull tool with this address. Anyone on \
+                                           this Wi-Fi can download and delete scenes while this is on. Downloads \
+                                           wait while a scene is recording."
+                .to_owned(),
+            scene_sharing_no_network_footnote: "No Wi-Fi connection. Connect to a Wi-Fi network to share scenes."
+                .to_owned(),
+            scene_sharing_failed_footnote: "Could not start sharing. Switch it off and on to try again.".to_owned(),
+            pause_preview_group: "Preview".to_owned(),
+            pause_preview: "Pause Preview".to_owned(),
+            pause_preview_footnote:
+                "While scenes are shared, the camera is paused so the phone stays cool. Turn it off \
+                                     to keep the preview live."
+                    .to_owned(),
             layers_group: "Layers".to_owned(),
             all_layers: "All Layers".to_owned(),
             layer_processing_zoom: "Processing & Zoom".to_owned(),

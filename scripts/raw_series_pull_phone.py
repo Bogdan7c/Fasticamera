@@ -12,14 +12,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from device_thermal_log import AdbResult, AdbRunner
-from raw_series_pull_common import PullError
+from raw_series_pull_common import PullError, RecordBeingWritten
 from raw_series_pull_config import (
     ADB_MISSING_DIRECTORY_MARKER,
+    FORMAT_VERSION_SCENE,
     MANIFEST_NAME,
+    RECORD_KIND_BY_VERSION,
     RECORD_SUBDIRECTORIES,
     SAFE_NAME_PATTERN,
+    STATE_TEXT_RECORDING,
 )
 from raw_series_pull_manifest import SeriesRow, apply_manifest_to_row, started_wall_clock_millis
+from raw_series_pull_store import PhoneRecordStore, RecordLocation
 
 
 @dataclass(frozen=True)
@@ -30,16 +34,9 @@ class Selection:
     last: bool = False
 
 
-@dataclass(frozen=True)
-class RecordLocation:
-    """Где запись лежит на телефоне: каталог-корень (``raw-scenes`` или ``raw-series``) и имя записи."""
-
-    record_id: str
-    root: str
-
-
 class PhoneRecords:
-    """Все обращения к записям на телефоне через adb. Владеет путями, чтобы ``rm -r`` не получил чужой путь."""
+    """Реализация ``PhoneRecordStore`` через adb: все обращения к записям на телефоне. Владеет путями, чтобы ``rm -r``
+    не получил чужой путь."""
 
     def __init__(self, run_adb: AdbRunner, serial: str, package: str) -> None:
         self._run_adb = run_adb
@@ -48,6 +45,9 @@ class PhoneRecords:
 
     def _adb(self, *arguments: str) -> AdbResult:
         return self._run_adb(["adb", "-s", self._serial, *arguments])
+
+    def where_description(self) -> str:
+        return ", ".join(self.roots)
 
     def directory_of(self, location: RecordLocation) -> str:
         if not SAFE_NAME_PATTERN.fullmatch(location.record_id):
@@ -122,13 +122,20 @@ class InspectedRecord:
     started_millis: int | None
 
 
-def inspect_records(phone: PhoneRecords) -> list[InspectedRecord]:
+def inspect_records(phone: PhoneRecordStore) -> list[InspectedRecord]:
     """Читает манифест каждой записи на телефоне. Нечитаемый манифест — проблема этой записи, а не всего забора."""
     inspected: list[InspectedRecord] = []
     for location in phone.list_locations():
         row = SeriesRow(location.record_id)
         try:
             manifest = phone.read_manifest(location)
+        except RecordBeingWritten as error:
+            # Пишется прямо сейчас: это не проблема записи, а причина её пропустить (строка помечена как «не закрыта»).
+            row.kind, row.state, row.outcome = RECORD_KIND_BY_VERSION[FORMAT_VERSION_SCENE], STATE_TEXT_RECORDING, "пишется"
+            row.unfinished = True
+            row.note = str(error)
+            inspected.append(InspectedRecord(location, row, None, None))
+            continue
         except PullError as error:
             row.note, row.problem = str(error), True
             inspected.append(InspectedRecord(location, row, None, None))

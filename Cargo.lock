@@ -298,6 +298,7 @@ dependencies = [
  "isp-vulkan",
  "jni",
  "lab-stages",
+ "lan-share",
  "libc",
  "look-contract",
  "look-presets",
@@ -508,6 +509,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "lan-share"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]

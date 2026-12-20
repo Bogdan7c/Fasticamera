@@ -104,6 +104,11 @@ fn ranged(field: &'static str, value: u64, min: u64, max: u64) -> Result<u64, En
 }
 
 impl EnvironmentConfig {
+    /// Каждое какое повторение сбоя пишется в лог (общая настройка всех читателей батареи журнала).
+    pub fn failure_log_every(&self) -> u64 {
+        self.failure_log_every
+    }
+
     /// Настройки выборки под период монитора нагрева (`shell.thermal_poll_interval_ms`).
     pub fn settings_for(&self, monitor_period: Duration) -> EnvironmentSettings {
         EnvironmentSettings {

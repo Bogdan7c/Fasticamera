@@ -67,6 +67,8 @@ mod render;
 mod saf_pause;
 #[path = "event_router_saturation_tests.rs"]
 mod saturation;
+#[path = "event_router_scene_sharing_tests.rs"]
+mod scene_sharing;
 #[path = "event_router_settings_tests.rs"]
 mod settings_on_pause;
 #[path = "event_router_text_input_tests.rs"]

@@ -5,27 +5,44 @@
 серия (версия 1, каталог ``raw-series`` ушедшей сборки REC; понимается, если найдена на телефоне). Запись неизвестной
 версии не переносится и не удаляется с телефона.
 
-    python3 scripts/raw_series_pull.py list [--package dev.fasticamera]
+    python3 scripts/raw_series_pull.py list [--package dev.fasticamera] [--transport auto|app|direct|adb] [--host АДРЕС[:ПОРТ]]
     python3 scripts/raw_series_pull.py pull [--package dev.fasticamera.debug] [--dest ~/fasticamera-captures/raw-scenes]
                                            [--last | --name ID ...] [--include-unfinished] [--keep-on-phone]
-                                           [--checker путь] [--transport direct|adb] [--streams N] [--port-base P]
+                                           [--checker путь] [--transport auto|app|direct|adb] [--host АДРЕС[:ПОРТ]]
+                                           [--streams N] [--port-base P]
+    python3 scripts/raw_series_pull.py probe [--package dev.fasticamera] [--host АДРЕС[:ПОРТ]] [--seconds S] [--streams N]
 
-Байты файлов идут по умолчанию прямым TCP по Wi-Fi мимо adb (``--transport direct``, ~28-40 МБ/с против 7-14 у adb),
-файлы одной записи качаются параллельно (``--streams``, большие первыми). Нет адреса Wi-Fi у телефона — сам переходит
-на adb и пишет об этом. Безопасность прямого канала не защищается: только домашняя сеть.
+Способ общения с телефоном (``--transport``, по умолчанию ``auto``):
+  * ``app`` — приложение само раздаёт сцены по домашней сети (тумблер «Share Scenes», протокол ``/v1`` на порту 47110):
+    список, манифесты, файлы с докачкой (``Range``) и удаление идут по сети, adb не нужен вовсе. Телефон ищется так:
+    ``--host`` → запомненный адрес (``~/.cache/fasticamera/``) → перебор частной подсети ПК исходящими TCP (не больше
+    4 с; файрвол ПК входящие режет, поэтому ни broadcast, ни mDNS). Свой телефон узнаётся по ``/v1/info``; чужой пакет,
+    другая версия протокола или два телефона сразу — ошибка с объяснением, а не молчаливый выбор. Пока на телефоне
+    пишется новая RAW-сцена, раздача файлов ждёт (съёмка главнее): скрипт ждёт тоже и один раз пишет об этом. Обрыв —
+    переподключение и докачка с принятого места в пределах окна (30 с), потом честная ошибка (скачанное сохранено);
+  * ``direct`` / ``adb`` — прежний путь: списки и удаление через adb, байты прямым TCP по Wi-Fi мимо adb
+    (``--transport direct``, ~28-40 МБ/с против 7-14 у adb) или ``adb exec-out`` (работает и по кабелю);
+  * ``auto`` — приложение раздаёт → ``app``; не раздаёт → прежний путь (``direct``, при отсутствии Wi-Fi у телефона —
+    ``adb``) с одной строкой о причине. Нет ни приложения, ни adb-телефона — код 2.
+Файлы одной записи качаются параллельно (``--streams``, большие первыми). Безопасность раздачи не защищается: только
+домашняя сеть. Команда ``probe`` меряет потолок канала тем же сервером (``/v1/probe``): среднее без первой секунды
+разгона, минимум и максимум за секунду, байты каждого потока. Суммы CRC32C файлов считает быстрый ``raw-series-crc32c``
+(рядом с ``raw-series-check``, собирается той же командой); нет его — медленный Python и строка об этом.
 
 Без ``--last`` и ``--name`` забираются все закрытые записи. Порядок для каждой записи (удаление на телефоне — в самом
 конце и только если всё прошло):
   1. прочитать ``series.json`` на телефоне; запись без итога (``in_progress``) пропускается (флаг ``--include-unfinished``);
   2. скачать каждый файл каталога во временный ``<dest>/.incoming/<id>`` с докачкой: недокачанный файл лежит как
      ``<имя>.part`` и при повторном запуске продолжается с места остановки, целые файлы второй раз не качаются;
+     через приложение файлы крупнее 32 МиБ качаются частями сразу всеми потоками (``raw_series_pull_pieces``);
   3. сверить размер и (для файлов из ``files`` манифеста) CRC32C;
   4. проверить запись бинарём ``raw-series-check`` (ЕДИНСТВЕННЫЙ источник правды о годности, логика не дублируется);
   5. годна — переложить в ``<dest>/<id>`` и удалить каталог на телефоне (если не ``--keep-on-phone``).
 Оборванная запись (без итога) на телефоне не удаляется никогда.
 
 Коды выхода: 0 — все записи годны и перенесены (или пропущены осознанно); 1 — были проблемы (негодная запись, не
-сошлись размеры, обрыв связи, мало места, ошибка adb); 2 — нет устройства или инструмента проверки; 64 — неверный
+сошлись размеры, обрыв связи, мало места, ошибка adb или приложения); 2 — нет устройства (ни приложения в сети, ни
+adb-телефона) или инструмента проверки; 64 — неверный
 вызов; 130 — Ctrl+C (скачанное сохранено, повторный запуск продолжит). Никаких ``uninstall`` и ``pm clear``: они
 стирают каталог с ещё не перенесёнными записями.
 """
@@ -43,7 +60,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
 
-from device_thermal_log import AdbResult, AdbRunner, ThermalLogError, find_device_serial
+from device_thermal_log import AdbResult, AdbRunner
 from raw_series_pull_common import (
     AdbStreamer,
     Clock,
@@ -54,6 +71,8 @@ from raw_series_pull_common import (
     format_duration,
     format_rate,
 )
+from raw_series_pull_app_discovery import NoPhoneError
+from raw_series_pull_app_settings import AppServices
 from raw_series_pull_config import (
     CHECKER_BINARY_RELATIVE,
     CHECKER_BUILD_COMMAND,
@@ -73,20 +92,27 @@ from raw_series_pull_config import (
     MAX_STREAMS,
     MIN_STREAMS,
     PARTIAL_SUFFIX,
+    PROBE_DEFAULT_SECONDS,
+    PROBE_DEFAULT_STREAMS,
     TRANSPORT_ADB,
+    TRANSPORT_APP,
+    TRANSPORT_AUTO,
     TRANSPORT_DIRECT,
 )
+from raw_series_pull_crc import BinaryCrc32c, Crc32cCalculator, crc32c_of_file, locate_crc_binary
 from raw_series_pull_direct import ListenerLauncher, launch_adb_listener
 from raw_series_pull_download import FetchKind, ResumableFileDownloader, TransferProgress
 from raw_series_pull_parallel import FileJob, fetch_files_in_parallel
-from raw_series_pull_transport import choose_transport
-from raw_series_pull_phone import (
+from raw_series_pull_phone import (  # ``PhoneRecords`` — adb-реализация контракта записей; имя доступно как ``pull.PhoneRecords``
     InspectedRecord,
-    PhoneRecords,
+    PhoneRecords,  # noqa: F401
     Selection,
     inspect_records,
     select_records,
 )
+from raw_series_pull_pieces import received_in_pieces
+from raw_series_pull_session import Backend, explicit_host_of, open_backend, run_probe_command
+from raw_series_pull_store import PhoneRecordStore
 from raw_series_pull_manifest import (
     FileSeal,
     SeriesRow,
@@ -151,6 +177,8 @@ def already_downloaded_bytes(incoming_directory: Path, phone_sizes: dict[str, in
             if candidate.is_file():
                 total += min(candidate.stat().st_size, phone_size)
                 break
+        else:  # файл качали по частям: длина его данных — не «принято», правду знает карта
+            total += received_in_pieces(incoming_directory, name, phone_size)
     return total
 
 
@@ -169,13 +197,14 @@ class SeriesTransfer:
 
     def __init__(
         self,
-        phone: PhoneRecords,
+        phone: PhoneRecordStore,
         checker: Checker,
         options: PullOptions,
         report: Reporter,
         transport: FileTransport,
         streams: int,
         clock: Clock,
+        crc32c: Crc32cCalculator = crc32c_of_file,
     ) -> None:
         self._phone = phone
         self._checker = checker
@@ -184,6 +213,7 @@ class SeriesTransfer:
         self._transport = transport
         self._streams = streams
         self._clock = clock
+        self._crc32c = crc32c
         self._received_bytes = 0
         self._started_at = clock()
 
@@ -270,12 +300,23 @@ class SeriesTransfer:
             if plan.needs_pull:
                 self._place(candidate, destination)
                 row.transferred = "да (негодная, лежит на ПК)"
-            raise PullError(f"проверка вернула код {verdict.exit_code}; на телефоне НЕ удалена: {verdict.report_text.strip()[:300]}")
+            raise PullError(
+                f"проверка вернула код {verdict.exit_code}; на телефоне НЕ удалена. {self._redownload_hint(plan)} "
+                f"Отчёт проверки: {verdict.report_text.strip()[:300]}"
+            )
         row.valid = "да"
         if plan.needs_pull:
             self._place(candidate, destination)
         row.transferred = "да"
         self._delete_on_phone_if_allowed(plan)
+
+    def _redownload_hint(self, plan: TransferPlan) -> str:
+        """Как скачать запись заново: повтор той же команды упрётся в «уже на ПК», пока каталог на месте."""
+        record_id = plan.item.location.record_id
+        return (
+            f"Скачать заново: удалите каталог {self._options.destination / record_id} "
+            f"и повторите команду pull --name {record_id}."
+        )
 
     def _delete_on_phone_if_allowed(self, plan: TransferPlan) -> None:
         """Удаление на телефоне: только после успешной проверки; оборванную запись не удаляем никогда."""
@@ -294,7 +335,7 @@ class SeriesTransfer:
         incoming = self._incoming_directory(record_id)
         incoming.mkdir(parents=True, exist_ok=True)
         progress = TransferProgress(record_id, sum(plan.phone_sizes.values()), self._report, self._clock)
-        downloader = ResumableFileDownloader(self._transport, incoming, progress)
+        downloader = ResumableFileDownloader(self._transport, incoming, progress, self._crc32c)
         jobs = [
             FileJob(self._phone.remote_path_of(plan.item.location, name), name, size, plan.seals.get(name))
             for name, size in plan.phone_sizes.items()
@@ -385,11 +426,11 @@ def exit_code_for(rows: Sequence[SeriesRow]) -> int:
     return EXIT_PROBLEMS if any(row.problem for row in rows) else EXIT_OK
 
 
-def empty_phone_message(phone: PhoneRecords) -> str:
-    return "на телефоне нет записей (" + ", ".join(phone.roots) + ")"
+def empty_phone_message(phone: PhoneRecordStore) -> str:
+    return "на телефоне нет записей (" + phone.where_description() + ")"
 
 
-def run_list(phone: PhoneRecords, report: Reporter) -> int:
+def run_list(phone: PhoneRecordStore, report: Reporter) -> int:
     """Показывает записи на телефоне: вид, состояние, размер, длину, кадры, исход (ничего не качает и не удаляет)."""
     rows: list[SeriesRow] = []
     for item in inspect_records(phone):
@@ -413,12 +454,31 @@ class _Parser(argparse.ArgumentParser):
         raise UsageError(message)
 
 
+def _add_phone_options(command: argparse.ArgumentParser) -> None:
+    """Общие для ``list`` и ``pull``: какой пакет, каким способом общаться с телефоном, адрес телефона."""
+    command.add_argument("--package", default=DEFAULT_PACKAGE, help="dev.fasticamera (release) или dev.fasticamera.debug")
+    command.add_argument(
+        "--transport",
+        choices=(TRANSPORT_AUTO, TRANSPORT_APP, TRANSPORT_DIRECT, TRANSPORT_ADB),
+        default=TRANSPORT_AUTO,
+        help="как общаться с телефоном: auto — приложение раздаёт сцены по сети (без adb), иначе прежний путь; "
+        "app — только приложение (adb не нужен вовсе); direct — списки через adb, байты прямым TCP по Wi-Fi "
+        "(нет адреса Wi-Fi — сам перейдёт на adb); adb — прежний канал adb (медленнее, но работает по кабелю)",
+    )
+    command.add_argument(
+        "--host",
+        default=None,
+        metavar="АДРЕС[:ПОРТ]",
+        help="адрес телефона с раздачей приложения (без него: запомненный адрес, затем перебор домашней подсети ПК); "
+        "только для --transport auto|app",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(description="Перенос сцен и серий RAW с телефона на ПК")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
     for name in ("list", "pull"):
-        command = sub.add_parser(name)
-        command.add_argument("--package", default=DEFAULT_PACKAGE, help="dev.fasticamera (release) или dev.fasticamera.debug")
+        _add_phone_options(sub.add_parser(name))
     pull = sub.choices["pull"]
     pull.add_argument("--dest", type=Path, default=DEFAULT_DESTINATION)
     pull.add_argument("--last", action="store_true", help="только самая поздняя запись")
@@ -429,13 +489,6 @@ def build_parser() -> argparse.ArgumentParser:
     pull.add_argument("--keep-on-phone", action="store_true", help="не удалять запись на телефоне после переноса")
     pull.add_argument("--checker", type=Path, default=None, help="готовый raw-series-check (иначе cargo build)")
     pull.add_argument(
-        "--transport",
-        choices=(TRANSPORT_DIRECT, TRANSPORT_ADB),
-        default=TRANSPORT_DIRECT,
-        help="как везти байты: direct — прямой TCP по Wi-Fi мимо adb (быстро; нет адреса Wi-Fi — сам перейдёт на adb), "
-        "adb — прежний канал adb (медленнее, но работает и по кабелю без Wi-Fi)",
-    )
-    pull.add_argument(
         "--streams",
         type=int,
         default=DEFAULT_STREAMS,
@@ -445,9 +498,40 @@ def build_parser() -> argparse.ArgumentParser:
         "--port-base",
         type=int,
         default=DEFAULT_PORT_BASE,
-        help=f"первый порт на телефоне для прямого TCP; потоку k достаётся порт база+k (по умолчанию {DEFAULT_PORT_BASE})",
+        help=f"первый порт на телефоне для прямого TCP (--transport direct); потоку k достаётся порт база+k "
+        f"(по умолчанию {DEFAULT_PORT_BASE})",
+    )
+    probe = sub.add_parser("probe", help="замерить потолок канала ПК-телефон через приложение (adb не нужен)")
+    probe.add_argument("--package", default=DEFAULT_PACKAGE, help="dev.fasticamera (release) или dev.fasticamera.debug")
+    probe.add_argument("--host", default=None, metavar="АДРЕС[:ПОРТ]", help="адрес телефона (иначе поиск в сети)")
+    probe.add_argument("--seconds", type=float, default=PROBE_DEFAULT_SECONDS, help="сколько мерить, с; первая секунда — разгон")
+    probe.add_argument(
+        "--streams",
+        type=int,
+        default=PROBE_DEFAULT_STREAMS,
+        help=f"сколько потоков качать одновременно, {MIN_STREAMS}..{MAX_STREAMS} (по умолчанию {PROBE_DEFAULT_STREAMS})",
     )
     return parser
+
+
+def validate_arguments(args: argparse.Namespace, services: AppServices) -> None:
+    """Правила, которых не выразить в argparse; нарушение — ``UsageError`` (код 64)."""
+    if args.command == "pull" and args.last and args.names:
+        raise UsageError("--last и --name вместе не нужны: выберите одно")
+    if args.command in ("pull", "probe") and not MIN_STREAMS <= args.streams <= MAX_STREAMS:
+        raise UsageError(f"--streams: от {MIN_STREAMS} до {MAX_STREAMS}, получено {args.streams}")
+    if args.command == "pull" and not 1024 <= args.port_base <= 65535 - MAX_STREAMS:
+        raise UsageError(f"--port-base: от 1024 до {65535 - MAX_STREAMS}, получено {args.port_base}")
+    if args.command == "probe" and args.seconds <= services.probe_warmup_seconds:
+        raise UsageError(
+            f"--seconds: больше {services.probe_warmup_seconds:g} (начало — разгон, не считается), получено {args.seconds:g}"
+        )
+    if args.command != "probe" and args.host and args.transport in (TRANSPORT_DIRECT, TRANSPORT_ADB):
+        raise UsageError(f"--host нужен только для --transport {TRANSPORT_AUTO}|{TRANSPORT_APP}")
+    try:
+        explicit_host_of(args, services)
+    except ValueError as error:
+        raise UsageError(f"--host: {error}") from error
 
 
 def run_adb_subprocess(command: list[str]) -> AdbResult:
@@ -459,6 +543,42 @@ def run_adb_subprocess(command: list[str]) -> AdbResult:
     return AdbResult(completed.returncode, completed.stdout, completed.stderr)
 
 
+def choose_crc_calculator(checker_binary: Path | None, report: Reporter) -> Crc32cCalculator:
+    """Быстрый ``raw-series-crc32c`` рядом с проверяющим; нет его — Python (медленно) и строка об этом."""
+    crc_binary = locate_crc_binary(checker_binary) if checker_binary is not None else None
+    if crc_binary is not None:
+        return BinaryCrc32c(crc_binary)
+    report("счёт контрольных сумм на Python (~12 МБ/с): рядом с проверяющим нет raw-series-crc32c, соберите его вместе с ним")
+    return crc32c_of_file
+
+
+def run_pull(
+    args: argparse.Namespace,
+    backend: Backend,
+    checker: Checker | None,
+    crc32c: Crc32cCalculator | None,
+    report: Reporter,
+    clock: Clock,
+) -> list[SeriesRow]:
+    """Команда ``pull``: проверяющий и счёт сумм, транспорт, перенос выбранных записей."""
+    checker_binary: Path | None = None
+    if checker is None:
+        repository_root = Path(__file__).resolve().parent.parent
+        checker_binary = ensure_checker_binary(args.checker, repository_root)
+        checker = make_binary_checker(checker_binary)
+        crc32c = crc32c or choose_crc_calculator(checker_binary, report)
+    options = PullOptions(
+        package=args.package,
+        destination=args.dest.expanduser(),
+        include_unfinished=args.include_unfinished,
+        keep_on_phone=args.keep_on_phone,
+    )
+    transfer = SeriesTransfer(
+        backend.store, checker, options, report, backend.make_transport(), args.streams, clock, crc32c or crc32c_of_file
+    )
+    return transfer.run(Selection(names=args.names, last=args.last))
+
+
 def main(
     argv: Sequence[str] | None = None,
     run_adb: AdbRunner = run_adb_subprocess,
@@ -468,49 +588,32 @@ def main(
     stream_adb: AdbStreamer | None = None,
     clock: Clock = time.monotonic,
     launch_listener: ListenerLauncher = launch_adb_listener,
+    app_services: AppServices | None = None,
+    crc32c: Crc32cCalculator | None = None,
 ) -> int:
     env = dict(os.environ) if environment is None else environment
+    services = app_services or AppServices(clock=clock)
     try:
         args = build_parser().parse_args(argv)
-        if args.command == "pull" and args.last and args.names:
-            raise UsageError("--last и --name вместе не нужны: выберите одно")
-        if args.command == "pull" and not MIN_STREAMS <= args.streams <= MAX_STREAMS:
-            raise UsageError(f"--streams: от {MIN_STREAMS} до {MAX_STREAMS}, получено {args.streams}")
-        if args.command == "pull" and not 1024 <= args.port_base <= 65535 - MAX_STREAMS:
-            raise UsageError(f"--port-base: от 1024 до {65535 - MAX_STREAMS}, получено {args.port_base}")
+        validate_arguments(args, services)
     except UsageError as error:
         print(f"неверный вызов: {error}", file=sys.stderr)
         return EXIT_USAGE
+    backend: Backend | None = None
     try:
-        serial = find_device_serial(run_adb, env)
-    except ThermalLogError as error:
-        print(f"ошибка: {error}", file=sys.stderr)
-        return EXIT_NO_DEVICE_OR_TOOL
-    phone = PhoneRecords(run_adb, serial, args.package)
-    try:
+        if args.command == "probe":
+            return run_probe_command(args, services, report)
+        backend = open_backend(args, run_adb, env, report, stream_adb, launch_listener, services)
         if args.command == "list":
-            return run_list(phone, report)
-        if checker is None:
-            repository_root = Path(__file__).resolve().parent.parent
-            checker = make_binary_checker(ensure_checker_binary(args.checker, repository_root))
-        options = PullOptions(
-            package=args.package,
-            destination=args.dest.expanduser(),
-            include_unfinished=args.include_unfinished,
-            keep_on_phone=args.keep_on_phone,
-        )
-        transport = choose_transport(
-            args.transport, args.streams, args.port_base, run_adb, serial, report, stream_adb, launch_listener
-        )
-        transfer = SeriesTransfer(phone, checker, options, report, transport, args.streams, clock)
-        rows = transfer.run(Selection(names=args.names, last=args.last))
+            return run_list(backend.store, report)
+        rows = run_pull(args, backend, checker, crc32c, report, clock)
     except KeyboardInterrupt:
         print(
             "прервано (Ctrl+C): скачанное сохранено во временном каталоге, повторите ту же команду — докачает",
             file=sys.stderr,
         )
         return EXIT_INTERRUPTED
-    except CheckerUnavailable as error:
+    except (NoPhoneError, CheckerUnavailable) as error:
         print(f"ошибка: {error}", file=sys.stderr)
         return EXIT_NO_DEVICE_OR_TOOL
     except PullError as error:
@@ -519,7 +622,10 @@ def main(
     except OSError as error:
         print(f"ошибка диска ПК: {error}", file=sys.stderr)
         return EXIT_PROBLEMS
-    report(render_table(rows) if rows else empty_phone_message(phone))
+    finally:
+        if backend is not None:
+            backend.close()
+    report(render_table(rows) if rows else empty_phone_message(backend.store))
     return exit_code_for(rows)
 
 

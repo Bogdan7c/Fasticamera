@@ -59,7 +59,7 @@ class PullTestCase(unittest.TestCase):
 
     def run_list(self, *extra: str) -> int:
         return pull.main(
-            ["list", *extra], run_adb=self.phone, environment={"ANDROID_SERIAL": SERIAL}, report=self.output.append
+            ["list", "--transport", "adb", *extra], run_adb=self.phone, environment={"ANDROID_SERIAL": SERIAL}, report=self.output.append
         )
 
     def row_of(self, record_id: str) -> str:
@@ -176,14 +176,14 @@ class PullScenarioTest(PullTestCase):
 
     def test_no_device_exit_2_and_usage_error_64(self) -> None:
         no_device = lambda command: AdbResult(0, "List of devices attached\n", "")  # noqa: E731
-        code = pull.main(["list"], run_adb=no_device, environment={}, report=self.output.append)
+        code = pull.main(["list", "--transport", "adb"], run_adb=no_device, environment={}, report=self.output.append)
         self.assertEqual(code, pull.EXIT_NO_DEVICE_OR_TOOL)
         self.assertEqual(pull.main(["bogus"], run_adb=no_device, environment={}), pull.EXIT_USAGE)
 
     def test_missing_checker_file_exit_2(self) -> None:
         self.phone.add_series("s1")
         code = pull.main(
-            ["pull", "--dest", str(self.destination), "--checker", "/nonexistent/raw-series-check"],
+            ["pull", "--dest", str(self.destination), "--transport", "adb", "--checker", "/nonexistent/raw-series-check"],
             run_adb=self.phone,
             environment={"ANDROID_SERIAL": SERIAL},
         )

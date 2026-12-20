@@ -22,6 +22,7 @@ use frame_journal::{
 use serde::Deserialize;
 use settings_contract::DebugSettings;
 
+use super::battery_current::{BatteryCurrentConfig, BatteryCurrentConfigError, BatteryCurrentSection};
 use super::debug_mapping::desired_from;
 use super::launch_environment::{EnvironmentConfig, EnvironmentConfigError, EnvironmentSection};
 
@@ -104,6 +105,8 @@ pub struct FlightRecorderSection {
     pub three_a_queue_capacity: Option<usize>,
     /// Настройки выборки питания и батареи (подсекция `environment`).
     pub environment: EnvironmentSection,
+    /// Настройки чтения тока батареи (подсекция `battery_current`).
+    pub battery_current: BatteryCurrentSection,
 }
 
 /// Почему секция не годится. Каждое сообщение называет поле, как оно записано в JSON.
@@ -132,6 +135,8 @@ pub enum FlightRecorderConfigError {
     Journal(#[from] ConfigError),
     #[error(transparent)]
     Environment(#[from] EnvironmentConfigError),
+    #[error(transparent)]
+    BatteryCurrent(#[from] BatteryCurrentConfigError),
 }
 
 /// Проверенная секция: то, что нужно приложению для запуска службы.
@@ -144,6 +149,7 @@ pub struct FlightRecorderLaunch {
     warp_grid_override: Option<WarpGridDetail>,
     launch_override: Option<LaunchOverride>,
     environment: EnvironmentConfig,
+    battery_current: BatteryCurrentConfig,
 }
 
 impl Default for FlightRecorderLaunch {
@@ -157,6 +163,7 @@ impl Default for FlightRecorderLaunch {
             warp_grid_override: None,
             launch_override: None,
             environment: EnvironmentConfig::default(),
+            battery_current: BatteryCurrentConfig::default(),
         }
     }
 }
@@ -185,6 +192,7 @@ impl FlightRecorderSection {
         let summary_grid_override = self.summary_grid_override(&journal)?;
         let warp_grid_override = self.warp_grid_override()?;
         let environment = self.environment.validate()?;
+        let battery_current = self.battery_current.validate()?;
         Ok(FlightRecorderLaunch {
             directory,
             journal,
@@ -193,6 +201,7 @@ impl FlightRecorderSection {
             warp_grid_override,
             launch_override,
             environment,
+            battery_current,
         })
     }
 
@@ -292,6 +301,11 @@ impl FlightRecorderLaunch {
     /// Настройки выборки питания и батареи.
     pub fn environment(&self) -> &EnvironmentConfig {
         &self.environment
+    }
+
+    /// Настройки чтения тока батареи.
+    pub fn battery_current(&self) -> &BatteryCurrentConfig {
+        &self.battery_current
     }
 
     /// Переопределение тумблера на этот запуск.

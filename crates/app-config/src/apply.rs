@@ -164,5 +164,6 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::DebugSummaryGrid(grid) => assign(&mut settings.debug.summary_grid, grid),
         SettingChange::DebugWarpGrid(detail) => assign(&mut settings.debug.warp_grid, detail),
         SettingChange::DebugRawScene(switch) => assign(&mut settings.debug.raw_scene, switch),
+        SettingChange::DebugPausePreview(switch) => assign(&mut settings.debug.pause_preview, switch),
     })
 }

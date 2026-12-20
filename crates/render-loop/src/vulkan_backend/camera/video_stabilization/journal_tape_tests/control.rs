@@ -1,4 +1,4 @@
-//! Управляющие вызовы стабилизатора (`stab_control`) и настройки при старте записи (`stab_config`).
+//! Управляющие вызовы стабилизатора (`stab_control`) и настройки при старте записи и сцены (`stab_config`).
 
 use serde_json::json;
 use video_stabilization::VideoOrientationHint;
@@ -78,6 +78,30 @@ fn recording_start_repeats_the_config_the_stabilizer_runs_with() {
     assert_eq!(
         at_start, outcome.spec,
         "настройки при старте записи — те, с которыми стабилизатор работает"
+    );
+}
+
+#[test]
+fn scene_start_repeats_the_config_so_the_scene_journal_alone_can_replay_the_stabilizer() {
+    let mut rig = Scenario::new(6).start();
+    for _ in 0..3 {
+        rig.feed_next_frame();
+    }
+    // Старт RAW-сцены: долгая память дрейфа сброшена, в журнал сцены должны попасть настройки.
+    rig.core.reset_drift_memory();
+    rig.feed_next_frame();
+    let outcome = rig.finish();
+    let configs = outcome.file.of_kind("stab_config");
+    let reasons: Vec<&str> = configs
+        .iter()
+        .map(|record| record["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(reasons, vec!["created", "scene_start"]);
+    assert_eq!(configs[1]["instance"], INSTANCE);
+    let at_scene_start: StabilizerConfigSpec = serde_json::from_value(configs[1]["spec"].clone()).unwrap();
+    assert_eq!(
+        at_scene_start, outcome.spec,
+        "настройки на старте сцены — те, с которыми стабилизатор работает"
     );
 }
 

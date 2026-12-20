@@ -282,3 +282,28 @@ fn the_launch_warp_grid_is_parsed_from_both_words() {
         assert_eq!(desired.warp_grid, expected, "{word}");
     }
 }
+
+#[test]
+fn the_battery_current_period_defaults_to_one_second_and_comes_from_the_section() {
+    let default = section(r#"{"directory":"/d"}"#).validate().expect("секция верна");
+    assert_eq!(default.battery_current().period(), std::time::Duration::from_secs(1));
+
+    let configured = section(r#"{"directory":"/d","battery_current":{"period_ms":500}}"#)
+        .validate()
+        .expect("секция верна");
+    assert_eq!(
+        configured.battery_current().period(),
+        std::time::Duration::from_millis(500)
+    );
+}
+
+#[test]
+fn a_bad_battery_current_period_rejects_the_launch_with_the_field_name() {
+    let error = section(r#"{"directory":"/d","battery_current":{"period_ms":5}}"#)
+        .validate()
+        .expect_err("5 мс — вне границ");
+    assert!(
+        error.to_string().contains("flight_recorder.battery_current.period_ms"),
+        "ошибка называет поле: {error}"
+    );
+}
