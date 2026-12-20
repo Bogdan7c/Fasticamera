@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from flight_recorder_discard import render_discard_lost_line
 from flight_recorder_speed_frames import METRIC_LABELS, format_ms
 
 STAGE_PREFIXES = ("cpu_", "gpu_")
@@ -151,6 +152,7 @@ def _audio_line(audio: dict) -> str:
 
 def render_lost_text(report: dict) -> str:
     lines = [f"Потерянных кадров: {report['lost_total']}"]
+    lines.extend(render_discard_lost_line(report["frame_discarded"]))
     lines.extend(f"ВАЖНО: {note}" for note in report["notes"])
     period_ns = report["period_ns"]
     for position, item in enumerate(report["items"], start=1):

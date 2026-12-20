@@ -55,6 +55,32 @@ fn every_fed_frame_has_one_input_record_with_its_own_key() {
             "режим Hybrid: OIS работает, отсчётов нет"
         );
         assert_eq!(record["geometry"]["gyro_axes"].as_array().unwrap().len(), 9);
+        assert_eq!(
+            record["geometry"]["source"], "assumed",
+            "профиля у стенда нет: геометрия придумана, и запись это называет"
+        );
+    }
+}
+
+#[test]
+fn the_input_record_names_the_profile_as_the_geometry_source_when_the_profile_knows_the_camera() {
+    let mut scenario = Scenario::new(6);
+    scenario.motion_profile = Some(Arc::new(
+        camera_motion::DeviceMotionProfile::parse(include_str!(
+            "../../../../../../../device-profiles/oneplus-cph2447/camera-motion.json"
+        ))
+        .expect("профиль телефона"),
+    ));
+    let outcome = scenario.run();
+    let inputs = outcome.file.of_kind("stab_input");
+    assert_eq!(inputs.len(), 6);
+    for record in inputs {
+        assert_eq!(record["geometry"]["source"], "profile");
+        let focal = record["geometry"]["focal_px"].as_f64().expect("фокус");
+        assert!(
+            (focal - 2865.85).abs() < 1.0,
+            "измеренный фокус главной камеры, не доля ширины: {focal}"
+        );
     }
 }
 
@@ -364,7 +390,7 @@ fn frame_meta_from_a_passport_carries_the_stream_sequence_and_the_lens_echo() {
     }));
     let meta = StabilizerFrameMeta::from_passport(
         &paired,
-        StreamGeneration(1),
+        camera_contract::ids::LensFacing::Back,
         valid_area,
         vk::Extent2D {
             width: 3840,
@@ -383,7 +409,7 @@ fn frame_meta_from_a_passport_carries_the_stream_sequence_and_the_lens_echo() {
     });
     let meta = StabilizerFrameMeta::from_passport(
         &unpaired,
-        StreamGeneration(1),
+        camera_contract::ids::LensFacing::Back,
         valid_area,
         vk::Extent2D {
             width: 3840,

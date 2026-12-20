@@ -26,8 +26,9 @@ mod output;
 use std::collections::VecDeque;
 
 use frame_journal::record::{
-    GYRO_SAMPLES_PER_RECORD, GyroSample as JournalGyroSample, GyroSamplesRecord, StabConfigReason, StabConfigRecord,
-    StabControlOp, StabControlRecord, StabMode, StabSpecJson, StabilizationCause, StabilizationRecord,
+    EventRecord, FrameDiscardCause, FrameDiscardPlace, FrameLostReason, GYRO_SAMPLES_PER_RECORD,
+    GyroSample as JournalGyroSample, GyroSamplesRecord, StabConfigReason, StabConfigRecord, StabControlOp,
+    StabControlRecord, StabMode, StabSpecJson, StabilizationCause, StabilizationRecord,
 };
 use frame_journal::{JournalLayer, JournalSink};
 use shell_contract::motion::GyroSample;
@@ -39,6 +40,7 @@ pub(super) use self::labels::{degraded_cause_of, mode_label};
 pub(super) use self::output::{OutputFacts, OutputOutcome};
 use super::StabilizerFrameMeta;
 use crate::vulkan_backend::camera::journal::stabilization::{SharedGyroCursor, StabilizerInstance};
+use crate::vulkan_backend::camera::look_ahead::QueuedFrameKey;
 
 /// Длительность в нс для записи (насыщение вместо паники).
 pub(super) fn duration_ns(duration: std::time::Duration) -> i64 {
@@ -277,6 +279,35 @@ impl StabilizerJournalTape {
                 seq: key.map(|key| key.seq),
                 sensor_ns: key.map(|key| key.sensor_ns),
                 cause,
+            },
+        );
+    }
+
+    /// Кадр окна «взгляда вперёд» выброшен без шага видео (событие основы `frame_discarded`, место
+    /// `stabilizer_look_ahead`). Пишется при любом включённом журнале, слой стабилизации не нужен.
+    pub(super) fn note_frame_discarded(&self, frame: QueuedFrameKey, cause: FrameDiscardCause) {
+        super::super::journal::loss::emit_event(
+            &self.sink,
+            EventRecord::frame_discarded(
+                frame.seq,
+                frame.sensor_ns,
+                FrameDiscardPlace::StabilizerLookAhead,
+                cause,
+            ),
+        );
+    }
+
+    /// Кадр вытеснен из окна «взгляда вперёд» переполнением: потеря `queue_overflow` с ключом кадра.
+    pub(super) fn note_frame_lost_by_overflow(&self, frame: QueuedFrameKey) {
+        super::super::journal::loss::emit_event(
+            &self.sink,
+            EventRecord::FrameLost {
+                reason: FrameLostReason::QueueOverflow,
+                seq: Some(frame.seq),
+                sensor_ns: Some(frame.sensor_ns),
+                pts_ns: None,
+                lost_frames: None,
+                frame_number: None,
             },
         );
     }

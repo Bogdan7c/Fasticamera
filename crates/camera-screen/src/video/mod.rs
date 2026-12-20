@@ -9,6 +9,7 @@ pub mod ledger;
 pub mod presets;
 pub mod raw_scene;
 pub mod raw_scene_bar;
+pub mod shutter_wish;
 pub mod state;
 
 pub use arming::{PreviewArmCause, PreviewArmKey, PreviewArmUrgency, PreviewArmWish, PreviewArmingLedger};
@@ -23,9 +24,10 @@ pub use display::{
 };
 pub use facts::{CheckedStorage, StorageBadge, VideoFacts, VideoStartReadiness, VideoTopSummary, summarize_video_bar};
 pub use layout::{RIGHT_STATUS_BADGE_SLOTS, VideoUiLayout, VideoUiLayoutError};
-pub use presets::{ShutterPreset, adjust_manual_shutter_on_fps_change, shutter_presets_for_fps};
+pub use presets::{ShutterFpsAdjustment, ShutterPreset, adjust_manual_shutter_on_fps_change, shutter_presets_for_fps};
 pub use raw_scene::{RawSceneEndReason, RawSceneFacts, RawScenePhase, RawSceneReadiness};
 pub use raw_scene_bar::{RawSceneBarText, RawSceneBarTextError, RawSceneCapsule, RawSceneCapsuleTone};
+pub use shutter_wish::ClippedShutterWish;
 pub use state::{QuickTakePhase, VideoScreenState};
 
 #[cfg(test)]

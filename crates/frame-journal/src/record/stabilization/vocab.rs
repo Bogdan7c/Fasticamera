@@ -44,6 +44,17 @@ pub enum TimingFallback {
     ExposureAndReadoutSkew,
 }
 
+/// Откуда взята геометрия камеры (`geometry.source`, sim-04d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StabGeometrySource {
+    /// Из профиля устройства: фокус, оптическая ось, оси гироскопа и сдвиг часов измерены.
+    Profile,
+    /// Придумана: профиля нет или он не знает эту камеру. Фокус взят долей ширины кадра, сдвиг часов — ноль, поэтому
+    /// поправка стабилизатора может быть заметно неверной.
+    Assumed,
+}
+
 /// Оптическая стабилизация объектива с точки зрения геометрии камеры (`geometry.ois`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

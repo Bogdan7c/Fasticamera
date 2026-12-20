@@ -34,7 +34,7 @@ fn stab_input_line_is_exact_and_reads_back_to_the_same_record() {
             r#"{"k":"stab_input","instance":2,"frame_id":5,"seq":105,"sensor_ns":5000000,"ingest":"pushed","#,
             r#""stream":{"camera":"0","epoch":3},"#,
             r#""timing":{"exposure_start_ns":999000,"exposure_ns":8000000,"readout_skew_ns":12000000,"rows":3000,"fallback":"none"},"#,
-            r#""geometry":{"focal_px":2840.5,"principal":[2016.0,1512.0],"gyro_axes":[0.0,1.0,0.0,-1.0,0.0,0.0,0.0,0.0,1.0],"ois":"absent","clock_offset_ns":3000000},"#,
+            r#""geometry":{"focal_px":2840.5,"principal":[2016.0,1512.0],"gyro_axes":[0.0,1.0,0.0,-1.0,0.0,0.0,0.0,0.0,1.0],"ois":"absent","clock_offset_ns":3000000,"source":"profile"},"#,
             r#""valid_area":[0,0,4032,3024],"output_extent":[3840,2160],"source_rect":[8,6,4016,3012],"lens_facing":"back","#,
             r#""gravity":{"t_ns":990000,"x":0.25,"y":9.75,"z":-0.5},"gyro_hwm_ns":1001000,"#,
             r#""push":{"coverage":"ok","window_from_ns":990000,"window_to_ns":1010000,"samples":8,"first_ns":991000,"last_ns":1009000,"max_spacing_ns":2500000,"step_rotation":[0.001,-0.002,0.0005],"step_dt_ns":16666666,"gravity_gate":"used","gravity_age_ns":10000},"#,

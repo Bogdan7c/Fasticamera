@@ -45,6 +45,12 @@
 и ``..._white_render`` (``white``), ``flight_recorder_focus`` и ``..._focus_render`` (``focus``), ``..._exposure_{at,summary,
 reconcile}`` (разделы ``at``/``summary`` и сверка с раздела ``three_a`` отчёта video-budget), ``..._{exposure,white,focus}_anomalies``;
 пороги — ``flight_recorder_thresholds.toml``.
+
+Судьба кадра (sim-04d): ``flight_recorder_frame_fate`` (аномалия «кадр без судьбы» — есть ``camera_frame``, нет ни ``video_step``, ни
+``frame_lost``, ни ``frame_discarded`` там, где шаг обязан быть; строка «судьба кадра» в ``at``), ``flight_recorder_discard`` (события
+``frame_discarded`` — сознательные выбросы видеопути: сводка, справка в ``anomalies``, строка в ``lost``; причиной пропуска в сцене
+не служат), ``flight_recorder_stab_key`` (ключ потока стабилизатора ``stab_input.stream``: смены и лишние смены, источник геометрии
+``geometry.source``), ``flight_recorder_stop_tail`` (``stop_tail_timeout``: сколько миллисекунд не хватило файлу до границы стопа).
 """
 
 from __future__ import annotations

@@ -14,7 +14,7 @@ const BLUR_RAMP_NS: i64 = 120_000_000;
 const MAX_BLUR_PX: f32 = 10.0;
 /// Радиус размытия кадра, который экран прячет, а файл получает заполнитель на его метке.
 pub(in crate::vulkan_backend::camera) const HIDDEN_FRAME_BLUR_PX: f32 = MAX_BLUR_PX;
-/// Предохранитель: дольше 2 с новая камера считается зависшей, заполнитель молчит.
+/// Предохранитель: дольше 2 с записи (паузы не в счёт) новая камера считается зависшей, заполнитель молчит.
 const MAX_HOLD_NS: i64 = 2_000_000_000;
 /// Слот заполнителя пишется, только когда он старше «сейчас» на столько периодов файла.
 const DUE_LAG_PERIODS: i64 = 2;
@@ -31,35 +31,32 @@ pub(in crate::vulkan_backend::camera) struct FillerSlot {
 /// Состояние заполнителя одного переворота.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(in crate::vulkan_backend::camera) struct TransitionFiller {
-    /// Когда (часы рендера) поток ушёл; `None` — заполнитель не активен.
-    inactive_since_mono_ns: Option<i64>,
-    /// Заполнитель уже записал хоть один кадр после последнего живого.
-    used_since_live: bool,
+    /// Когда поток ушёл, по часам записи (без пауз, см. `EncoderFeed::recording_clock_ns`); `None` — заполнитель не
+    /// активен.
+    inactive_since_ns: Option<i64>,
     /// Метка первого живого кадра новой камеры (когда он пришёл): слоты заполнителя — строго раньше неё.
     live_bound_pts_ns: Option<i64>,
 }
 
 impl TransitionFiller {
     /// Поток ушёл: начинается окно заполнителя (повторный уход окна не сдвигает).
-    pub(in crate::vulkan_backend::camera) fn begin(&mut self, now_mono_ns: i64) {
-        if self.inactive_since_mono_ns.is_none() {
-            self.inactive_since_mono_ns = Some(now_mono_ns);
+    pub(in crate::vulkan_backend::camera) fn begin(&mut self, recording_now_ns: i64) {
+        if self.inactive_since_ns.is_none() {
+            self.inactive_since_ns = Some(recording_now_ns);
         }
-        self.used_since_live = true;
         // Новый уход потока: прежняя граница относилась к потоку, которого уже нет.
         self.live_bound_pts_ns = None;
     }
 
     /// Записан живой кадр: заполнитель закончен.
     pub(in crate::vulkan_backend::camera) fn end(&mut self) {
-        self.inactive_since_mono_ns = None;
-        self.used_since_live = false;
+        self.inactive_since_ns = None;
         self.live_bound_pts_ns = None;
     }
 
     /// Открыто ли окно заполнителя: поток ушёл, живого кадра новой камеры ещё не записано.
     pub(in crate::vulkan_backend::camera) fn is_open(&self) -> bool {
-        self.inactive_since_mono_ns.is_some()
+        self.inactive_since_ns.is_some()
     }
 
     /// Пришёл первый кадр новой камеры с меткой файла `pts_ns`: слоты заполнителя — строго раньше неё.
@@ -78,12 +75,7 @@ impl TransitionFiller {
     /// Активен ли заполнитель (поток ушёл, живого кадра ещё не было).
     #[cfg(test)]
     pub(in crate::vulkan_backend::camera) fn is_active(&self) -> bool {
-        self.inactive_since_mono_ns.is_some()
-    }
-
-    /// Окно заполнителя открывалось после последнего живого кадра.
-    pub(in crate::vulkan_backend::camera) fn was_used_since_live(&self) -> bool {
-        self.used_since_live
+        self.inactive_since_ns.is_some()
     }
 
     /// Слоты сетки файла, которые пора записать: строго после `last_pts` и не новее `сейчас − 2·период`.
@@ -93,16 +85,15 @@ impl TransitionFiller {
         estimated_pts_now_ns: i64,
         period_ns: i64,
         min_gap_ns: i64,
-        now_mono_ns: i64,
+        recording_now_ns: i64,
     ) -> Vec<FillerSlot> {
-        let Some(since) = self.inactive_since_mono_ns else {
+        let Some(since) = self.inactive_since_ns else {
             return Vec::new();
         };
-        let elapsed = now_mono_ns.saturating_sub(since);
+        let elapsed = recording_now_ns.saturating_sub(since);
         if elapsed > MAX_HOLD_NS || period_ns <= 0 {
             return Vec::new();
         }
-        let blur_radius_px = blur_for_elapsed(elapsed);
         // Метка первого живого кадра известна — пишем всё раньше неё не меньше чем на `min_gap_ns` (слот вплотную к
         // живому кадру слился бы с ним в одну ячейку кадровой сетки декодера); иначе — только слоты, прошедшие с
         // запасом в два периода (метка ещё не пришедшего кадра неизвестна).
@@ -110,14 +101,39 @@ impl TransitionFiller {
             Some(bound) => bound.saturating_sub(min_gap_ns),
             None => estimated_pts_now_ns.saturating_sub(DUE_LAG_PERIODS.saturating_mul(period_ns)),
         };
-        let mut slots = Vec::new();
-        let mut pts_ns = last_pts_ns.saturating_add(period_ns);
-        while pts_ns <= newest_due {
-            slots.push(FillerSlot { pts_ns, blur_radius_px });
-            pts_ns = pts_ns.saturating_add(period_ns);
-        }
-        slots
+        grid_slots(last_pts_ns, newest_due, period_ns, blur_for_elapsed(elapsed))
     }
+
+    /// Слоты сетки файла строго после `last_pts` и не новее `through_pts_ns` — без запаса в два периода и без
+    /// ожидания живого кадра. Для стопа при ушедшем потоке: кадров новой камеры не будет, слоты дописываются до
+    /// границы стопа. Предохранитель [`MAX_HOLD_NS`] действует: зависшей камере слоты не пишутся.
+    pub(in crate::vulkan_backend::camera) fn due_slots_through(
+        &self,
+        last_pts_ns: i64,
+        through_pts_ns: i64,
+        period_ns: i64,
+        recording_now_ns: i64,
+    ) -> Vec<FillerSlot> {
+        let Some(since) = self.inactive_since_ns else {
+            return Vec::new();
+        };
+        let elapsed = recording_now_ns.saturating_sub(since);
+        if elapsed > MAX_HOLD_NS || period_ns <= 0 {
+            return Vec::new();
+        }
+        grid_slots(last_pts_ns, through_pts_ns, period_ns, blur_for_elapsed(elapsed))
+    }
+}
+
+/// Слоты `last_pts + k·период` для `k >= 1`, не новее `newest_due_ns`.
+fn grid_slots(last_pts_ns: i64, newest_due_ns: i64, period_ns: i64, blur_radius_px: f32) -> Vec<FillerSlot> {
+    let mut slots = Vec::new();
+    let mut pts_ns = last_pts_ns.saturating_add(period_ns);
+    while pts_ns <= newest_due_ns {
+        slots.push(FillerSlot { pts_ns, blur_radius_px });
+        pts_ns = pts_ns.saturating_add(period_ns);
+    }
+    slots
 }
 
 /// Плавное (smoothstep) нарастание размытия за [`BLUR_RAMP_NS`].
@@ -166,6 +182,6 @@ mod tests {
                 .is_empty()
         );
         filler.end();
-        assert!(!filler.is_active() && !filler.was_used_since_live());
+        assert!(!filler.is_active());
     }
 }

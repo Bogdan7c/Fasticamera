@@ -9,10 +9,9 @@
 
 use std::time::Duration;
 
-use camera_contract::ids::CameraId;
-use isp_vulkan::quality::StreamGeneration;
-
 use super::StabilizerFrameMeta;
+use super::ingest_stream::IngestEpoch;
+use camera_contract::ids::CameraId;
 
 /// Выдержка, если кадра с метаданными в этом потоке ещё не было вовсе (прежнее поведение, но теперь учтённое).
 const NO_HISTORY_EXPOSURE: Duration = Duration::from_millis(8);
@@ -26,11 +25,11 @@ pub(super) struct ResolvedFrameTiming {
     pub(super) used_fallback: bool,
 }
 
-/// Поток, к которому относится память: другая камера или поколение — другая память.
+/// Поток, к которому относится память: другая камера или эпоха приёма — другая память.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StreamIdentity {
     camera: CameraId,
-    generation: StreamGeneration,
+    epoch: IngestEpoch,
 }
 
 /// Последние известные выдержка и перекос одного потока.
@@ -45,10 +44,10 @@ impl StreamTimingMemory {
     /// Собирает время кадра: значения паспорта, а недостающие — из памяти потока.
     ///
     /// Память обновляется только настоящими значениями паспорта и сбрасывается при смене потока.
-    pub(super) fn resolve(&mut self, meta: &StabilizerFrameMeta) -> ResolvedFrameTiming {
+    pub(super) fn resolve(&mut self, meta: &StabilizerFrameMeta, epoch: IngestEpoch) -> ResolvedFrameTiming {
         let identity = StreamIdentity {
             camera: meta.camera.clone(),
-            generation: meta.stream_generation,
+            epoch,
         };
         if self.stream.as_ref() != Some(&identity) {
             *self = Self {

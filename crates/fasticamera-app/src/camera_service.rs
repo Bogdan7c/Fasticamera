@@ -35,7 +35,7 @@ use crate::auto_exposure_link::{EngineBinding, ExposureControllerChoice};
 use crate::camera_lifecycle::{CameraLifecyclePolicy, CameraLifecycleState, PolicyRestore};
 use crate::camera_scenario_config::CameraScenarioConfig;
 use crate::raw_stream_services::RawStreamServices;
-use crate::video_recording::VideoPoolPlan;
+use crate::video_recording::{VideoPoolPlan, VideoRecordingConfig};
 use crate::viewfinder_autostart::{UserLens, ViewfinderAutostart, ViewfinderAutostartOutcome};
 use crate::white_memory::{WhiteMemoryDiagnostics, WhiteMemoryStats};
 
@@ -216,6 +216,8 @@ pub struct CameraServices {
     /// (`camera.video_stabilization`) и база потока `PHOTO`. Тот же план создал основной поток кадров; его берут все,
     /// кто собирает рекордер видео, — экран камеры и сценарии.
     video_pool_plan: VideoPoolPlan,
+    /// Сроки надзора за записью видео из конфигурации запуска (`camera.video_recording`).
+    video_recording: VideoRecordingConfig,
     /// Ящик намерений объектива (сессия 13): его публикует экран камеры и автозапуск, читает движок.
     lens_intents: LensIntentChannel,
     /// Объектив пользователя на момент заявки сценария: по концу сценария видоискатель открывается им.
@@ -243,6 +245,7 @@ impl CameraServices {
             viewfinder_autostart: Arc::new(ViewfinderAutostart::disabled()),
             exposure_controller: ExposureControllerChoice::default(),
             video_pool_plan: VideoPoolPlan::default(),
+            video_recording: VideoRecordingConfig::default(),
             lens_intents: LensIntentChannel::new(),
             user_lens_before_scenario: Arc::new(Mutex::new(UserLens::NoneBeforeScenario)),
             white_memory: WhiteMemoryDiagnostics::default(),
@@ -327,6 +330,17 @@ impl CameraServices {
     /// План пула кадров видео для рекордеров (экран камеры, сценарии): бюджеты и база потока `PHOTO`.
     pub fn video_pool_plan(&self) -> VideoPoolPlan {
         self.video_pool_plan
+    }
+
+    /// Запоминает сроки надзора за записью видео, заданные при запуске.
+    pub fn with_video_recording_config(mut self, config: VideoRecordingConfig) -> Self {
+        self.video_recording = config;
+        self
+    }
+
+    /// Сроки надзора за записью видео для рекордера экрана камеры.
+    pub fn video_recording_config(&self) -> VideoRecordingConfig {
+        self.video_recording
     }
 
     /// Бюджеты задержки видеостабилизатора из плана пула.

@@ -4,7 +4,7 @@
 mod common;
 
 use std::cell::Cell;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{TempDir, begin, camera_frame, enable, end, service_in, start_for};
 use frame_journal::{BeginOutcome, JournalConfig, JournalDesired, JournalSink};
@@ -22,6 +22,20 @@ fn journal_thread_count() -> usize {
 #[cfg(not(target_os = "linux"))]
 fn journal_thread_count() -> usize {
     0
+}
+
+/// Ждёт, пока потоков журнала станет `expected`, и отдаёт последний счёт (срок — 5 с). Имя потоку даёт сам поток уже
+/// после старта, поэтому сразу после включения журнала он жив, но ещё безымянный: на занятой машине счёт давал 0. При
+/// остановке наоборот: служба дождалась конца потока, а система убирает его из `/proc/self/task` чуть позже.
+fn journal_threads_settled_at(expected: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let count = journal_thread_count();
+        if count == expected || Instant::now() >= deadline {
+            return count;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// Один тест на файл: счёт потоков процесса не должен видеть чужие тесты.
@@ -54,7 +68,8 @@ fn disabled_journal_costs_nothing_and_thread_follows_the_switch() {
 
     // Включили: поток есть, запись идёт. Выключили: поток остановлен, `make` снова не зовётся.
     enable(&service);
-    assert_eq!(journal_thread_count(), if cfg!(target_os = "linux") { 1 } else { 0 });
+    let expected = if cfg!(target_os = "linux") { 1 } else { 0 };
+    assert_eq!(journal_threads_settled_at(expected), expected, "поток записи запущен");
     begin(&service, "a.mov");
     live_sink.emit_base(|| {
         calls.set(calls.get() + 1);
@@ -64,7 +79,11 @@ fn disabled_journal_costs_nothing_and_thread_follows_the_switch() {
     assert_eq!(calls.get(), 1);
 
     service.set_desired(JournalDesired::disabled());
-    assert_eq!(journal_thread_count(), 0, "выключенный журнал останавливает поток");
+    assert_eq!(
+        journal_threads_settled_at(0),
+        0,
+        "выключенный журнал останавливает поток"
+    );
     live_sink.emit_base(|| {
         calls.set(calls.get() + 1);
         camera_frame(4)

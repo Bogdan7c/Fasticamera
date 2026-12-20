@@ -61,6 +61,7 @@ pub struct StabilizerHealthDiagnostics {
     frames_at_horizon_limit: u64,
     frames_at_bounds_limit: u64,
     frames_with_fallback_metadata: u64,
+    frames_with_assumed_geometry: u64,
 }
 
 impl StabilizerHealthDiagnostics {
@@ -111,6 +112,12 @@ impl StabilizerHealthDiagnostics {
         self.frames_with_fallback_metadata
     }
 
+    /// Кадры, геометрия камеры которых придумана: профиля устройства нет, он не знает камеру или не дал геометрию.
+    /// Фокус при этом взят долей ширины кадра, а сдвиг часов гироскопа равен нулю, поэтому поправка может быть неточной.
+    pub const fn frames_with_assumed_geometry(&self) -> u64 {
+        self.frames_with_assumed_geometry
+    }
+
     /// Итог запуска гироскопа (собственная подписка, общее кольцо или отказ).
     pub(crate) fn note_gyro_start(&mut self, state: SensorStartState) {
         if state.is_unavailable() {
@@ -137,6 +144,11 @@ impl StabilizerHealthDiagnostics {
     /// Время кадра достроено из памяти потока или из «неизвестно».
     pub(crate) fn note_frame_with_fallback_metadata(&mut self) {
         self.frames_with_fallback_metadata = self.frames_with_fallback_metadata.saturating_add(1);
+    }
+
+    /// Геометрия камеры кадра придумана (не взята из профиля устройства).
+    pub(crate) fn note_frame_with_assumed_geometry(&mut self) {
+        self.frames_with_assumed_geometry = self.frames_with_assumed_geometry.saturating_add(1);
     }
 
     /// Кадр, у которого выравнивание горизонта упёрлось в предел угла (`FrameHorizonReport::is_leveling_at_limit`).

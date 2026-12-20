@@ -100,8 +100,11 @@ mod tests {
     use super::test_probe::JournalProbe;
     use crate::path_timing::{StepGpuSample, StepRoute, ThroughChainReason};
     use crate::viewfinder::AwbFrameIdentity;
+    use crate::vulkan_backend::camera::look_ahead::QueuedFrameKey;
+    use crate::vulkan_backend::camera::video_path::look_ahead_discard::DiscardedLookAheadFrame;
     use crate::vulkan_backend::camera::video_path::step_ring::StepSlot;
     use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
+    use frame_journal::record::FrameDiscardCause;
 
     fn identity(sequence: u64) -> AwbFrameIdentity {
         AwbFrameIdentity {
@@ -255,8 +258,18 @@ mod tests {
             cause: crate::viewfinder::EncoderLossCause::PainterRebuilt,
             last_written_sensor_ts_ns: None,
         });
-        video_probe.note_lookahead_discarded(2, true);
-        video_probe.note_lookahead_discarded(3, false);
+        let frame = |seq: u64, owed_to_file: bool| DiscardedLookAheadFrame {
+            key: QueuedFrameKey {
+                seq,
+                sensor_ns: i64::try_from(seq).expect("номер") * 1_000,
+            },
+            owed_to_file,
+        };
+        video_probe.note_lookahead_discarded(&[frame(1, true), frame(2, true)], FrameDiscardCause::StreamEnded);
+        video_probe.note_lookahead_discarded(
+            &[frame(3, false), frame(4, false), frame(5, false)],
+            FrameDiscardCause::PathClosed,
+        );
         let file = probe.finish();
 
         let count = |name: &str| file.events(name).len();
@@ -266,9 +279,41 @@ mod tests {
         assert_eq!(count("video_chain_leaked"), 1);
         assert_eq!(count("video_clock_failed"), 1);
         assert_eq!(count("encoder_lost"), 1);
-        let lost = file.events("frame_lost");
-        assert_eq!(lost.len(), 2, "look-ahead в записи: по кадру, вне записи — нет");
-        assert!(lost.iter().all(|record| record["reason"] == "render_not_live"));
+        // Сброс окна look-ahead больше не пишет безымянных потерь: каждый кадр назван выбросом с ключом и причиной.
+        assert!(file.events("frame_lost").is_empty(), "безымянных потерь нет");
+        let discarded: Vec<(u64, i64, &str)> = file
+            .events("frame_discarded")
+            .iter()
+            .map(|record| {
+                (
+                    record["seq"].as_u64().expect("seq"),
+                    record["sensor_ns"].as_i64().expect("sensor_ns"),
+                    record["cause"].as_str().expect("cause"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            discarded,
+            vec![
+                (1, 1_000, "stream_ended"),
+                (2, 2_000, "stream_ended"),
+                (3, 3_000, "path_closed"),
+                (4, 4_000, "path_closed"),
+                (5, 5_000, "path_closed"),
+            ],
+            "выбросы названы при записи и без неё"
+        );
+        assert!(
+            file.events("frame_discarded")
+                .iter()
+                .all(|record| record["place"] == "stabilizer_look_ahead")
+        );
+        let diagnostics = video_probe.snapshot();
+        assert_eq!(diagnostics.lookahead_frames_discarded, 5, "счётчик считает все кадры");
+        assert_eq!(
+            diagnostics.drops_render_not_live, 2,
+            "потеря файла — только кадры, которые файлу причитались"
+        );
     }
 
     #[test]

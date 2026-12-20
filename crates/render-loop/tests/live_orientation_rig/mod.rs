@@ -156,6 +156,29 @@ impl Bench {
     /// Стенд по полному описанию: сенсор, приёмник журнала, глубина look-ahead потока и источник движения (со
     /// сценарием или нулевой).
     pub fn start_with(setup: BenchSetup) -> Option<Self> {
+        Self::start_with_importer(
+            setup,
+            Box::new(|context| Ok(Box::new(BullseyeImporter::new(context.clone())))),
+        )
+    }
+
+    /// Стенд с готовыми картинками камер размеров `sizes`: импорт кадра не ждёт GPU (для тестов с занятым GPU).
+    pub fn start_with_prebuilt_images(setup: BenchSetup, sizes: Vec<PixelSize>) -> Option<Self> {
+        Self::start_with_importer(
+            setup,
+            Box::new(move |context| {
+                Ok(Box::new(BullseyeImporter::with_prebuilt_images(
+                    context.clone(),
+                    &sizes,
+                )?))
+            }),
+        )
+    }
+
+    fn start_with_importer(
+        setup: BenchSetup,
+        importer: render_loop::vulkan_backend::CameraImporterFactory,
+    ) -> Option<Self> {
         let stream = RawFrameStream::new(RawFrameStreamConfig {
             viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
             snapshot_ring_max_frames: 0,
@@ -166,7 +189,7 @@ impl Bench {
         let mut backend = headless_camera_backend_with_white_or_skip(
             &render_config(),
             stream.viewfinder(),
-            Box::new(|context| Ok(Box::new(BullseyeImporter::new(context.clone())))),
+            importer,
             held_white(MANUAL_KELVIN),
         )?;
         if let Some(sink) = setup.journal {

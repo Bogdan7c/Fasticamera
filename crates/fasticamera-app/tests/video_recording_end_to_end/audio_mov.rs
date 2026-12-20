@@ -11,7 +11,6 @@ use std::time::Duration;
 use fasticamera::video_recording::ProductVideoRecorder;
 use fasticamera::viewfinder_control::RenderControl;
 use render_loop::viewfinder::VideoProbeChainMode;
-use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::surface::NativeSurface;
@@ -326,7 +325,6 @@ fn owndsp_wav24_mov_pipeline_produces_valid_mov_with_va5_levels_and_ffprobe() {
 
     let mut recorder = ProductVideoRecorder::new(
         rec_service,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
@@ -422,7 +420,6 @@ fn missing_usbc_mic_falls_back_to_built_in_and_bt_emits_hfp_warning() {
 
     let mut recorder = ProductVideoRecorder::new(
         Arc::clone(&rec_service) as Arc<_>,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
@@ -532,7 +529,6 @@ fn first_signal_sample_of_recorded_mov(tag: &str, requested_start_ns: i64, audio
 
     let mut recorder = ProductVideoRecorder::new(
         rec_service,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

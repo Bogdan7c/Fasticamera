@@ -191,7 +191,6 @@ fn build_driver(
     let recorder_service = env.services.video_recorder.as_ref()?.clone();
     let mut recorder = ProductVideoRecorder::new(
         recorder_service,
-        Arc::clone(&env.services.commands),
         Arc::clone(&env.services.haptics),
         shutter_sound,
         env.gpu.render_control(),
@@ -200,6 +199,8 @@ fn build_driver(
     .with_video_pool_demand_control(env.camera.raw_stream().video_pool_demand_control())
     // Бюджеты задержки стабилизатора — из конфигурации запуска (`stab_budget_*`, сравнение A/B на телефоне).
     .with_video_pool_plan(env.camera.video_pool_plan())
+    // Сколько записи ждать кадров замолчавшей камеры (`camera.video_recording`).
+    .with_recording_config(env.camera.video_recording_config())
     // Взвод и подключение кодера подтверждаются итогом рендера, а не только доставкой в ящик (D1, P2).
     .with_render_status(Arc::clone(&env.gpu.render))
     .with_interrupt_signal(interrupt_signal)

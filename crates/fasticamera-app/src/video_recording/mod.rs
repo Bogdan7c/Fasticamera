@@ -19,6 +19,7 @@ mod arming_support;
 mod arming_timing_tests;
 pub mod audio_pipeline;
 mod camera_activity;
+mod camera_frames_watch;
 pub mod dual_cam;
 mod encoder_loss_watch;
 pub mod encoder_output_packets;
@@ -48,6 +49,7 @@ pub use arming::{
 pub use arming_plan::{ArmLifetime, CameraSetup, DualCamRequest, VideoArmRequest};
 pub use arming_pool::{PoolDemandEffect, PoolShortfallCause};
 pub use audio_pipeline::{AudioLiveControl, AudioPipelineSummary};
+pub use camera_frames_watch::{VideoRecordingConfig, VideoRecordingConfigError};
 pub use encoder_port::{ShellLifecycleGuard, ShellVideoEncoderPort, SystemBoottimeClock};
 pub use lifecycle::VideoInterruptSignal;
 pub use live_orientation::{LiveOrientationCounters, LiveOrientationOutcome, SendPhase};

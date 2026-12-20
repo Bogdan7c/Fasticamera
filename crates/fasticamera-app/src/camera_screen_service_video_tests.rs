@@ -95,7 +95,6 @@ fn stub_driver() -> VideoRecorderDriver {
     let render = Arc::new(StubRender);
     let recorder = ProductVideoRecorder::new(
         Arc::clone(&platform) as Arc<dyn VideoRecorderService>,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         platform as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

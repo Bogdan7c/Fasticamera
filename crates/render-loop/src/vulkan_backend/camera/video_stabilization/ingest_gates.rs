@@ -5,15 +5,16 @@
 //! обязан их видеть, а тест — уметь вызвать. Поэтому ворота вынесены в методы, у которых в тестовой сборке есть шов
 //! принудительного отказа (`injected_rejection`); в продуктовой сборке шва нет вовсе.
 
-use camera_motion::{CameraGeometry, FrameTiming, FrameTimingParts};
+use camera_motion::{FrameTiming, FrameTimingParts};
 
+use super::geometry_source::{ResolvedGeometry, resolve_camera_geometry};
 use super::timing_memory::ResolvedFrameTiming;
-use super::{StabilizerCore, StabilizerFrameMeta, resolve_camera_geometry};
+use super::{StabilizerCore, StabilizerFrameMeta};
 use crate::vulkan_backend::camera::look_ahead::ReleasableLease;
 
 impl<L: ReleasableLease> StabilizerCore<L> {
     /// Геометрия камеры кадра (`None` — нет ни профиля, ни пригодной запасной).
-    pub(super) fn geometry_for(&self, meta: &StabilizerFrameMeta) -> Option<CameraGeometry> {
+    pub(super) fn geometry_for(&self, meta: &StabilizerFrameMeta) -> Option<ResolvedGeometry> {
         #[cfg(test)]
         if self.injected_rejection == Some(super::journal_tape_tests::InjectedRejection::NoGeometry) {
             return None;

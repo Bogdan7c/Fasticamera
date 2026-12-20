@@ -22,17 +22,18 @@ use super::super::dual_cam::RearStreamActivity;
 use super::super::dual_cam::pairing::RearPairing;
 use super::super::frame_role::{ViewfinderFrameRole, viewfinder_frame_role};
 use super::super::isp_failure_log::FailureReport;
-use super::super::journal::loss::{camera_facing_of, zoom_ratio_of};
+use super::super::journal::loss::zoom_ratio_of;
 use super::super::journal::steps::StepJournalFacts;
 use super::super::lease::FrameChange;
 use super::super::pipelines::step_gpu_timer::StepGpuStage;
 use super::super::pipelines::video_chain::pictures::PictureFrame;
 use super::super::pipelines::{CameraPipelines, EncoderWrite, IspTarget, NewIspFrame, mirror_of};
 use super::super::video_path::encoder_feed::FeedFrame;
-use super::super::video_path::state::{ArmedPath, VideoPathController};
+use super::super::video_path::state::ArmedPath;
 use super::super::video_path::step_budget::{StepLoop, run_within_budget};
 use super::super::video_path::step_ring::StepSlot;
 use super::super::video_stabilization::{StabilizeIngest, StabilizerFrameMeta};
+use super::first_live_frame::FirstLiveFrame;
 use super::frame_plans::zoom_view_of;
 use super::prepare::build_digital_zoom_warp;
 use super::slot::effective_stages;
@@ -124,6 +125,10 @@ impl CameraSession {
             self.finish_encoder_after_stop(now);
             return queued_at_wake;
         }
+        // Поток ушёл, пока запись стояла на паузе, и паузу сняли: зазор с этого момента закрывает заполнитель.
+        self.video_path.open_filler_after_pause(now.as_nanos());
+        // Стоп принят, поток ушёл: файл дописывается до границы и закрывается сразу (без срока хвоста).
+        self.close_stop_when_stream_is_gone(pipelines, now);
         self.run_transition_filler(pipelines, now);
         // `Dual-Cam`: обычно кадры фронталки — до задней (выход задней ищет пару среди уже пришедших). Пока ведёт
         // фронталка (простой задней) — после: вернувшаяся задняя должна успеть вернуть себе ведение, иначе кадр
@@ -148,6 +153,15 @@ impl CameraSession {
         let step_budget = self.video_path.switches().max_steps_per_wake;
         run_within_budget(step_budget, || {
             self.present_finished_encoder_steps();
+            // Заполнитель перехода дописывает зазор ДО выбора места: он и кадр делят одно кольцо шагов.
+            match self.close_filler_gap_before_first_live_frame(pipelines, now) {
+                FirstLiveFrame::StepMayFollow => {}
+                FirstLiveFrame::NotArrivedYet => return StepLoop::Done,
+                FirstLiveFrame::StreamGone => {
+                    self.on_video_stream_inactive(now);
+                    return StepLoop::Done;
+                }
+            }
             let slot = match self.video_path.armed().map(|armed| armed.try_next_step_slot()) {
                 Some(Ok(Some(slot))) => slot,
                 // Все слоты в полёте: кадры подождут в очереди видоискателя до следующего пробуждения.
@@ -210,7 +224,6 @@ impl CameraSession {
         }
         let lost_before = lease.camera_loss_before().lost_frames();
         self.video_path.note_stream_active();
-        self.announce_first_live_frame_to_filler(pipelines, &lease, now);
         self.dual_cam.note_rear_stream(RearStreamActivity::Active {
             first_rear_ts_ns: lease.passport().sensor_timestamp.as_nanos(),
         });
@@ -268,7 +281,7 @@ impl CameraSession {
         if stabilized {
             let meta = StabilizerFrameMeta::from_passport(
                 passport,
-                self.stream_generation,
+                self.facing_of_camera(&passport.stream.camera),
                 screen_crop_rect,
                 chain_spec.target_extent,
                 plan_source_crop,
@@ -295,32 +308,6 @@ impl CameraSession {
         }
     }
 
-    /// Первый кадр новой камеры после ухода потока: заполнитель переворота узнаёт его метку файла и дописывает все
-    /// слоты строго раньше неё ДО шага этого кадра (тот перезапишет удерживаемую картинку).
-    fn announce_first_live_frame_to_filler(
-        &mut self,
-        pipelines: &CameraPipelines,
-        lease: &RawFrameLease,
-        now: MonotonicNanos,
-    ) {
-        let facing = self
-            .settings
-            .crop
-            .facing_of(&lease.passport().stream.camera)
-            .unwrap_or_else(|| VideoPathController::fallback_facing(lease.passport().stream.camera.as_str()));
-        let frame = FeedFrame {
-            sensor_ts_ns: lease.passport().sensor_timestamp.as_nanos(),
-            facing,
-            stream: self.stream_generation.0,
-        };
-        if self.video_path.announce_first_live_frame(frame) {
-            self.viewfinder.journal().action(ActionRecord::FirstLiveFrame {
-                facing: camera_facing_of(frame.facing),
-            });
-            self.run_transition_filler(pipelines, now);
-        }
-    }
-
     /// Запись и сабмит шага для кадра, вышедшего из look-ahead (обёртка с измерением — `record_and_submit_step`
     /// в `video_step_meter`). Возвращает факты шага для журнала, если шаг дошёл до исхода сабмита; `None` — кадр
     /// не подготовлен или запись шага не началась (кадр возвращён нетронутым, шага как такового не было).
@@ -336,11 +323,7 @@ impl CameraSession {
     ) -> Option<StepJournalFacts> {
         self.collect_step_slot_if_due(pipelines, slot);
         stopwatch.lap(StepStage::Collect);
-        let facing = self
-            .settings
-            .crop
-            .facing_of(&lease.passport().stream.camera)
-            .unwrap_or_else(|| VideoPathController::fallback_facing(lease.passport().stream.camera.as_str()));
+        let facing = self.facing_of_camera(&lease.passport().stream.camera);
         let serial = self.tracker.next_serial();
         let (color_space, display_logical) = self.step_display;
         // Граница RAW-сцены: память выдачи (шумодав, AE, расписание замеров) сбрасывается ДО решений этого кадра.
@@ -728,10 +711,8 @@ impl CameraSession {
         for evicted in queue.overflowed {
             match self.video_path.encoder_mut() {
                 Some(encoder) => encoder.note_frame_evicted_from_queue(evicted, &mut self.viewfinder),
-                None => self
-                    .viewfinder
-                    .video_probe_mut()
-                    .note_queue_overflow_outside_recording(),
+                // Без кодера: счёт «вне записи», а в RAW-сцене ещё и названная потеря (см. `scene_overflow`).
+                None => self.note_overflow_without_encoder(&evicted),
             }
         }
         queue.queued_frames

@@ -2,10 +2,11 @@
 
 use frame_journal::record::{
     CameraOisMode, GravityGate, GyroCoverage, GyroSample, GyroSamplesRecord, OisGeometry, StabCameraState,
-    StabConfigReason, StabConfigRecord, StabControlOp, StabControlRecord, StabFrameRecord, StabGeometry, StabGravity,
-    StabGridRecord, StabGridSource, StabHorizon, StabHorizonBehavior, StabHorizonReference, StabIngest,
-    StabInputRecord, StabLensFacing, StabLookAhead, StabMemory, StabMode, StabOrientation, StabOutcome, StabPushReport,
-    StabSpecJson, StabStreamKey, StabTiming, StabilizationRecord, TimingFallback,
+    StabConfigReason, StabConfigRecord, StabControlOp, StabControlRecord, StabFrameRecord, StabGeometry,
+    StabGeometrySource, StabGravity, StabGridRecord, StabGridSource, StabHorizon, StabHorizonBehavior,
+    StabHorizonReference, StabIngest, StabInputRecord, StabLensFacing, StabLookAhead, StabMemory, StabMode,
+    StabOrientation, StabOutcome, StabPushReport, StabSpecJson, StabStreamKey, StabTiming, StabilizationRecord,
+    TimingFallback,
 };
 
 /// Запись `stab_input` кадра `frame_id`: числа различимы по кадру.
@@ -30,6 +31,7 @@ pub fn input(frame_id: u64) -> StabInputRecord {
             gyro_axes: [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
             ois: OisGeometry::Absent,
             clock_offset_ns: 3_000_000,
+            source: Some(StabGeometrySource::Profile),
         }),
         valid_area: [0, 0, 4032, 3024],
         output_extent: [3840, 2160],

@@ -4,11 +4,13 @@
 
 use std::sync::Arc;
 
-use camera_motion::{CameraGeometry, FrameTiming};
+use camera_motion::FrameTiming;
 use frame_journal::record::{StabControlOp, StabIngest};
 use shell_contract::gravity::GravitySample;
 use shell_contract::motion::MotionRing;
 
+use super::geometry_source::ResolvedGeometry;
+use super::ingest_stream::IngestEpoch;
 use super::journal_tape::{InputFacts, TimingSource, duration_ns};
 use super::timing_memory::ResolvedFrameTiming;
 use super::{StabilizerCore, StabilizerFrameMeta};
@@ -19,7 +21,9 @@ use camera_contract::geometry::PixelSize;
 pub(super) struct PushedFrame<'a> {
     pub frame_id: u64,
     pub meta: &'a StabilizerFrameMeta,
-    pub geometry: &'a CameraGeometry,
+    /// Эпоха потока на приёме (та же, что ушла в ключ потока стабилизатора).
+    pub epoch: IngestEpoch,
+    pub geometry: &'a ResolvedGeometry,
     pub timing: &'a FrameTiming,
     pub output_extent: PixelSize,
     pub gravity: Option<GravitySample>,
@@ -32,6 +36,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             ingest: StabIngest::Pushed,
             frame_id: pushed.frame_id,
             meta: pushed.meta,
+            epoch: pushed.epoch,
             exposure_ns: duration_ns(pushed.timing.exposure()),
             readout_skew_ns: duration_ns(pushed.timing.readout_skew()),
             timing_source: TimingSource::ResolvedFromStreamMemory,
@@ -51,7 +56,8 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         ingest: StabIngest,
         frame_id: u64,
         meta: &StabilizerFrameMeta,
-        geometry: Option<&CameraGeometry>,
+        epoch: IngestEpoch,
+        geometry: Option<&ResolvedGeometry>,
         resolved: Option<ResolvedFrameTiming>,
     ) {
         let (exposure_ns, readout_skew_ns, timing_source) = match resolved {
@@ -70,6 +76,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             ingest,
             frame_id,
             meta,
+            epoch,
             exposure_ns,
             readout_skew_ns,
             timing_source,

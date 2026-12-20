@@ -11,6 +11,7 @@ mod full_result;
 mod jitter_buffer;
 mod jitter_buffer_property;
 mod journal;
+mod journal_discards;
 mod journal_layers;
 mod lock_timing;
 mod lossless_intake;

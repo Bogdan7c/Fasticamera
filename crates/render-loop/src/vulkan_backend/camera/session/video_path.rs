@@ -5,7 +5,7 @@
 
 use ash::vk;
 use camera_contract::frame_passport::RawFramePassport;
-use frame_journal::record::{EventRecord, FrameLostReason};
+use frame_journal::record::FrameLostReason;
 use gpu_vulkan::swapchain::DisplayTarget;
 use raw_frame_stream::ViewfinderPacing;
 use shell_contract::clock::MonotonicNanos;
@@ -17,6 +17,7 @@ use super::super::pipelines::CameraPipelines;
 use super::super::pipelines::video_chain::{VideoChainSpec, VideoChainWarpMode};
 use super::super::video_path::encoder::EncoderSession;
 use super::super::video_path::encoder_feed::EncoderFeed;
+use super::super::video_path::look_ahead_discard::not_owed_to_any_file;
 use super::super::video_path::preview_scale::choose_preview_scale;
 use super::super::video_path::shown_frame_keeper::ShownFrameKeeper;
 use super::super::video_path::state::ArmedPath;
@@ -208,7 +209,9 @@ impl CameraSession {
             self.viewfinder.video_probe_mut().note_clock_failure();
             if let Some(encoder) = self.video_path.encoder_mut() {
                 if encoder.feed_mut().abandon_stop_tail() {
-                    self.viewfinder.journal().event(EventRecord::StopTailTimeout);
+                    self.viewfinder
+                        .journal()
+                        .event(encoder.feed().stop_tail_facts().into_event());
                 }
                 self.viewfinder
                     .video_probe_mut()
@@ -304,10 +307,13 @@ impl CameraSession {
             self.viewfinder.path_timing().set_encoder_surface_facts(facts);
         }
         let (file_fps, extent) = (armed.spec.fps, armed.spec.target_extent);
+        // Срок хвоста стопа — базовый плюс задержка «взгляда вперёд» ЭТОГО пути (режим и частота камеры): кадр границы
+        // выходит из окна стабилизатора не раньше, чем через неё.
+        let stop_tail_limit = crate::viewfinder::stop_tail_limit_of_armed_path(&armed.spec);
         // Граница старта пришла от приложения раньше подключения: выходы, ушедшие в превью за это время, в файл не
         // попадут — они учитываются, а действующая граница старта поднимается над ними.
         let (newest_output_ts, gap_frames) = self.video_path.outputs_before_attach(request_starts_at.as_nanos());
-        let mut feed = EncoderFeed::new(file_fps, request_starts_at);
+        let mut feed = EncoderFeed::new(file_fps, request_starts_at).with_stop_tail_limit(stop_tail_limit);
         feed.note_attached_after_outputs(newest_output_ts, gap_frames);
         let start_report = feed.start_report();
         let path_timing = std::sync::Arc::clone(self.viewfinder.path_timing());
@@ -530,10 +536,12 @@ impl CameraSession {
                 .note_encoder_detached(VideoPathPhase::Disarmed);
         }
         if let Some(mut stabilizer) = armed.stabilizer.take() {
-            let discarded = stabilizer.abort_and_release();
-            self.viewfinder
-                .video_probe_mut()
-                .note_lookahead_discarded(discarded, false);
+            // Кодер уже закрыт: файлу эти кадры не причитаются, но имя у каждого есть.
+            let released = stabilizer.abort_and_release();
+            self.viewfinder.video_probe_mut().note_lookahead_discarded(
+                &not_owed_to_any_file(released),
+                frame_journal::record::FrameDiscardCause::PathClosed,
+            );
         }
         let _switch = self.frames.set_pacing(armed.restore_pacing);
         self.disarm_dual_cam_pairs();

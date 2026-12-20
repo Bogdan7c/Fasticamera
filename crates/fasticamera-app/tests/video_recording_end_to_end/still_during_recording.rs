@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use fasticamera::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
 use render_loop::viewfinder::{VideoProbeCommand, VideoStillKind};
-use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
 use video_contract::{
@@ -81,7 +80,6 @@ pub(super) fn recording_rig_journaled(refusals: u32, journal: fasticamera::fligh
     let clock = Arc::new(FakeClock::new(1_000_000_000));
     let mut recorder = ProductVideoRecorder::new(
         bridge,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         render,

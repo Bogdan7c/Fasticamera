@@ -89,7 +89,7 @@ impl CameraSession {
     }
 
     /// Один сабмит заполнителя: до двух кадров (по полосам шага). `false` — дальше не пытаться в этом пробуждении.
-    fn submit_filler_step(
+    pub(super) fn submit_filler_step(
         &mut self,
         slot: StepSlot,
         source: &EncoderSource,

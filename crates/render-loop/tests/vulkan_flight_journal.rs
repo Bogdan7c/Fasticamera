@@ -551,6 +551,16 @@ fn a_stop_whose_boundary_frame_never_arrives_journals_one_stop_tail_timeout() {
         "срок хвоста истёк один раз: {:?}",
         file.lines
     );
+    // Событие называет, чего не хватило файлу: границу стопа и последний записанный кадр (sim-04d, пункт 12г).
+    let timeout = &file.events("stop_tail_timeout")[0];
+    assert_eq!(timeout["boundary_ns"], frame_timestamp(1_000), "{timeout}");
+    let last_written = timeout["last_written_sensor_ns"]
+        .as_i64()
+        .expect("последний записанный кадр назван");
+    assert!(
+        last_written < frame_timestamp(1_000) && last_written >= frame_timestamp(FRAMES - 3),
+        "последний кадр файла — один из шести поданных: {last_written}"
+    );
 }
 
 #[test]

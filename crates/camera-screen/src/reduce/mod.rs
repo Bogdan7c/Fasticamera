@@ -126,6 +126,9 @@ mod video_quick_ui_tests;
 #[path = "video_raw_scene_tests.rs"]
 mod video_raw_scene_tests;
 #[cfg(test)]
+#[path = "video_shutter_wish_tests.rs"]
+mod video_shutter_wish_tests;
+#[cfg(test)]
 #[path = "video_stabilization_notice_tests.rs"]
 mod video_stabilization_notice_tests;
 #[cfg(test)]

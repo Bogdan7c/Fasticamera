@@ -420,14 +420,37 @@ class SceneReconcileTests(SceneTestCase):
         self.assertEqual(row["seq"], FIRST_SEQUENCE + 40, "граница сверки доходит до кадра, названного scene_frame_not_recorded")
         self.assertIn("рекордер не записал кадр: queue_overflow", row["reason"])
 
-    def test_a_frame_with_a_journaled_loss_is_explained_by_frame_lost(self) -> None:
+    def reconcile_with_event(self, event_fields: dict) -> dict:
+        """Кадр ``FIRST_SEQUENCE + 12`` есть в журнале, в сцене его нет; в журнале стоит событие ``event_fields``. Результат сверки."""
         builder = SceneJournalBuilder()
         builder.end("stopped", FIRST_SEQUENCE + 39)
-        builder.records.append(builder.event(sensor_ns_of(FIRST_SEQUENCE + 12) + 1_000, "frame_lost", reason="render_not_live", seq=FIRST_SEQUENCE + 12))
+        builder.records.append(builder.event(sensor_ns_of(FIRST_SEQUENCE + 12) + 1_000, **event_fields))
         sequences = [seq for seq in self.all_sequences(builder) if seq != FIRST_SEQUENCE + 12]
         code, result, _ = self.reconcile(builder, sequences)
         self.assertEqual(code, 1)
-        self.assertIn("frame_lost", result["missing_in_scene"][0]["reason"])
+        return result
+
+    def test_a_frame_lost_by_the_camera_with_a_known_number_explains_its_absence_from_the_scene(self) -> None:
+        result = self.reconcile_with_event({"name": "frame_lost", "reason": "camera_lost", "seq": FIRST_SEQUENCE + 12, "lost_frames": 1})
+        [row] = result["missing_in_scene"]
+        self.assertEqual(row["seq"], FIRST_SEQUENCE + 12)
+        self.assertIn("камерой", row["reason"])
+
+    def test_a_loss_of_the_video_path_does_not_explain_a_frame_the_recorder_did_not_write(self) -> None:
+        # Рендер и рекордер — разные потребители кадра: потеря рендера причиной пропуска в сцене не служит (sim-04d).
+        for reason in ("render_not_live", "encoder_busy", "queue_overflow"):
+            result = self.reconcile_with_event({"name": "frame_lost", "reason": reason, "seq": FIRST_SEQUENCE + 12})
+            [row] = result["missing_in_scene"]
+            self.assertIsNone(row["reason"], reason)
+            self.assertFalse(result["ok"], reason)
+
+    def test_a_frame_discarded_by_the_video_path_does_not_explain_a_frame_missing_from_the_scene(self) -> None:
+        result = self.reconcile_with_event(
+            {"name": "frame_discarded", "seq": FIRST_SEQUENCE + 12, "sensor_ns": sensor_ns_of(FIRST_SEQUENCE + 12),
+             "place": "stabilizer_look_ahead", "cause": "stream_ended"}
+        )
+        [row] = result["missing_in_scene"]
+        self.assertIsNone(row["reason"])
 
     def test_frames_lost_by_the_camera_are_in_neither_side_and_are_not_a_discrepancy(self) -> None:
         # Камера сообщает потерю пачкой, без номеров (у потерянных кадров их нет): так же пишет raw-frame-stream.

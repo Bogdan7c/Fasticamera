@@ -143,6 +143,8 @@ pub(super) struct Scenario {
     pub passport_timing: fn(usize) -> (Option<Duration>, Option<Duration>),
     /// Журнал подключён к стабилизатору (`false` — стабилизатор без журнала, как до сессии 03).
     pub journal_attached: bool,
+    /// Профиль устройства стабилизатора; `None` — профиля нет и геометрия придумывается.
+    pub motion_profile: Option<Arc<camera_motion::DeviceMotionProfile>>,
 }
 
 impl Scenario {
@@ -160,6 +162,7 @@ impl Scenario {
             plan_source_crop: None,
             passport_timing: |_| (Some(Duration::from_millis(8)), Some(Duration::from_millis(12))),
             journal_attached: true,
+            motion_profile: None,
         }
     }
 
@@ -209,7 +212,7 @@ impl Scenario {
             chain_spec_for(&self.config),
             source,
             Some(Arc::clone(&ring)),
-            None,
+            self.motion_profile.clone(),
             ActiveWarpGridSlot::default(),
         )
         .unwrap();

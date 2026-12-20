@@ -174,7 +174,9 @@ pub enum AudioGuardMode {
     CameraOnly,
 }
 
-/// Охранник живучести процесса во время записи и сохранения (`ForegroundService` + `keep_screen_on` + тихая хаптика).
+/// Охранник живучести процесса во время записи и сохранения (`ForegroundService` и тихая хаптика).
+///
+/// «Не гасить экран» сюда не входит: этим признаком владеет поток рендера, пока идёт показ.
 pub trait LifecycleGuardPort: Send + Sync {
     /// Включает `ForegroundService` и режим записи до завершения финализации.
     fn begin_recording_guard(&self, audio: AudioGuardMode);

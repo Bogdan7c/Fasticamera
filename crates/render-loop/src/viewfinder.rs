@@ -88,7 +88,10 @@ pub use video_still::{
     ABANDONED_WITHOUT_ANSWER, StillDelivery, StillResponder, VIDEO_STILL_REPLY_DEADLINE, VideoStillAnswer,
     VideoStillCaptureResult, VideoStillFormat, VideoStillKind, VideoStillPixels, VideoStillRequest,
 };
-pub use video_teardown_budget::{VIDEO_STEP_DRAIN_TIMEOUT, VIDEO_STOP_TAIL_STALL, VIDEO_TEARDOWN_WORST_CASE};
+pub use video_teardown_budget::{
+    VIDEO_LOOK_AHEAD_WORST_DELAY, VIDEO_STEP_DRAIN_TIMEOUT, VIDEO_STOP_TAIL_STALL, VIDEO_STOP_TAIL_WORST_CASE,
+    VIDEO_TEARDOWN_WORST_CASE, look_ahead_delay_of_armed_path, stop_tail_limit_of_armed_path,
+};
 pub use white_balance::{ColdStartState, WhiteBalanceDiagnostics, WhiteDelta, WhiteReading};
 pub use white_links::{WhiteLinks, WhiteSourceBuildError, WhiteSourceRegistry};
 pub use work_suppression::{GpuWorkSuppression, SuppressibleGpuWork};

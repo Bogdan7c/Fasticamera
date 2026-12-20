@@ -12,7 +12,6 @@ use fasticamera::video_recording::{
 };
 use fasticamera::viewfinder_control::{ControlDelivery, RenderControl};
 use render_loop::viewfinder::{VideoProbeChainMode, VideoProbeCommandKind, VideoProbeCommandOutcome};
-use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
 use video_contract::{
@@ -36,7 +35,6 @@ fn rig() -> Rig {
     let clock = Arc::new(FakeClock::new(2_000_000_000));
     let recorder = ProductVideoRecorder::new(
         Arc::clone(&bridge) as Arc<_>,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

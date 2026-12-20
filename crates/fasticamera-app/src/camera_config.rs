@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::auto_exposure_link::ExposureControllerKind;
 use crate::camera_scenario_config::{CameraScenarioConfig, CameraScenarioConfigError};
-use crate::video_recording::{PhotoStreamRate, VideoPoolPlan};
+use crate::video_recording::{PhotoStreamRate, VideoPoolPlan, VideoRecordingConfig, VideoRecordingConfigError};
 use crate::video_stabilization_config::{VideoStabilizationConfig, VideoStabilizationConfigError};
 use crate::viewfinder_autostart::{ViewfinderAutostartConfig, ViewfinderAutostartConfigError};
 use crate::white_memory::{WhiteMemoryConfig, WhiteMemoryConfigError};
@@ -52,6 +52,8 @@ pub struct CameraConfig {
     /// (`stab_budget_standard_ms`, `stab_budget_action_ms`; сравнение A/B на телефоне без пересборки). Без
     /// параметров — умолчания стабилизатора (`≈ 67` и `≈ 133 мс`).
     pub video_stabilization: VideoStabilizationConfig,
+    /// Надзор за идущей записью видео: сколько ждать кадров камеры, прежде чем остановить запись и сохранить файл.
+    pub video_recording: VideoRecordingConfig,
 }
 
 /// Какая часть секции `camera` неверна.
@@ -71,6 +73,8 @@ pub enum CameraConfigError {
     WhiteMemory(#[from] WhiteMemoryConfigError),
     #[error("{0}")]
     VideoStabilization(#[from] VideoStabilizationConfigError),
+    #[error("{0}")]
+    VideoRecording(#[from] VideoRecordingConfigError),
     #[error(
         "camera.android.request_origin_capacity ({capacity}) должно быть не меньше \
          camera.engine.three_a.max_bracket_frames ({bracket_limit}) + {margin}: записи серии вытеснят друг друга"
@@ -92,6 +96,7 @@ impl CameraConfig {
         self.viewfinder_autostart.validate()?;
         self.white_memory.validate()?;
         self.video_stabilization.validate()?;
+        self.video_recording.validate()?;
         self.validate_request_origin_capacity()
     }
 

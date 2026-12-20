@@ -136,7 +136,6 @@ impl ObservingScenario for VideoColorProfilesScenario {
         let vf_timing = SessionTiming::of(&vf_config);
         let recorder = ProductVideoRecorder::new(
             Arc::clone(&rec_service),
-            Arc::clone(&context.services.commands),
             Arc::clone(&context.services.haptics),
             shutter_sound,
             context.gpu.render_control(),

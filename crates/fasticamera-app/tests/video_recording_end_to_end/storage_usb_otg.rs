@@ -12,7 +12,6 @@ use fasticamera::video_recording::VideoStopOutcome;
 use fasticamera::video_recording::mov_session::{MovActiveEncoder, MovSessionParams, RustMuxAudioKind};
 use fasticamera::viewfinder_control::RenderControl;
 use render_loop::viewfinder::VideoProbeChainMode;
-use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::saf_storage::{SafDirectoryProbe, SafStorageService};
 use shell_contract::still_media::ShutterSoundService;
@@ -48,7 +47,6 @@ fn usb_otg_and_custom_saf_rejection_blocks_sound_guard_and_encoder_open() {
 
     let mut recorder = ProductVideoRecorder::new(
         Arc::clone(&rec) as Arc<dyn VideoRecorderService>,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
@@ -187,7 +185,6 @@ fn space_budget_and_a1_reserve_trigger_clean_moov_finalization() {
 
     let mut recorder = ProductVideoRecorder::new(
         rec,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
@@ -425,7 +422,6 @@ fn runtime_mp4_muxer_switch_routes_system_and_rust_isom_with_aac_lc_verified_by_
 
     let mut recorder = ProductVideoRecorder::new(
         Arc::clone(&rec) as Arc<dyn VideoRecorderService>,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

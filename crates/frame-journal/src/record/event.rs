@@ -5,6 +5,7 @@
 use serde::Serialize;
 
 use super::denoise::{DenoiseResetCause, DenoiseRestartReason};
+use super::discard::{FrameDiscardCause, FrameDiscardPlace};
 use super::label::StaticLabel;
 use super::processing::{ProcessingParamsEffect, ProcessingParamsFailure};
 use super::scene::{
@@ -80,7 +81,22 @@ pub enum EventRecord {
         #[serde(skip_serializing_if = "Option::is_none")]
         frame_number: Option<i64>,
     },
-    StopTailTimeout,
+    /// Кадр выброшен сознательно, без шага видео (sim-04d): сменилась камера, закрылся путь, кадр опоздал. Не потеря
+    /// скорости — та остаётся `frame_lost`. [`EventRecord::frame_discarded`].
+    FrameDiscarded {
+        seq: u64,
+        sensor_ns: i64,
+        place: FrameDiscardPlace,
+        cause: FrameDiscardCause,
+    },
+    /// Хвост стопа не дождался кадра границы за срок. Поля (sim-04d) говорят, чего не хватило файлу: граница стопа и
+    /// последний записанный кадр (метки сенсора); неизвестное не пишется.
+    StopTailTimeout {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        boundary_ns: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        last_written_sensor_ns: Option<i64>,
+    },
     VideoChainLeaked,
     StepRingLeaked,
     TeardownBlockingFallback,
@@ -252,7 +268,8 @@ impl EventRecord {
     pub fn name(&self) -> &'static str {
         match self {
             Self::FrameLost { .. } => "frame_lost",
-            Self::StopTailTimeout => "stop_tail_timeout",
+            Self::FrameDiscarded { .. } => "frame_discarded",
+            Self::StopTailTimeout { .. } => "stop_tail_timeout",
             Self::VideoChainLeaked => "video_chain_leaked",
             Self::StepRingLeaked => "step_ring_leaked",
             Self::TeardownBlockingFallback => "teardown_blocking_fallback",

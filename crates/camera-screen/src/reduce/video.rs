@@ -286,16 +286,20 @@ pub(super) fn on_assistant_overlays_changed(ctx: &mut Ctx<'_>, flags: VideoAssis
 }
 
 /// Пересчитывает активную ручную выдержку при смене действующего FPS (`A3`), если режим `VIDEO`
-/// или идёт видеозапись.
+/// или идёт видеозапись. Урезанное пределом кадра значение человека экран запоминает и возвращает,
+/// когда предел снова позволяет (решение владельца 19.12.2026): см. [`adjust_manual_shutter_on_fps_change`].
 pub(super) fn sync_manual_shutter_to_fps(ctx: &mut Ctx<'_>, new_fps: VideoFps) {
     if ctx.state.mode_behaviour().shutter_role != ShutterRole::Video && !ctx.state.shutter.is_video_active() {
         return;
     }
-    if let Some(adjusted) = adjust_manual_shutter_on_fps_change(
+    let adjustment = adjust_manual_shutter_on_fps_change(
         &ctx.state.facts.manual_exposure,
         new_fps,
         ctx.state.video.shutter_preset_180_locked,
-    ) {
+        ctx.state.video.clipped_shutter_wish,
+    );
+    ctx.state.video.clipped_shutter_wish = adjustment.wish_after;
+    if let Some(adjusted) = adjustment.command {
         ctx.emit(Effect::Camera(ScreenCameraIntent::AdjustExposure(
             ManualExposureAdjustment::Shutter {
                 value: Control::Manual(adjusted),

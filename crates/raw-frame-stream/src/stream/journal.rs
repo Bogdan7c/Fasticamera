@@ -12,6 +12,10 @@
 //!   Номер известен лишь после спаривания с результатом, потому событие отдаётся при публикации кадра, а не при
 //!   приёме; у кадра без метаданных ключ `frame_number` не пишется (не выдумываем).
 //!
+//! * `frame_discarded{place: viewfinder_queue}` — кадр, который очередь видоискателя выбросила, не отдав рендеру
+//!   (сброс очереди при конце потока, смене камеры и обмене с тёплой, опоздавшая публикация видеопути). Кадр уже
+//!   записан как `camera_frame`, поэтому событие стоит после его записи. Что именно называется, а что нет, — в
+//!   [`super::discard`].
 //! * Записи слоёв `exposure_frame`, `white_hint`, `focus_frame` (сессия 05, [`layers`]) — рядом с `camera_frame`,
 //!   только для кадров с результатом и только для включённых слоёв.
 //! * Событие основы `exposure_stamp_lost{seq, sensor_ns, origin}` — если у опубликованного кадра с результатом метка
@@ -37,7 +41,10 @@ use std::sync::OnceLock;
 
 use camera_contract::exposure_stamp::FrameExposureStamp;
 use camera_contract::frame_passport::{FrameCaptureDetails, FrameCaptureMeta, MissingCaptureMeta, RawFramePassport};
-use frame_journal::record::{BaseRecord, CameraFrameRecord, EventRecord, FrameLostReason, MetaState, StaticLabel};
+use frame_journal::record::{
+    BaseRecord, CameraFrameRecord, EventRecord, FrameDiscardCause, FrameDiscardPlace, FrameLostReason, MetaState,
+    StaticLabel,
+};
 use frame_journal::{JournalSink, LayerSet};
 
 use self::inline_queue::InlineQueue;
@@ -45,7 +52,9 @@ use self::layers::{FrameKey, FrameLayerRecords, enabled_layers, result_origin};
 use crate::counters::CameraLossBeforeFrame;
 
 /// Сколько записей основы одного вызова хаба держим без кучи: потеря + кадр + потерянная метка на одну публикацию
-/// и ещё одна публикация (например, кадр, дождавшийся таймаута пары, и текущий кадр в одном вызове).
+/// и ещё одна публикация (например, кадр, дождавшийся таймаута пары, и текущий кадр в одном вызове). Событие
+/// `frame_discarded` опоздавшего кадра добавляется к его публикации; сброс очереди при смене потока может назвать
+/// кадров больше — тогда лишнее уходит в кучу, но только при включённом журнале и на смене потока, не на кадре.
 const INLINE_RECORDS: usize = 6;
 
 /// Сколько наборов записей слоёв держим без кучи: по одному на каждую из двух публикаций вызова.
@@ -156,6 +165,26 @@ impl DeferredJournal {
         if let Some(records) = FrameLayerRecords::collect(layers, key, details) {
             self.layers.push(records);
         }
+    }
+
+    /// Кадр выброшен очередью видоискателя, не дойдя до рендера: название под замком хаба (как и `camera_frame`),
+    /// запись уйдёт приёмнику после замка. Журнал выключен — ничего не собирается и память не выделяется.
+    pub(super) fn note_viewfinder_frame_discarded(&mut self, passport: &RawFramePassport, cause: FrameDiscardCause) {
+        if !matches!(self.collection, JournalCollection::Enabled { .. }) {
+            return;
+        }
+        self.base.push(BaseRecord::Event(EventRecord::frame_discarded(
+            passport.sequence.0,
+            passport.sensor_timestamp.as_nanos(),
+            FrameDiscardPlace::ViewfinderQueue,
+            cause,
+        )));
+    }
+
+    /// Сколько записей основы ждёт отдачи (для теста: выключенный журнал не копит ничего).
+    #[cfg(test)]
+    pub(super) fn pending_base_records(&self) -> usize {
+        self.base.len()
     }
 
     /// Отдаёт накопленное приёмнику (основа, затем слои) в порядке появления и опустошает копилку. Зовётся строго

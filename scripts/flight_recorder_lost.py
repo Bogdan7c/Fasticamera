@@ -17,6 +17,7 @@ from bisect import bisect_left
 from dataclasses import dataclass, field
 
 from flight_recorder_config import Thresholds
+from flight_recorder_discard import discard_summary
 from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_lost_clock import ClockActivities
 from flight_recorder_speed import SpeedIndex
@@ -272,6 +273,7 @@ def build_lost_report(journal: Journal, timeline: Timeline, thresholds: Threshol
         "period_ns": analyzer.period_ns,
         "window_frames_each_side": side,
         "lost_total": len(lost_frames),
+        "frame_discarded": discard_summary(journal),  # выброшены сознательно: отдельно от потерь, виновник по часам не ищется
         "items": analyzer.analyze(lost_frames, side),
         "notes": notes,
         "warnings": warnings,

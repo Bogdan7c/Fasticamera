@@ -14,12 +14,17 @@ from flight_recorder_config import MIN_INTERVALS_FOR_MEDIAN, Thresholds
 from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_denoise import DENOISE_LAYER_NAME, layer_enabled
 from flight_recorder_denoise_anomalies import explained_base_event_keys, find_denoise_anomalies
+from flight_recorder_discard import EVENT_NAME as DISCARD_EVENT
+from flight_recorder_discard import find_discard_anomalies
 from flight_recorder_exposure import HANDLED_BASE_EVENTS
 from flight_recorder_exposure_anomalies import find_three_a_anomalies
+from flight_recorder_frame_fate import find_fateless_anomalies
 from flight_recorder_scene import SCENE_EVENT_NAMES, find_scene_anomalies
 from flight_recorder_scene_switch import is_stream_junction, main_stream_junctions
 from flight_recorder_speed_anomalies import find_speed_anomalies
 from flight_recorder_stab_anomalies import find_stab_anomalies
+from flight_recorder_stop_tail import EVENT_NAME as STOP_TAIL_EVENT
+from flight_recorder_stop_tail import stop_tail_text
 from flight_recorder_timeline import (
     LINK_AMBIGUOUS,
     LINK_NO_SUBMIT,
@@ -102,6 +107,8 @@ def analyze_journal(journal: Journal, timeline: Timeline, thresholds: Thresholds
     _events(journal, collector, thresholds)
     _camera_frame_gaps(frames, period_ns, collector, thresholds, main_stream_junctions(journal))
     _video_steps(journal, collector, thresholds, period_ns, warnings)
+    find_fateless_anomalies(journal, collector)  # кадр камеры без шага, потери и выброса там, где шаг обязан быть (sim-04d)
+    find_discard_anomalies(journal, collector)  # frame_discarded: справкой, не потеря скорости (sim-04d)
     _submits_and_packets(journal, timeline, collector)
     _screen_skip_runs(timeline, collector, thresholds)
     _screen_repeats_and_skips(timeline, collector, thresholds)
@@ -152,6 +159,11 @@ def _events(journal: Journal, collector: _Collector, thresholds: Thresholds) -> 
         name = str_field(record, "event") or "?"
         if name in SCENE_EVENT_NAMES:
             continue  # события сцены: штатные (старт, разгон, сброс памяти) аномалией не считаются, нештатные разбирает find_scene_anomalies
+        if name == DISCARD_EVENT:
+            continue  # выброшенные кадры собирает find_discard_anomalies: справка по серии, а не строка на кадр
+        if name == STOP_TAIL_EVENT:
+            collector.add(f"event:{name}", record, stop_tail_text(record))  # с полями журнала: сколько миллисекунд не хватило файлу
+            continue
         if name in HANDLED_BASE_EVENTS:
             continue  # exposure_stamp_lost (серии) и focus_failed (одна находка на сбой) разбирают проверки автоматики 3A
         if denoise_checks_on and name in DENOISE_RESET_EVENTS:

@@ -8,6 +8,7 @@
 
 mod action;
 mod denoise;
+mod discard;
 mod encoder;
 mod event;
 mod frame;
@@ -35,6 +36,7 @@ pub use denoise::{
     DenoiseRestartReason, DenoiseSpatialKnobs, DenoiseSpatialMode, DenoiseStrength, DenoiseTemporalKnobs,
     DenoiseTileStatus,
 };
+pub use discard::{FrameDiscardCause, FrameDiscardPlace};
 pub use encoder::{
     EncoderSubmitKind, EncoderSubmitOutcome, EncoderSubmitRecord, MuxerBackend, MuxerPacketOutcome, MuxerPacketRecord,
     MuxerTrack,
@@ -66,10 +68,10 @@ pub use stabilization::{
     GyroCoverage, GyroSample, GyroSamplesRecord, InlineText, OisGeometry, ParseLineError, RecordScalar,
     STAB_GRID_NODE_CAPACITY, STAB_GRID_SIDE_CAPACITY, STAB_GRID_VALUE_CAPACITY, STAB_MEMORY_WORDS, StabCameraState,
     StabConfigReason, StabConfigRecord, StabControlOp, StabControlRecord, StabDegradedReason, StabFrameRecord,
-    StabGeometry, StabGravity, StabGridRecord, StabGridSource, StabHorizon, StabHorizonBehavior, StabHorizonReference,
-    StabIngest, StabInputRecord, StabLensFacing, StabLookAhead, StabMemory, StabMode, StabOrientation, StabOutcome,
-    StabPushReport, StabRecordError, StabSpecJson, StabStreamKey, StabTiming, StabilizationRecord, TextTooLong,
-    TimingFallback,
+    StabGeometry, StabGeometrySource, StabGravity, StabGridRecord, StabGridSource, StabHorizon, StabHorizonBehavior,
+    StabHorizonReference, StabIngest, StabInputRecord, StabLensFacing, StabLookAhead, StabMemory, StabMode,
+    StabOrientation, StabOutcome, StabPushReport, StabRecordError, StabSpecJson, StabStreamKey, StabTiming,
+    StabilizationRecord, TextTooLong, TimingFallback,
 };
 pub(crate) use stabilization::{StabilizationLine, StampedStabilization};
 pub use three_a::{

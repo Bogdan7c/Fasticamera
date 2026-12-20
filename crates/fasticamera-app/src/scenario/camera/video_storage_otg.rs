@@ -126,7 +126,6 @@ impl ObservingScenario for VideoStorageOtgScenario {
 
         let recorder = ProductVideoRecorder::new(
             Arc::clone(&rec_service),
-            Arc::clone(&context.services.commands),
             Arc::clone(&context.services.haptics),
             shutter_sound,
             context.gpu.render_control(),

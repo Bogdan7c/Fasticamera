@@ -13,7 +13,8 @@
 
 use std::collections::VecDeque;
 
-use camera_contract::frame_passport::FrameSequence;
+use camera_contract::frame_passport::{FrameSequence, RawFramePassport};
+use frame_journal::record::FrameDiscardCause;
 
 use super::deferred::Deferred;
 use crate::counters::StreamAccounting;
@@ -133,12 +134,16 @@ impl ViewfinderCell {
         self.queue.len()
     }
 
-    /// Метка сенсора кадра, который очередь отдаст рендеру следующим (кадр остаётся в очереди, ничего не выдаётся и не
+    /// Паспорт кадра, который очередь отдаст рендеру следующим (кадр остаётся в очереди, ничего не выдаётся и не
     /// считается). `None` — очередь пуста.
+    pub(super) fn next_queued_passport(&self) -> Option<&RawFramePassport> {
+        self.queue.front().map(RawFrameLease::passport)
+    }
+
+    /// Метка сенсора кадра, который очередь отдаст рендеру следующим; `None` — очередь пуста.
     pub(super) fn next_queued_sensor_timestamp_ns(&self) -> Option<i64> {
-        self.queue
-            .front()
-            .map(|next| next.passport().sensor_timestamp.as_nanos())
+        self.next_queued_passport()
+            .map(|passport| passport.sensor_timestamp.as_nanos())
     }
 
     pub(super) fn pacing(&self) -> ViewfinderPacing {
@@ -157,6 +162,14 @@ impl ViewfinderCell {
         if older_than_shown || older_than_newest_in_latest_wins {
             // Опоздавшая публикация: показ назад во времени запрещён, кадр «вытеснен» более новым.
             StreamAccounting::bump(&accounting.dropped_superseded);
+            if older_than_shown && self.pacing == ViewfinderPacing::EveryFrame {
+                // Видеопуть ждёт каждый кадр, и этот ему уже не пригодится: называем его. Фото-видоискатель
+                // (`LatestWins`, буфер с запасом) замещает старое новым как обычную работу, там событий нет.
+                // `camera_frame` кадра записан этим же вызовом хаба раньше, поэтому название идёт после него.
+                deferred
+                    .journal_mut()
+                    .note_viewfinder_frame_discarded(incoming.passport(), FrameDiscardCause::PublishedLate);
+            }
             deferred.release_unused_later(incoming);
             self.publish_gauge(accounting);
             return;
@@ -193,14 +206,22 @@ impl ViewfinderCell {
     /// Сброс очереди (конец потока, новая эпоха, обмен ролей): всё отпускается нетронутым; нужно ли буферу набираться
     /// заново, решает `priming` (см. [`PrimingAfterFlush`]).
     /// Номер последнего выданного кадра сбрасывается всегда: у нового потока своя нумерация.
+    ///
+    /// Каждый кадр очереди рендер не забирал (забранный из очереди уже вышел), поэтому каждый называется в журнале
+    /// под причиной `discard_cause`, по возрастанию номеров (очередь так и лежит). Название не зависит от политики:
+    /// сброс случается на смене потока, а не на кадре, и в очереди не больше её глубины.
     pub(super) fn flush_with(
         &mut self,
         priming: PrimingAfterFlush,
+        discard_cause: FrameDiscardCause,
         accounting: &StreamAccounting,
         deferred: &mut Deferred,
     ) {
         for lease in self.queue.drain(..) {
             StreamAccounting::bump(&accounting.viewfinder_flushed);
+            deferred
+                .journal_mut()
+                .note_viewfinder_frame_discarded(lease.passport(), discard_cause);
             deferred.release_unused_later(lease);
         }
         if priming == PrimingAfterFlush::Refill {

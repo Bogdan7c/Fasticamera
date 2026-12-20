@@ -9,7 +9,6 @@
 //! значения: `push` — «окно 0..0, отсчётов 0, поворота 0» с покрытием `no_samples`, геометрия — нули. Читать такие
 //! поля нужно ТОЛЬКО при `ingest: pushed`; по `ingest` инструмент отличает «гироскоп молчал» от «кадр не подан».
 
-use camera_motion::CameraGeometry;
 use frame_journal::record::{
     StabGeometry, StabGravity, StabIngest, StabInputRecord, StabMemory, StabPushReport, StabRecordError, StabStreamKey,
     StabTiming, StabilizationRecord, TimingFallback,
@@ -22,7 +21,8 @@ use super::labels::{
     timing_fallback_label,
 };
 use crate::vulkan_backend::camera::journal::stabilization::StabilizerInstance;
-use crate::vulkan_backend::camera::video_stabilization::StabilizerFrameMeta;
+use crate::vulkan_backend::camera::video_stabilization::geometry_source::ResolvedGeometry;
+use crate::vulkan_backend::camera::video_stabilization::{IngestEpoch, StabilizerFrameMeta};
 
 /// Откуда взяты выдержка и перекос затвора в записи.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,12 +39,14 @@ pub(in crate::vulkan_backend::camera::video_stabilization) struct InputFacts<'a>
     pub ingest: StabIngest,
     pub frame_id: u64,
     pub meta: &'a StabilizerFrameMeta,
+    /// Эпоха потока на приёме: она же стоит в ключе потока стабилизатора.
+    pub epoch: IngestEpoch,
     /// Выдержка и перекос ПОСЛЕ подстановки из памяти потока (или сырые значения паспорта у `no_geometry`).
     pub exposure_ns: i64,
     pub readout_skew_ns: i64,
     pub timing_source: TimingSource,
     /// Геометрия камеры; `None` — у кадра её нет (`no_geometry`).
-    pub geometry: Option<&'a CameraGeometry>,
+    pub geometry: Option<&'a ResolvedGeometry>,
     /// Размер выходного кадра, как он передан стабилизатору.
     pub output_extent: [u32; 2],
     /// Показание гравитации ровно в том виде, как оно передано `push_frame`.
@@ -70,7 +72,7 @@ pub(super) fn build_input_record(
         seq: meta.sequence.0,
         sensor_ns,
         ingest: facts.ingest,
-        stream: StabStreamKey::new(meta.camera.as_str(), meta.stream_generation.0)?,
+        stream: StabStreamKey::new(meta.camera.as_str(), facts.epoch.0)?,
         timing: StabTiming {
             exposure_start_ns: sensor_ns,
             exposure_ns: facts.exposure_ns,
@@ -109,7 +111,8 @@ pub(super) fn rect_array(rect: camera_contract::geometry::PixelRect) -> [u32; 4]
 }
 
 /// Геометрия камеры в виде записи.
-fn geometry_record(geometry: &CameraGeometry) -> StabGeometry {
+fn geometry_record(resolved: &ResolvedGeometry) -> StabGeometry {
+    let geometry = &resolved.geometry;
     let axes = geometry.gyro_axes().matrix();
     let principal = geometry.principal_point();
     StabGeometry {
@@ -119,6 +122,8 @@ fn geometry_record(geometry: &CameraGeometry) -> StabGeometry {
         gyro_axes: std::array::from_fn(|index| axes[index / 3][index % 3]),
         ois: ois_geometry_label(geometry.stabilization()),
         clock_offset_ns: geometry.clock_offset().as_nanos(),
+        // Откуда взята геометрия: профиль или придумана (пункт 8 sim-04d).
+        source: Some(resolved.source.journal_label()),
     }
 }
 

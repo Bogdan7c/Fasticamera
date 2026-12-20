@@ -265,8 +265,27 @@ fn every_event_has_exact_line() {
             r#"{"t":42,"k":"event","event":"frame_lost","reason":"camera_lost","lost_frames":3,"frame_number":118}"#,
         ),
         (
-            EventRecord::StopTailTimeout,
+            EventRecord::StopTailTimeout {
+                boundary_ns: None,
+                last_written_sensor_ns: None,
+            },
             r#"{"t":42,"k":"event","event":"stop_tail_timeout"}"#,
+        ),
+        (
+            EventRecord::StopTailTimeout {
+                boundary_ns: Some(900),
+                last_written_sensor_ns: Some(850),
+            },
+            r#"{"t":42,"k":"event","event":"stop_tail_timeout","boundary_ns":900,"last_written_sensor_ns":850}"#,
+        ),
+        (
+            EventRecord::frame_discarded(
+                17,
+                850,
+                FrameDiscardPlace::StabilizerLookAhead,
+                FrameDiscardCause::StreamEnded,
+            ),
+            r#"{"t":42,"k":"event","event":"frame_discarded","seq":17,"sensor_ns":850,"place":"stabilizer_look_ahead","cause":"stream_ended"}"#,
         ),
         (
             EventRecord::VideoChainLeaked,
@@ -384,6 +403,27 @@ fn frame_lost_reasons_and_thermal_levels_use_frozen_names() {
         (ThermalLevel::Shutdown, "shutdown"),
     ] {
         assert_eq!(serde_json::to_value(level).unwrap(), name);
+    }
+}
+
+#[test]
+fn frame_discard_words_are_frozen() {
+    for (place, name) in [
+        (FrameDiscardPlace::StabilizerLookAhead, "stabilizer_look_ahead"),
+        (FrameDiscardPlace::ViewfinderQueue, "viewfinder_queue"),
+        (FrameDiscardPlace::VideoIntake, "video_intake"),
+    ] {
+        assert_eq!(serde_json::to_value(place).unwrap(), name);
+    }
+    for (cause, name) in [
+        (FrameDiscardCause::StreamEnded, "stream_ended"),
+        (FrameDiscardCause::StreamExchanged, "stream_exchanged"),
+        (FrameDiscardCause::FacingChanged, "facing_changed"),
+        (FrameDiscardCause::PathClosed, "path_closed"),
+        (FrameDiscardCause::PublishedLate, "published_late"),
+        (FrameDiscardCause::TimestampNotNewer, "timestamp_not_newer"),
+    ] {
+        assert_eq!(serde_json::to_value(cause).unwrap(), name);
     }
 }
 

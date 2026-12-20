@@ -42,8 +42,8 @@ pub use input::{
 pub use scalar::RecordScalar;
 pub use vocab::{
     CameraOisMode, GravityGate, GyroCoverage, OisGeometry, StabConfigReason, StabControlOp, StabDegradedReason,
-    StabGridSource, StabHorizonBehavior, StabHorizonReference, StabIngest, StabLensFacing, StabMode, StabOrientation,
-    StabOutcome, TimingFallback,
+    StabGeometrySource, StabGridSource, StabHorizonBehavior, StabHorizonReference, StabIngest, StabLensFacing,
+    StabMode, StabOrientation, StabOutcome, TimingFallback,
 };
 
 /// Горячая запись слоя `stabilization`: едет по широкой полосе приёмника значением фиксированного размера.

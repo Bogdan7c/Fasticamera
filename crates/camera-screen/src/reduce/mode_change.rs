@@ -24,6 +24,8 @@ pub(super) fn apply_mode_change(ctx: &mut Ctx<'_>) {
     if !ctx.state.mode_behaviour().has_shutter() {
         shutter::cancel_countdown(ctx.state);
     }
+    // Ручная выдержка общая для режимов: урезанное под видео-предел желаемое после смены режима устарело.
+    ctx.state.video.forget_clipped_shutter_wish();
     // Квадрат фокуса принадлежит старому кадру: на новом месте видоискателя он стоял бы не там.
     menu::hide_focus_indicator_and_release_camera_point(ctx);
     if let Some(intent) = ctx.state.framing_intent() {

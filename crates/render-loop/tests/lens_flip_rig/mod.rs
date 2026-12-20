@@ -258,6 +258,8 @@ impl VideoProbeSinkBackend for InspectingHeadlessSink {
 pub struct BullseyeImporter {
     context: GpuContext,
     entries: HashMap<i64, (SyntheticRaw16, u64)>,
+    /// Готовые картинки по размеру кадра `(ширина, высота)`: их импорт не трогает GPU.
+    prebuilt: HashMap<(u32, u32), SyntheticRaw16>,
     counters: ImportCacheCounters,
 }
 
@@ -266,9 +268,34 @@ impl BullseyeImporter {
         Self {
             context,
             entries: HashMap::new(),
+            prebuilt: HashMap::new(),
             counters: ImportCacheCounters::default(),
         }
     }
+
+    /// Картинки для размеров `sizes` собраны заранее: импорт кадра не отправляет работу на GPU (как импорт буфера камеры
+    /// на телефоне). Нужно тестам, где GPU намеренно занят: загрузка кадра разовой командой ждала бы конца нагрузки.
+    pub fn with_prebuilt_images(context: GpuContext, sizes: &[PixelSize]) -> Result<Self, CameraImportError> {
+        let mut importer = Self::new(context);
+        for size in sizes {
+            let image = bullseye_image(&importer.context, *size)?;
+            importer.prebuilt.insert((size.width, size.height), image);
+        }
+        Ok(importer)
+    }
+}
+
+/// Сюжет «мишень» размером `size`, загруженный на GPU.
+fn bullseye_image(context: &GpuContext, size: PixelSize) -> Result<SyntheticRaw16, CameraImportError> {
+    let texels: Vec<u16> = (0..size.height)
+        .flat_map(|y| {
+            (0..size.width).map(move |x| {
+                let cell = bullseye_cell(size.width, size.height, x, y);
+                bggr_sample(cell, x, y).max(BLACK_LEVEL)
+            })
+        })
+        .collect();
+    Ok(SyntheticRaw16::new(context, size.width, size.height, &texels)?)
 }
 
 fn bullseye_cell(w: u32, h: u32, x: u32, y: u32) -> CellValues {
@@ -306,17 +333,13 @@ impl CameraFrameImporter for BullseyeImporter {
             self.counters.hits += 1;
             return Ok(source.source());
         }
-        self.counters.misses += 1;
         let size = passport.stream.valid_area.size;
-        let texels: Vec<u16> = (0..size.height)
-            .flat_map(|y| {
-                (0..size.width).map(move |x| {
-                    let cell = bullseye_cell(size.width, size.height, x, y);
-                    bggr_sample(cell, x, y).max(BLACK_LEVEL)
-                })
-            })
-            .collect();
-        let source = SyntheticRaw16::new(&self.context, size.width, size.height, &texels)?;
+        if let Some(image) = self.prebuilt.get(&(size.width, size.height)) {
+            self.counters.hits += 1;
+            return Ok(image.source());
+        }
+        self.counters.misses += 1;
+        let source = bullseye_image(&self.context, size)?;
         let mosaic = source.source();
         self.entries.insert(sensor_ts, (source, submission.0));
         Ok(mosaic)

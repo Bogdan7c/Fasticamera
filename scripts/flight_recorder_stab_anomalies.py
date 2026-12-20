@@ -13,6 +13,8 @@
     stab_input_without_output   кадр подан стабилизатору, а выхода нет (потерян в look-ahead)
     stab_output_without_input   выход есть, а подачи нет
     stab_key_mismatch           у пары вход/выход с одним ``frame_id`` разный ``seq``
+    stab_key_extra_change       ключ потока приёма (``stab_input.stream``) сменился при той же камере и без остановки потока (sim-04d)
+    stab_geometry_assumed       геометрия камеры придумана, а не из профиля (``geometry.source = assumed``), по камерам (sim-04d)
 
 Допустимые «странности», которые НЕ аномалии: хвост входов без выхода в конце экземпляра и перед reset/dropped/flush
 (в пределах глубины look-ahead + запаса), выходы, чей вход старше записанного окна предыстории, скачок поправки рядом
@@ -31,6 +33,7 @@ from flight_recorder_config import Thresholds
 from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_speed_anomalies import AnomalySink
 from flight_recorder_stab import QUEUE_EMPTYING_OPS, GyroPoint, StabIndex, child, number_field, number_list
+from flight_recorder_stab_key import find_stream_key_anomalies
 
 LOSS_LABEL = " [в журнале есть потери полосы stabilization: это может быть дыра журнала, а не датчика]"
 
@@ -59,6 +62,7 @@ def find_stab_anomalies(journal: Journal, thresholds: Thresholds, sink: AnomalyS
     _lane_losses(context)
     _orphans(context)
     _key_mismatches(context)
+    find_stream_key_anomalies(journal, index.inputs, sink)  # ключ потока и источник геометрии (sim-04d)
 
 
 # ---- серии выходных кадров ----

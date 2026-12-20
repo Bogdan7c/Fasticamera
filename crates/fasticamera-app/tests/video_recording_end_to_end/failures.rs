@@ -11,7 +11,6 @@ use fasticamera::viewfinder_control::RenderControl;
 use render_loop::viewfinder::{
     EncoderLoss, EncoderLossCause, VideoProbeChainMode, VideoProbeCommandKind, VideoProbeSinkDiagnostics,
 };
-use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::thermal::ThermalStatus;
@@ -48,7 +47,6 @@ fn rig(free_bytes: u64) -> Rig {
     let clock = Arc::new(FakeClock::new(1_000_000_000));
     let recorder = ProductVideoRecorder::new(
         Arc::new(RecordingPlatformBridge(Arc::clone(&platform))),
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

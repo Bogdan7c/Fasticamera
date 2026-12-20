@@ -23,6 +23,7 @@
 //! нетронутый) и ошибка показа после принятого сабмита (GPU читал — возврат только по fence).
 
 mod acquired;
+mod camera_facing;
 mod collect;
 mod denoise;
 mod denoise_journal;
@@ -31,6 +32,7 @@ mod dual_cam_steps;
 mod encoder_attach;
 mod errors;
 mod exposure_journal;
+mod first_live_frame;
 mod frame_plans;
 mod journal_hooks;
 mod prepare;
@@ -38,6 +40,7 @@ mod processing_journal;
 mod record;
 mod release;
 mod scene;
+mod scene_overflow;
 mod scene_secondary;
 mod shutdown;
 mod slot;
@@ -49,6 +52,7 @@ mod unchanged;
 mod video_direct_steps;
 mod video_encoder_steps;
 mod video_filler_steps;
+mod video_gone_stream_stop;
 mod video_path;
 mod video_pre_isp;
 mod video_step_meter;

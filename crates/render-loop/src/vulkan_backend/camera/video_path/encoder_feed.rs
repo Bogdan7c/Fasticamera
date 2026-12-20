@@ -12,7 +12,7 @@
 //! * **Стоп:** после `request_stop(ends_at)` кадры пишутся, пока кадр с `sensor_ts >= ends_at` не ПОСТАВЛЕН в кодер
 //!   (`commit` с исходом `Queued`; кадр, не дошедший до кодера — `Busy`, нет источника, немонотонная метка, — файл не
 //!   закрывает, хвост дописывает следующий выход; естественный хвост look-ahead), затем [`EncoderFeed::is_finished`].
-//!   Стоп внутри окна паузы закрывается первым выходом, попавшим в окно. Хвост дольше [`STOP_TAIL_STALL`] —
+//!   Стоп внутри окна паузы закрывается первым выходом, попавшим в окно. Хвост дольше срока (базовые [`STOP_TAIL_STALL`] плюс задержка взгляда вперёд пути) —
 //!   `stop_tail_timeouts`, кодер отключается по сроку; без часов рендера срок стартует с первого прочитанного «сейчас».
 //! * **Пауза:** выходы с `sensor_ts` в окне `[pause.at, resume.at)` пропускаются; сдвиг возобновления действует только
 //!   с `resume.at` (кадры до паузы, ещё сидящие в look-ahead, пишутся со старым сдвигом).
@@ -29,6 +29,9 @@ use std::time::Duration;
 use camera_contract::ids::LensFacing;
 use video_contract::VideoFps;
 
+mod filler_window;
+mod stop_tail;
+
 use super::front_duplicate::{DuplicateCounters, FrontDuplicates};
 use super::sample_gap::min_copy_gap_ns;
 use super::transition_filler::{FillerSlot, TransitionFiller};
@@ -40,7 +43,9 @@ const FRONT_DOUBLING_MIN_FILE_FPS: u32 = 50;
 /// Наблюдаемый интервал источника меньше `3/2` периода файла — камера идёт на полной частоте, дубль не нужен.
 const FULL_RATE_INTERVAL_NUMERATOR: i64 = 3;
 const FULL_RATE_INTERVAL_DENOMINATOR: i64 = 2;
-/// Сколько ждать кадра границы стопа (дольше — хвост завис: кодер отключается по сроку, счётчик).
+/// Базовый срок ожидания кадра границы стопа (дольше — хвост завис: кодер отключается по сроку, счётчик). Это нижний
+/// предел: подключение кодера прибавляет к нему действующую задержку взгляда вперёд взведённого пути
+/// ([`EncoderFeed::with_stop_tail_limit`]).
 pub(in crate::vulkan_backend::camera) const STOP_TAIL_STALL: Duration = crate::viewfinder::VIDEO_STOP_TAIL_STALL;
 
 /// Выход видеоцепочки, который можно записать.
@@ -178,6 +183,9 @@ struct PendingStop {
 struct LiveAnchor {
     pts_ns: i64,
     mono_ns: i64,
+    /// Сдвиг пауз, действовавший для этого кадра: время рендера идёт и на паузе, а метки файла на ней стоят, поэтому
+    /// «сейчас» на шкале меток надо уменьшить на паузы, наступившие после якоря (см. [`EncoderFeed::due_filler`]).
+    paused_offset_ns: i64,
 }
 
 /// Владелец правил кормления одного подключения кодера (между `AttachEncoder` и отключением).
@@ -199,6 +207,8 @@ pub(in crate::vulkan_backend::camera) struct EncoderFeed {
     base_offset: PausedOffset,
     windows: Vec<PauseWindow>,
     stop: Option<PendingStop>,
+    /// Срок ожидания кадра границы стопа: базовые [`STOP_TAIL_STALL`] плюс задержка взгляда вперёд взведённого пути.
+    stop_tail_limit: Duration,
     stop_reached: bool,
     last_pts: Option<i64>,
     last_written: Option<FeedFrame>,
@@ -206,6 +216,8 @@ pub(in crate::vulkan_backend::camera) struct EncoderFeed {
     previous_source: Option<FeedFrame>,
     anchor: Option<LiveAnchor>,
     filler: TransitionFiller,
+    /// Поток камеры ушёл, пока запись стояла на паузе: окно заполнителя откроется, когда паузу снимут.
+    stream_left_during_pause: bool,
     duplicates: FrontDuplicates,
     counters: FeedCounters,
 }
@@ -225,12 +237,14 @@ impl EncoderFeed {
             base_offset: PausedOffset::ZERO,
             windows: Vec::new(),
             stop: None,
+            stop_tail_limit: STOP_TAIL_STALL,
             stop_reached: false,
             last_pts: None,
             last_written: None,
             previous_source: None,
             anchor: None,
             filler: TransitionFiller::default(),
+            stream_left_during_pause: false,
             duplicates: FrontDuplicates::default(),
             counters: FeedCounters::default(),
         }
@@ -365,12 +379,12 @@ impl EncoderFeed {
         self.stop_reached
     }
 
-    /// Хвост стопа ждёт дольше [`STOP_TAIL_STALL`]: отключаем по сроку (один раз считается).
+    /// Хвост стопа ждёт дольше срока [`Self::with_stop_tail_limit`]: отключаем по сроку (один раз считается).
     pub(in crate::vulkan_backend::camera) fn stop_tail_timed_out(&mut self, now_mono_ns: i64) -> bool {
         let Some(stop) = self.stop.filter(|_| !self.stop_reached) else {
             return false;
         };
-        let stall_ns = i64::try_from(STOP_TAIL_STALL.as_nanos()).unwrap_or(i64::MAX);
+        let stall_ns = i64::try_from(self.stop_tail_limit.as_nanos()).unwrap_or(i64::MAX);
         let Some(requested_mono_ns) = stop.requested_mono_ns else {
             // Стоп принят без часов: отсчёт срока начинается сейчас.
             self.stop = Some(PendingStop {
@@ -528,19 +542,14 @@ impl EncoderFeed {
         self.anchor = Some(LiveAnchor {
             pts_ns,
             mono_ns: now_mono_ns,
+            paused_offset_ns: frame
+                .and_then(|written| self.offset_for(written.sensor_ts_ns))
+                .map_or_else(|| self.latest_offset().as_nanos(), PausedOffset::as_nanos),
         });
     }
 
-    /// Поток камеры ушёл во время записи (переворот `back ↔ front`): начинается окно заполнителя.
-    pub(in crate::vulkan_backend::camera) fn note_stream_inactive(&mut self, now_mono_ns: i64) {
-        // Следующего кадра этой камеры не будет: слот дубля занимает заполнитель переворота.
-        self.duplicates.abandon_pending();
-        if self.anchor.is_some() && !self.stop_reached && !self.is_paused() {
-            self.filler.begin(now_mono_ns);
-        }
-    }
-
     /// Заполнитель переворота: какие слоты сетки файла пора записать (метки через период после последней; до первого живого кадра нового потока — не ближе зазора).
+    /// Принятый стоп ограничивает слоты его границей: заполнитель не пишет метки за концом файла (пункт 12в).
     pub(in crate::vulkan_backend::camera) fn due_filler(&self, now_mono_ns: i64) -> Vec<FillerSlot> {
         let (Some(anchor), Some(last_pts)) = (self.anchor, self.last_pts) else {
             return Vec::new();
@@ -548,15 +557,22 @@ impl EncoderFeed {
         if self.stop_reached || self.is_paused() {
             return Vec::new();
         }
-        // «Сейчас» на шкале меток: последняя живая метка плюс прошедшее время рендера.
-        let estimated_pts_now = anchor.pts_ns.saturating_add(now_mono_ns.saturating_sub(anchor.mono_ns));
-        self.filler.due_slots(
+        // «Сейчас» на шкале меток: последняя живая метка плюс прошедшее время рендера БЕЗ пауз, наступивших после якоря
+        // (метки файла на паузе стоят, а часы рендера идут: иначе заполнитель ушёл бы вперёд на длительность паузы, и
+        // живые кадры потом отбрасывались бы как немонотонные).
+        let paused_since_anchor_ns = self.latest_offset().as_nanos().saturating_sub(anchor.paused_offset_ns);
+        let estimated_pts_now = anchor
+            .pts_ns
+            .saturating_add(now_mono_ns.saturating_sub(anchor.mono_ns))
+            .saturating_sub(paused_since_anchor_ns);
+        let slots = self.filler.due_slots(
             last_pts,
             estimated_pts_now,
             self.period_ns,
             min_copy_gap_ns(self.period_ns),
-            now_mono_ns,
-        )
+            self.recording_clock_ns(now_mono_ns),
+        );
+        self.within_stop_boundary(slots)
     }
 
     /// Подключение случилось позже запрошенной границы старта: выходы цепочки до подключения кодера уже ушли на
@@ -582,7 +598,7 @@ impl EncoderFeed {
     /// Пришёл первый кадр новой камеры: заполнитель дописывает все слоты, отстоящие от его метки не меньше зазора.
     /// `true` — граница объявлена сейчас (заполнителю есть что дописывать до этого кадра).
     pub(in crate::vulkan_backend::camera) fn announce_first_live_frame(&mut self, frame: FeedFrame) -> bool {
-        if !self.filler.is_open() || self.filler.has_live_bound() {
+        if !self.filler_awaits_first_live_frame() {
             return false;
         }
         let Some(offset) = self.offset_for(frame.sensor_ts_ns) else {
@@ -679,10 +695,11 @@ impl EncoderFeed {
         if self.resumed_since_last_write() {
             return NonMonotonicCause::Resume;
         }
+        // `Flip` — только когда сторона камеры сменилась. Тап на холодный объектив ТОЙ ЖЕ стороны и тёплый обмен камер
+        // той же стороны — `LensSwitch`, даже если заполнитель перехода уже занял слоты сетки: заполнитель нужен любому
+        // холодному зазору, но переворотом такой зазор не становится.
         match self.last_written {
             Some(previous) if previous.facing != frame.facing => NonMonotonicCause::Flip,
-            // Заполнитель переворота мог занять слоты сетки раньше первого кадра новой камеры.
-            _ if self.filler.was_used_since_live() => NonMonotonicCause::Flip,
             _ => NonMonotonicCause::LensSwitch,
         }
     }
@@ -716,6 +733,14 @@ impl EncoderFeed {
 #[cfg(test)]
 #[path = "encoder_feed_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "encoder_feed_cause_tests.rs"]
+mod cause_tests;
+
+#[cfg(test)]
+#[path = "encoder_feed_stop_tail_tests.rs"]
+mod stop_tail_tests;
 
 #[cfg(test)]
 #[path = "encoder_feed_sample_gap_tests.rs"]

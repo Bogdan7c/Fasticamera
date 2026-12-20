@@ -6,23 +6,20 @@
 //! * бесшовной очередью [`LookAheadQueue`] на `RawFrameLease` без единой копии кадра на CPU;
 //! * переводом выходных [`WarpGrid`] в GPU-буферы [`VideoWarpGrid`] и публикацией активного
 //!   снимка в [`ActiveWarpGridSlot`] для точной обратной проекции тап-фокуса;
-//! * нулевой утечкой лизингов при сбросе (хвост записи D1 дописывают естественные кадры, `flush` не нужен).
+//! * нулевой утечкой лизингов при сбросе (хвост записи D1 дописывают естественные кадры; `flush` не подключён: кадры
+//!   окна, которые сброс выбрасывает, НЕ довыдаются, а называются в журнале `frame_discarded`, решение владельца sim-04d).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use ash::vk;
-use camera_contract::frame_passport::{FrameCaptureMeta, FrameSequence, RawFramePassport};
+use camera_contract::frame_passport::{FrameCaptureMeta, FrameSequence, RawFramePassport, StreamPassport};
 use camera_contract::geometry::{PixelRect, PixelSize};
 use camera_contract::ids::{CameraId, LensFacing};
 use camera_contract::lens_echo::LensResultEcho;
 use camera_contract::lens_shading::ValidAreaOnSensor;
-use camera_motion::{
-    BufferPoint, CameraGeometry, CameraGeometrySpec, ClockOffset, DeviceMotionProfile, FrameTiming, GyroAxes,
-    OpticalStabilization, StreamEpoch, StreamGeometryFacts, StreamKey, TargetToReference,
-};
+use camera_motion::{CameraGeometry, DeviceMotionProfile, FrameTiming, StreamEpoch, StreamKey, TargetToReference};
 use frame_journal::record::{StabConfigReason, StabControlOp, StabIngest, StabilizationCause};
-use isp_vulkan::quality::StreamGeneration;
 use isp_vulkan::video::VideoWarpGrid;
 use raw_frame_stream::RawFrameLease;
 use shell_contract::clock::BoottimeNanos;
@@ -30,28 +27,39 @@ use shell_contract::gravity::{GravityReading, GravitySample, GravitySubscription
 use shell_contract::motion::{GyroSubscription, MotionRing, MotionSource};
 use video_contract::{HorizonBehavior, StabilizationMode, StabilizationSettings};
 use video_stabilization::{
-    FrameStabilizationInput, FramingPolicy, OisCompensationMode, ProcessingFieldRequest, StabilizerConfig,
-    StabilizerConfigSpec, StabilizerOutput, VideoOrientationHint, VideoStabilizer, WarpGrid,
+    FrameStabilizationInput, FramingPolicy, ProcessingFieldRequest, StabilizerConfig, StabilizerConfigSpec,
+    StabilizerOutput, VideoOrientationHint, VideoStabilizer, WarpGrid,
 };
 
+use self::geometry_source::AssumedGeometryWatch;
+// Тесты модуля берут `OisCompensationMode` через `use super::*`.
+use self::ingest_stream::IngestStreamTracker;
 use self::journal_hooks::PushedFrame;
 use self::journal_tape::{FrameKey, OutputFacts, OutputOutcome, StabilizerJournalTape, degraded_cause_of};
+use self::plan_restart::PlanRestartTracker;
 use self::sensor_start::{MotionSourceStart, gyro_request, start_gravity, start_gyro, warn_if_start_state_changed};
 use self::timing_memory::StreamTimingMemory;
 use super::journal::stabilization::{SharedGyroCursor, StabilizerInstance};
-use super::look_ahead::{LookAheadQueue, ReleasableLease};
+use super::look_ahead::{LookAheadQueue, QueuedFrameKey, ReleasableLease};
 use super::pipelines::video_chain::VideoChainSpec;
 use crate::viewfinder::stabilizer_health::{SensorStartState, StabilizerHealthDiagnostics};
 use crate::viewfinder::{ActiveWarpGridSlot, ActiveWarpSnapshot, VideoHorizonFacts, VideoStabilizationAttachConfig};
+#[cfg(test)]
+use video_stabilization::OisCompensationMode;
 
+mod discards;
+mod geometry_source;
 mod ingest_gates;
+mod ingest_stream;
 mod journal_hooks;
 mod journal_tape;
 mod orientation_control;
+mod plan_restart;
 mod scene_start;
 mod sensor_start;
 mod timing_memory;
 
+pub(in crate::vulkan_backend::camera) use self::ingest_stream::IngestEpoch;
 pub(in crate::vulkan_backend::camera) use self::journal_tape::GyroSamplesJournaling;
 pub(in crate::vulkan_backend::camera) use self::orientation_control::LiveOrientationOutcome;
 
@@ -64,7 +72,9 @@ const GYRO_LOOKAHEAD_MARGIN_NS: i64 = 40_000_000;
 #[derive(Debug, Clone)]
 pub(in crate::vulkan_backend::camera) struct StabilizerFrameMeta {
     pub camera: CameraId,
-    pub stream_generation: StreamGeneration,
+    /// Паспорт потока кадра: по нему стабилизатор опознаёт смену потока НА ПРИЁМЕ (тот же `Arc` — тот же поток), а не
+    /// по номеру поколения выдачи сессии (тот растёт на выдаче, на глубину окна позже; см. `ingest_stream`).
+    pub stream: Arc<StreamPassport>,
     pub valid_area: PixelRect,
     pub sensor_area: ValidAreaOnSensor,
     pub sensor_orientation: camera_contract::geometry::SensorOrientation,
@@ -88,10 +98,12 @@ pub(in crate::vulkan_backend::camera) struct StabilizerFrameMeta {
 }
 
 impl StabilizerFrameMeta {
-    /// Собирает описание кадра из паспорта живого [`RawFrameLease`].
+    /// Собирает описание кадра из паспорта живого [`RawFrameLease`]. Сторону камеры `lens_facing` определяет вызывающий
+    /// (каталог объективов сессии): паспорт её не несёт, а угадывание по идентификатору камеры на другом телефоне
+    /// ошибётся.
     pub(in crate::vulkan_backend::camera) fn from_passport(
         passport: &RawFramePassport,
-        stream_generation: StreamGeneration,
+        lens_facing: LensFacing,
         screen_crop_rect: PixelRect,
         target_extent: vk::Extent2D,
         plan_source_crop: Option<PixelRect>,
@@ -104,17 +116,13 @@ impl StabilizerFrameMeta {
             ),
             FrameCaptureMeta::Missing { .. } => (None, None, LensResultEcho::UNREPORTED),
         };
-        let facing = match passport.stream.camera.as_str() {
-            "1" => LensFacing::Front,
-            _ => LensFacing::Back,
-        };
         Self {
             camera: passport.stream.camera.clone(),
-            stream_generation,
+            stream: Arc::clone(&passport.stream),
             valid_area: passport.stream.valid_area,
             sensor_area: passport.stream.sensor_area,
             sensor_orientation: passport.stream.sensor_orientation,
-            lens_facing: facing,
+            lens_facing,
             sensor_timestamp: passport.sensor_timestamp,
             sequence: passport.sequence,
             lens_echo,
@@ -189,6 +197,12 @@ pub(in crate::vulkan_backend::camera) struct StabilizerCore<L: ReleasableLease> 
     injected_rejection: Option<journal_tape_tests::InjectedRejection>,
     health: StabilizerHealthDiagnostics,
     timing_memory: StreamTimingMemory,
+    /// Опознание потока на приёме кадра: эпоха ключа потока стабилизатора, памяти времени и записи `stab_input`.
+    ingest_stream: IngestStreamTracker,
+    /// Направление камеры последнего поданного кадра: по нему ядро знает, что стабилизатор начнёт план заново.
+    plan_restart: PlanRestartTracker,
+    /// Какие камеры уже получили предупреждение о придуманной геометрии (одно на камеру).
+    assumed_geometry_watch: AssumedGeometryWatch,
     frame_crops: std::collections::VecDeque<(u64, PixelRect, PixelSize)>,
     /// Сколько окон кадров помнить: глубина look-ahead этого взвода + запас на кадры в полёте.
     crop_history_capacity: usize,
@@ -305,6 +319,9 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             injected_rejection: None,
             health,
             timing_memory: StreamTimingMemory::default(),
+            ingest_stream: IngestStreamTracker::default(),
+            plan_restart: PlanRestartTracker::default(),
+            assumed_geometry_watch: AssumedGeometryWatch::default(),
             frame_crops: std::collections::VecDeque::with_capacity(crop_history_capacity),
             orientation_book: orientation_control::OrientationBook::default(),
         })
@@ -419,9 +436,11 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         // Один вопрос к журналу на кадр: дальше весь кадр работает по этому снимку (слой выключен — ноль работы).
         self.tape.begin_frame();
         let key = FrameKey::of(meta);
+        // Поток опознаётся здесь, на приёме: одна эпоха на ключ потока стабилизатора, память времени и запись журнала.
+        let epoch = self.ingest_stream.observe(&meta.stream);
 
-        let Some(geometry) = self.geometry_for(meta) else {
-            self.note_rejected_input(StabIngest::NoGeometry, frame_id, meta, None, None);
+        let Some(resolved_geometry) = self.geometry_for(meta) else {
+            self.note_rejected_input(StabIngest::NoGeometry, frame_id, meta, epoch, None, None);
             self.note_degraded_frame(StabilizationCause::NoGeometry, Some(key));
             return StabilizeIngest::Ready {
                 lease,
@@ -429,8 +448,11 @@ impl<L: ReleasableLease> StabilizerCore<L> {
                 horizon: None,
             };
         };
+        // Придуманная геометрия считается в здоровье и называется в логе (раз на камеру); сам расчёт не меняется.
+        self.note_geometry_source(meta, &resolved_geometry);
+        let geometry = resolved_geometry.geometry;
         // Недостающие выдержку/перекос берём из памяти ТОГО ЖЕ потока, а не подставляем 8 мс и ноль.
-        let resolved_timing = self.timing_memory.resolve(meta);
+        let resolved_timing = self.timing_memory.resolve(meta, epoch);
         if resolved_timing.used_fallback {
             self.health.note_frame_with_fallback_metadata();
         }
@@ -439,7 +461,8 @@ impl<L: ReleasableLease> StabilizerCore<L> {
                 StabIngest::BadTiming,
                 frame_id,
                 meta,
-                Some(&geometry),
+                epoch,
+                Some(&resolved_geometry),
                 Some(resolved_timing),
             );
             self.note_degraded_frame(StabilizationCause::BadTiming, Some(key));
@@ -467,7 +490,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             frame_id,
             stream: StreamKey {
                 camera: meta.camera.clone(),
-                epoch: StreamEpoch(meta.stream_generation.0),
+                epoch: StreamEpoch(epoch.0),
             },
             geometry,
             valid_area: meta.valid_area,
@@ -478,7 +501,10 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             lens_facing: Some(meta.lens_facing),
         };
 
-        self.queue.push(frame_id, lease);
+        // Смена направления камеры: стабилизатор начнёт план заново, кадры окна уже не выйдут — отпускаем и называем их.
+        self.release_frames_before_plan_restart(meta.lens_facing);
+        let evicted = self.queue.push(frame_id, lease);
+        self.report_evicted_frames(&evicted);
         self.push_crop_meta(frame_id, meta.screen_crop_rect, meta.sensor_area.active_array);
         self.tape.remember_frame(frame_id, key);
 
@@ -487,7 +513,8 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         let pushed = PushedFrame {
             frame_id,
             meta,
-            geometry: &geometry,
+            epoch,
+            geometry: &resolved_geometry,
             timing: &timing,
             output_extent,
             gravity: gravity_sample,
@@ -502,10 +529,15 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             && self.stabilizer.config().horizon_behavior() != HorizonBehavior::Disabled
     }
 
-    /// Немедленно отпускает все удержанные лизинги при обрыве потока или аварийном завершении сессии.
-    pub(in crate::vulkan_backend::camera) fn abort_and_release(&mut self) -> u64 {
+    /// Немедленно отпускает все удержанные лизинги при обрыве потока или аварийном завершении сессии. Отдаёт ключи
+    /// отпущенных кадров: они никогда не станут выходами цепочки, и называет их вызывающий (он знает причину:
+    /// поток ушёл или путь закрыт).
+    pub(in crate::vulkan_backend::camera) fn abort_and_release(&mut self) -> Vec<QueuedFrameKey> {
         self.tape.note_control(StabControlOp::Reset, None, self.next_frame_id);
         self.tape.forget_frames();
+        // Поток ушёл: следующий кадр начнёт новую эпоху приёма (номер не обнуляется: ключ не повторится).
+        self.ingest_stream.forget_stream();
+        self.plan_restart.forget();
         self.stabilizer.reset();
         self.frame_crops.clear();
         self.active_warp_slot.clear();
@@ -592,9 +624,11 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         if let OutputOutcome::Degraded(reason) = &outcome {
             self.note_degraded_frame(degraded_cause_of(reason), output_key);
         }
-        let Some(lease) = self.queue.pop_by_id(sf.frame_id) else {
+        let Some(popped) = self.queue.pop_by_id(sf.frame_id) else {
             return StabilizeIngest::Buffering;
         };
+        self.report_orphaned_frames(&popped.orphaned);
+        let lease = popped.lease;
         // Два разных признака одного кадра: сетка упёрлась в границу кадра (пока смещение границы не вернулось) и
         // выравнивание горизонта упёрлось в предел угла. Один кадр может нести оба.
         if sf.warp_grid.is_boundary_clamped() {
@@ -652,40 +686,6 @@ fn read_latest_gravity(sub: Option<&GravitySubscription>) -> Option<GravitySampl
     }
 }
 
-fn resolve_camera_geometry(
-    profile: Option<&DeviceMotionProfile>,
-    meta: &StabilizerFrameMeta,
-    ois_mode: OisCompensationMode,
-) -> Option<CameraGeometry> {
-    if let Some(profile) = profile {
-        let facts = StreamGeometryFacts {
-            sensor_orientation: meta.sensor_orientation,
-            valid_area: meta.valid_area,
-            sensor_area: meta.sensor_area,
-        };
-        if let Ok(geom) = profile.geometry_for(meta.camera.as_str(), &facts) {
-            return Some(geom);
-        }
-    }
-    let w = f64::from(meta.valid_area.size.width.max(2));
-    let h = f64::from(meta.valid_area.size.height.max(2));
-    let stabilization = match ois_mode {
-        OisCompensationMode::PureGyro => OpticalStabilization::Absent,
-        OisCompensationMode::HybridWithOis => OpticalStabilization::ActiveUnreported,
-    };
-    CameraGeometry::new(CameraGeometrySpec {
-        focal_px: (w * 0.85).max(100.0),
-        principal_point: BufferPoint::new(
-            f64::from(meta.valid_area.left) + w * 0.5,
-            f64::from(meta.valid_area.top) + h * 0.5,
-        ),
-        gyro_axes: GyroAxes::derived(meta.sensor_orientation, meta.lens_facing),
-        stabilization,
-        clock_offset: ClockOffset::ZERO,
-    })
-    .ok()
-}
-
 /// Переводит нейтральный [`WarpGrid`] из `video-stabilization` в GPU-буфер [`VideoWarpGrid`].
 pub(in crate::vulkan_backend::camera) fn convert_warp_grid(grid: &WarpGrid) -> Result<VideoWarpGrid, String> {
     let cols = u32::try_from(grid.cols()).map_err(|_| "переполнение cols сетки варпа".to_owned())?;
@@ -703,6 +703,8 @@ pub(in crate::vulkan_backend::camera) fn convert_warp_grid(grid: &WarpGrid) -> R
         .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+mod discard_tests;
 #[cfg(test)]
 mod health_tests;
 #[cfg(test)]

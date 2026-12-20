@@ -15,7 +15,6 @@ use fasticamera::viewfinder_control::RenderControl;
 use render_loop::viewfinder::VideoProbeChainMode;
 use settings_contract::LockCameraSetting;
 use shell_contract::clock::MonotonicNanos;
-use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
 use video_contract::{
@@ -37,7 +36,6 @@ fn lock_camera_on_blocks_rear_lens_switch_allows_flip_and_unlocks_on_stop() {
 
     let mut recorder = ProductVideoRecorder::new(
         bridge,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

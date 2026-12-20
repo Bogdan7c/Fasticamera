@@ -32,8 +32,11 @@ impl ReleasableLease for TrackedLease {
         self.released_unused.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn sensor_timestamp_ns(&self) -> i64 {
-        i64::try_from(self.frame_seq).unwrap_or(i64::MAX)
+    fn frame_key(&self) -> QueuedFrameKey {
+        QueuedFrameKey {
+            seq: self.frame_seq,
+            sensor_ns: i64::try_from(self.frame_seq).unwrap_or(i64::MAX),
+        }
     }
 }
 
@@ -45,10 +48,52 @@ impl Drop for TrackedLease {
     }
 }
 
+/// Паспорт потока камеры «2», общий для всех кадров `meta_at`: стабилизатор опознаёт поток по `Arc`, и кадры одной
+/// камеры обязаны нести один и тот же. Другой поток (`new_test_stream`) — другой `Arc`.
+pub(super) fn shared_test_stream() -> Arc<StreamPassport> {
+    static STREAM: std::sync::OnceLock<Arc<StreamPassport>> = std::sync::OnceLock::new();
+    Arc::clone(STREAM.get_or_init(new_test_stream))
+}
+
+/// Новый паспорт потока камеры «2» (новый `Arc`: для стабилизатора это другой поток).
+pub(super) fn new_test_stream() -> Arc<StreamPassport> {
+    use camera_contract::capabilities::{LensShading, SensorLevels, VendorProcessingFlags};
+    use camera_contract::fixtures::camera_id;
+    use camera_contract::raw_format::{CfaLayout, MosaicKind, MosaicPattern, RawFormat};
+    use camera_contract::stream::{FrameRateMechanism, ReadoutAspect, TargetFrameRate};
+    let size = PixelSize::new(4096, 3072);
+    Arc::new(StreamPassport {
+        camera: camera_id("2"),
+        raw_format: RawFormat::Raw10,
+        buffer_size: size,
+        readout: ReadoutAspect::FourByThree,
+        valid_area: PixelRect { left: 0, top: 0, size },
+        sensor_area: ValidAreaOnSensor::whole_active_array(size),
+        lens_shading: camera_contract::lens_shading::LensShadingCalibrationState::NotCalibrated(
+            camera_contract::lens_shading::NotCalibratedReason::NoCalibrationForCamera,
+        ),
+        mosaic: MosaicPattern {
+            kind: MosaicKind::Bayer,
+            layout: CfaLayout::Rggb,
+        },
+        static_levels: SensorLevels {
+            black_level_pattern: [64, 64, 64, 64],
+            white_level: 1023,
+        },
+        vendor_processing: VendorProcessingFlags {
+            lens_shading: LensShading::AppliedByVendor,
+        },
+        sensor_orientation: SensorOrientation::Degrees90,
+        frame_rate: TargetFrameRate::new(60).expect("60 к/с"),
+        frame_rate_mechanism: FrameRateMechanism::HalDefault,
+        color_calibration: Vec::new(),
+    })
+}
+
 pub(super) fn meta_at(ts_ns: i64) -> StabilizerFrameMeta {
     StabilizerFrameMeta {
         camera: CameraId::new("2").expect("cam2"),
-        stream_generation: StreamGeneration(1),
+        stream: shared_test_stream(),
         valid_area: PixelRect {
             left: 0,
             top: 0,
@@ -155,7 +200,12 @@ fn buffers_five_frames_emits_in_fifo_and_releases_window_without_leaks() {
 
     // Снятие взвода (D1: хвост записи дописывается естественными кадрами, принудительного `flush` нет)
     // возвращает удержанные 5 кадров камере нетронутыми, без утечек.
-    assert_eq!(runtime.abort_and_release(), 5);
+    let released: Vec<u64> = runtime.abort_and_release().iter().map(|frame| frame.seq).collect();
+    assert_eq!(
+        released,
+        vec![3, 4, 5, 6, 7],
+        "сброс называет каждый удержанный кадр по порядку"
+    );
     assert_eq!(runtime.diagnostics().buffered_frames, 0);
     assert!(
         warp_slot.snapshot().is_none(),
@@ -208,7 +258,8 @@ fn look_ahead_3_buffers_three_frames_and_releases_three_on_abort() {
         }
     }
     assert_eq!(runtime.diagnostics().buffered_frames, 3);
-    assert_eq!(runtime.abort_and_release(), 3);
+    let released: Vec<u64> = runtime.abort_and_release().iter().map(|frame| frame.seq).collect();
+    assert_eq!(released, vec![2, 3, 4]);
     assert_eq!(rendered.load(Ordering::Relaxed), 2);
     assert_eq!(unused.load(Ordering::Relaxed), 3);
 }
@@ -241,7 +292,7 @@ fn abort_releases_all_buffered_leases_without_leaks() {
         ));
     }
     let released_count = runtime.abort_and_release();
-    assert_eq!(released_count, 4);
+    assert_eq!(released_count.len(), 4);
     assert_eq!(unused.load(Ordering::Relaxed), 4);
     assert_eq!(rendered.load(Ordering::Relaxed), 0);
     assert!(warp_slot.snapshot().is_none());
@@ -300,7 +351,7 @@ fn shares_existing_denoise_gyro_ring_without_starting_second_subscription() {
     }
     assert_eq!(runtime.diagnostics().degraded_frames, 0);
     assert_eq!(
-        runtime.abort_and_release(),
+        runtime.abort_and_release().len(),
         5,
         "окно look-ahead удержано до снятия взвода"
     );

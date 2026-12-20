@@ -147,7 +147,6 @@ impl ScreenStand {
 
         let mut recorder = ProductVideoRecorder::new(
             Arc::new(RecordingPlatformBridge(Arc::clone(&platform))),
-            Arc::clone(&platform) as Arc<dyn shell_contract::commands::ShellCommands>,
             Arc::clone(&platform) as Arc<dyn shell_contract::haptics::HapticsService>,
             Arc::new(SilentShutterSound::default()),
             Arc::clone(&render) as Arc<dyn fasticamera::viewfinder_control::RenderControl>,

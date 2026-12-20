@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use super::bounded::{BoundedSeq, InlineText};
 use super::error::StabRecordError;
-use super::vocab::{CameraOisMode, GravityGate, GyroCoverage, OisGeometry, StabIngest, StabLensFacing, TimingFallback};
+use super::vocab::{
+    CameraOisMode, GravityGate, GyroCoverage, OisGeometry, StabGeometrySource, StabIngest, StabLensFacing,
+    TimingFallback,
+};
 
 /// Сколько слов долгой памяти стабилизатора помещается в запись (`memory.w`).
 pub const STAB_MEMORY_WORDS: usize = 32;
@@ -65,6 +68,9 @@ pub struct StabGeometry {
     pub ois: OisGeometry,
     /// Поправка часов гироскопа к меткам кадров, нс.
     pub clock_offset_ns: i64,
+    /// Откуда геометрия: из профиля или придумана. Нет поля — журнал старше sim-04d, источник неизвестен.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<StabGeometrySource>,
 }
 
 /// Показание гравитации ровно в том виде, как оно передано стабилизатору.

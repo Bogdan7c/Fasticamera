@@ -15,6 +15,7 @@ use shell_contract::sync_fence::GpuWaitFence;
 
 use super::camera_loss_watch::CameraLossWatch;
 use super::deferred::Deferred;
+use super::discard::discard_cause_of;
 use super::lossless::{LosslessQueues, StreamInterruptionCause};
 use super::standby::StandbyEpochs;
 use super::viewfinder_cell::{PrimingAfterFlush, ViewfinderCell};
@@ -220,7 +221,9 @@ impl HubState {
         for _ in self.buffered_results.drain(..) {
             StreamAccounting::bump(&self.accounting.results_unpaired);
         }
-        self.viewfinder.flush_with(priming, &self.accounting, deferred);
+        // Кадры очереди, которые рендер не забрал, называются в журнале по той же причине, что и прерывание потока.
+        self.viewfinder
+            .flush_with(priming, discard_cause_of(cause), &self.accounting, deferred);
         for lease in self.ring.drain(..) {
             deferred.release_unused_later(lease);
         }

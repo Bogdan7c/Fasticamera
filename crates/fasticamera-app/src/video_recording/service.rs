@@ -16,7 +16,6 @@ use render_loop::thread::RenderStatus;
 use render_loop::viewfinder::{PausedOffset, RecordBoundary, VideoProbeCommand, VideoViewAssistMode};
 use settings_contract::{LockCameraSetting, VideoRecordSoundSetting};
 use shell_contract::audio_capture::AudioCaptureService;
-use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::saf_storage::SafStorageService;
 use shell_contract::still_media::ShutterSoundService;
@@ -38,6 +37,7 @@ use frame_journal::record::{ActionRecord, EventRecord};
 use super::arming::{ArmOutcome, ArmingTiming, DisarmOutcome, VideoArmFailure, VideoArming};
 use super::arming_plan::{ArmLifetime, VideoArmRequest};
 use super::audio_pipeline::AudioPipelineSummary;
+use super::camera_frames_watch::{CameraFramesWatch, FileWriting, VideoRecordingConfig};
 use super::encoder_loss_watch::{EncoderLossWatch, reason_after_detach, stop_reason_for_loss};
 use super::encoder_port::{ShellLifecycleGuard, ShellVideoEncoderPort};
 use super::journal_labels::stop_reason_label;
@@ -103,6 +103,8 @@ pub struct ProductVideoRecorder {
     pub(super) live_orientation: super::live_orientation::LiveOrientationTracker,
     /// Надзор за потерей кодера рендером: включён с подключения кодера до стопа.
     pub(super) loss_watch: EncoderLossWatch,
+    /// Надзор за кадрами камеры: камера, замолчавшая посреди записи, останавливает её с причиной.
+    pub(super) frames_watch: CameraFramesWatch,
     /// Часы `CLOCK_BOOTTIME` (те же, что у координатора): границы записи/паузы в метках сенсора.
     pub(super) clock: Arc<dyn video_output::ClockPort>,
     /// Журнал записи («чёрный ящик»): начало при старте, действия на границах, конец после закрытия файла.
@@ -113,14 +115,13 @@ pub struct ProductVideoRecorder {
 impl ProductVideoRecorder {
     pub fn new(
         recorder_service: Arc<dyn VideoRecorderService>,
-        commands: Arc<dyn ShellCommands>,
         haptics: Arc<dyn HapticsService>,
         shutter_sound: Arc<dyn ShutterSoundService>,
         render: Arc<dyn RenderControl>,
         clock: Arc<dyn video_output::ClockPort>,
     ) -> Self {
         let encoder_port = Arc::new(ShellVideoEncoderPort::new(Arc::clone(&recorder_service)));
-        let guard = Arc::new(ShellLifecycleGuard::new(recorder_service, commands, haptics));
+        let guard = Arc::new(ShellLifecycleGuard::new(recorder_service, haptics));
         let coordinator = VideoRecordingCoordinator::new(
             Arc::clone(&encoder_port) as Arc<dyn VideoEncoderPort>,
             Arc::clone(&clock),
@@ -144,9 +145,17 @@ impl ProductVideoRecorder {
             active_orientation_degrees: 0,
             live_orientation: Default::default(),
             loss_watch: EncoderLossWatch::default(),
+            frames_watch: CameraFramesWatch::new(VideoRecordingConfig::default()),
             clock,
             journal: RecordingJournal::off(),
         }
+    }
+
+    /// Задаёт сроки надзора за записью из конфига запуска (`camera.video_recording`).
+    #[must_use]
+    pub fn with_recording_config(mut self, config: VideoRecordingConfig) -> Self {
+        self.frames_watch = CameraFramesWatch::new(config);
+        self
     }
 
     /// Подключает журнал записи («чёрный ящик»). Тот же журнал получает порт кодера (флаг «писать пакеты»).
@@ -515,6 +524,15 @@ impl ProductVideoRecorder {
             if let Some(reason) = self.loss_watch.loss_since_attach(&vf.video_probe) {
                 return CoordinatorAction::NeedFinalize(reason);
             }
+            let writing = match self.coordinator.recording_state() {
+                RecordingState::Paused => FileWriting::Paused,
+                _ => FileWriting::Running,
+            };
+            let now = self.clock.now_boottime();
+            if let Some(reason) = self.frames_watch.check(now, vf.counters.frames_processed, writing) {
+                tracing::error!(target: LOG_TARGET, ?reason, "запись останавливается: камера перестала отдавать кадры");
+                return CoordinatorAction::NeedFinalize(reason);
+            }
         }
         if let Some(interrupt_reason) = self.interrupt_signal.take() {
             return CoordinatorAction::NeedFinalize(interrupt_reason);
@@ -533,6 +551,7 @@ impl ProductVideoRecorder {
         timeout: Duration,
     ) -> Result<VideoStopOutcome, String> {
         self.loss_watch.end();
+        self.frames_watch.end();
         let lost_at_detach = self.detach_encoder_and_wait(render_status_source);
         let reason = reason_after_detach(reason, lost_at_detach);
         self.active_extent = None;

@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from flight_recorder_config import Thresholds
+from flight_recorder_frame_fate import fate_section_of_frame, render_fate_lines
 from flight_recorder_log import Journal, int_field
 from flight_recorder_scene_switch import describe_unanswered_frame
 from flight_recorder_timeline import (
@@ -135,6 +136,7 @@ def _describe_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds
         "video_step_gpu": frame.video_step_gpus,
         "encoder_submit": frame.submits,
         "muxer_packet": [] if submit is None else timeline.packets_of_submit.get(id(submit), []),
+        "fate": fate_section_of_frame(journal, frame.seq, frame.sensor_ns),
         "screen": [_tick_with_present(timeline, census, tick) for tick in frame.shown_ticks],
         "shader_summary": _summary_digests(frame.shader_summaries, result["warnings"]),
         "speed_encoder": None
@@ -238,6 +240,7 @@ def render_at_text(result: dict, journal: Journal) -> str:
             lines.append("  video_step: " + _brief(step, ("slot", "route", "wait_ns", "cpu_ns", "outcome")))
         for gpu in records["video_step_gpu"]:
             lines.append("  video_step_gpu: " + _brief(gpu, ("slot", "gpu_total_ns", "denoise_align_ns", "isp_warp_ns", "encoder_compose_ns")))
+        lines.extend(render_fate_lines(records.get("fate")))
         for entry in records["screen"]:
             tick, presented = entry["tick"], entry["presented"]
             text = f"  экран: тик {tick.get('tick')} {tick.get('outcome')} present_id={tick.get('present_id')}"

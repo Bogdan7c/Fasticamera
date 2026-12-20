@@ -175,7 +175,7 @@ impl EncoderSession {
         stats: &mut ViewfinderStats,
     ) {
         self.note_camera_lost(evicted.camera_lost_before, stats);
-        if self.failed || self.feed.is_finished() || !self.feed.recording_includes(evicted.sensor_timestamp_ns) {
+        if !self.owes_file_frame(evicted.sensor_timestamp_ns) {
             stats.video_probe_mut().note_queue_overflow_outside_recording();
             return;
         }
@@ -194,6 +194,12 @@ impl EncoderSession {
                 .journal()
                 .frame_lost(FrameLoss::new(journal_reason).with_sensor_ns(evicted.sensor_timestamp_ns));
         }
+    }
+
+    /// Причитается ли файлу кадр с меткой сенсора `sensor_ts`: кодер жив, файл не закрыт и метка лежит внутри записи
+    /// (не до старта, не после границы стопа, не в паузе). Кадр, который файлу не причитался, потерей файла не считается.
+    pub(in crate::vulkan_backend::camera) fn owes_file_frame(&self, sensor_ts: i64) -> bool {
+        !self.failed && !self.feed.is_finished() && self.feed.recording_includes(sensor_ts)
     }
 
     /// Потери камеры перед кадром (кроме самого первого после подключения) — в события пропусков.

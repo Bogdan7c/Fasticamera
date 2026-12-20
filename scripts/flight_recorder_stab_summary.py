@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from flight_recorder_log import Journal, str_field
 from flight_recorder_stab import STAB_KINDS, STAB_LAYER_NAME, StabIndex, child
+from flight_recorder_stab_key import render_stream_key_lines, stream_key_summary
 
 
 def _count(values: list[str | None]) -> dict[str, int]:
@@ -59,6 +60,7 @@ def stab_summary(journal: Journal) -> dict:
         "degraded_events": _count([str_field(event, "cause") for event in index.degraded_events]),
         "lane_records_lost": index.lane_records_lost,
         "unreadable_records": index.unreadable_records,
+        "stream_keys": stream_key_summary(index.inputs, journal),
         "full_grid_header": journal.header.get("stab_full_grid"),
         "grid_boundary_flag_frames": sum(1 for frame in index.frames if frame.get("grid_boundary_flag") is True),
         "fallback_grid_frames": sum(1 for frame in index.frames if frame.get("grid_source") == "fallback_identity"),
@@ -92,6 +94,7 @@ def render_stab_lines(section: dict) -> list[str]:
         f"подача: {_format(section['ingest'])}; покрытие гироскопом: {_format(section['push_coverage'])}",
         f"  потеряно записей полосы слоя: {section['lane_records_lost']}",
     ]
+    lines.extend(render_stream_key_lines(section["stream_keys"]))
     lines.extend(_legacy_lines(section["legacy_counters"]))
     if section["unreadable_records"]:
         lines.append(f"  записей слоя без ключей или с битыми массивами: {section['unreadable_records']} (пропущены)")

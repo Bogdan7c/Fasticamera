@@ -8,6 +8,7 @@ from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_scene_switch import render_scene_with_streams_lines, scene_summary_with_streams
 from flight_recorder_config import Thresholds
 from flight_recorder_denoise_summary import denoise_summary, render_denoise_lines
+from flight_recorder_discard import discard_summary, render_discard_lines
 from flight_recorder_exposure_summary import render_three_a_lines, three_a_summary
 from flight_recorder_speed_summary import render_speed_power_lines, speed_power_summary
 from flight_recorder_stab_summary import render_stab_lines, stab_summary
@@ -147,6 +148,7 @@ def build_summary(
         "denoise": denoise_summary(journal, thresholds, denoiser_report),
         "three_a": three_a_summary(journal, thresholds, three_a_report, compare=compare_three_a),
         "events": _name_counts(journal, "event", "event"),
+        "frame_discarded": discard_summary(journal),
         "actions": _name_counts(journal, "action", "action"),
         "scene": scene_summary_with_streams(journal),  # только у журнала сцены (схема 2); у видео — None
     }
@@ -210,6 +212,7 @@ def render_summary_text(summary: dict) -> str:
         f"Сетка зон сводок: {header['summary_grid'] or 'н/д (в заголовке нет)'}; "
         f"сводки шейдеров по стадиям: {_format_counts(summary['shader_summaries'])}",
         f"События: {_format_counts(summary['events'])}",
+        *render_discard_lines(summary["frame_discarded"]),
         f"Действия: {_format_counts(summary['actions'])}",
     ]
     lines.extend(render_scene_with_streams_lines(summary["scene"]))

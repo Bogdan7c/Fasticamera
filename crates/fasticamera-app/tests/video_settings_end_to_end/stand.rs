@@ -321,7 +321,6 @@ impl Stand {
 
         let recorder = ProductVideoRecorder::new(
             Arc::clone(&recorder_bridge) as Arc<dyn shell_contract::video_recorder::VideoRecorderService>,
-            Arc::clone(&platform) as Arc<dyn shell_contract::commands::ShellCommands>,
             Arc::clone(&platform) as Arc<dyn shell_contract::haptics::HapticsService>,
             Arc::clone(&platform) as Arc<dyn shell_contract::still_media::ShutterSoundService>,
             Arc::clone(&render) as Arc<dyn fasticamera::viewfinder_control::RenderControl>,

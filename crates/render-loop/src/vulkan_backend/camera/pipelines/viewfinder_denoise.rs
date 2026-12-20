@@ -52,6 +52,7 @@ mod errors;
 mod journal_facts;
 mod levels;
 mod noise;
+mod reset_priority;
 mod slots;
 mod submit;
 mod summaries;
@@ -64,6 +65,7 @@ pub(in crate::vulkan_backend::camera) use self::journal_facts::{
 };
 use self::noise::{provenance_of, resolve_noise_outcome_with_table};
 pub(in crate::vulkan_backend::camera) use self::noise::{resolve_frame_exposure, resolve_noise_thresholds_with_table};
+use self::reset_priority::{DetectedChange, resolve_reset_cause};
 pub(super) use self::slots::PreparedDenoiseFrame;
 use self::slots::{DenoiserSet, InFlightRecord, PendingSlotCommit};
 
@@ -567,15 +569,18 @@ impl ViewfinderDenoisePass {
         stream_gen: StreamGeneration,
         preview_key: Option<(PixelRect, vk::Extent2D)>,
     ) -> Option<MemoryResetCause> {
-        let mut reset = self.pending_reset.take();
-
-        if self.last_camera.as_ref().is_some_and(|prev| prev != camera) {
-            reset = Some(MemoryResetCause::LensChanged);
+        let requested = self.pending_reset.take();
+        let detected = if self.last_camera.as_ref().is_some_and(|prev| prev != camera) {
+            DetectedChange::LensChanged
         } else if self.last_stream_gen.is_some_and(|prev| prev != stream_gen) {
-            reset.get_or_insert(MemoryResetCause::StreamRestarted);
+            DetectedChange::StreamRestarted
         } else if self.last_camera.is_some() && self.last_preview_key != preview_key {
-            reset.get_or_insert(MemoryResetCause::ModeChanged);
-        }
+            DetectedChange::ModeChanged
+        } else {
+            DetectedChange::Nothing
+        };
+        // Запрос жизненного цикла (сцена, фон, поверхность) сильнее смены камеры, она сильнее смены потока и режима.
+        let reset = resolve_reset_cause(requested, detected);
 
         self.last_camera = Some(camera.clone());
         self.last_stream_gen = Some(stream_gen);

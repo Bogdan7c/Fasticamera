@@ -2,12 +2,13 @@
 //! пока успевает вычерпывать очередь; переполнение считается и отдаётся рендеру как потери видео.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::jitter_buffer::{arrive, tick};
 use super::support::{Rig, jitter_buffer_config};
 use crate::config::VideoQueueDemand;
 use crate::pool::VideoPoolDemand;
-use crate::stream::{FrameArrivalListener, OverflowedFrame};
+use crate::stream::{FrameArrivalListener, OverflowedFrame, ViewfinderPeek};
 use crate::viewfinder_pacing::{ViewfinderPacing, ViewfinderPacingSwitch};
 
 fn every_frame_rig() -> Rig {
@@ -239,4 +240,45 @@ fn the_next_queued_timestamp_names_the_oldest_waiting_frame_without_taking_it() 
     );
     assert_eq!(tick(&rig), Some(2_000));
     assert_eq!(viewfinder.next_queued_sensor_timestamp_ns(), None);
+}
+
+#[test]
+fn peeking_names_the_frame_the_next_poll_will_give_and_changes_nothing() {
+    let rig = every_frame_rig();
+    let viewfinder = rig.stream.viewfinder();
+    assert_eq!(
+        viewfinder.peek_for_vsync(Instant::now()),
+        ViewfinderPeek::NoNewFrame,
+        "поток идёт, кадров ещё нет"
+    );
+    arrive(&rig, 1_000);
+    arrive(&rig, 2_000);
+    for attempt in 0..2 {
+        let ViewfinderPeek::NextFrame(passport) = viewfinder.peek_for_vsync(Instant::now()) else {
+            panic!("в очереди есть кадр (попытка {attempt})");
+        };
+        assert_eq!(passport.sensor_timestamp.as_nanos(), 1_000, "самый старый из ждущих");
+    }
+    assert_eq!(
+        rig.stream.counters().viewfinder_delivered,
+        0,
+        "просмотр не считается выдачей"
+    );
+    assert_eq!(tick(&rig), Some(1_000), "именно этот кадр и выдан следующим");
+    assert_eq!(tick(&rig), Some(2_000), "второй кадр на месте");
+}
+
+#[test]
+fn peeking_tells_an_empty_queue_from_a_stream_that_is_gone() {
+    let rig = every_frame_rig();
+    let viewfinder = rig.stream.viewfinder();
+    arrive(&rig, 1_000);
+    assert_eq!(tick(&rig), Some(1_000));
+    assert_eq!(viewfinder.peek_for_vsync(Instant::now()), ViewfinderPeek::NoNewFrame);
+    rig.stream.producer().end_stream(rig.epoch);
+    assert_eq!(
+        viewfinder.peek_for_vsync(Instant::now()),
+        ViewfinderPeek::StreamInactive,
+        "поток ушёл: это не «кадра пока нет»"
+    );
 }

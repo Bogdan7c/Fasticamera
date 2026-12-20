@@ -34,7 +34,7 @@ fn dcim_checked(availability: StorageAvailability) -> CheckedStorage {
     }
 }
 
-fn ready_storage(is_removable_usb: bool, status: SpaceStatus) -> VideoFacts {
+pub(super) fn ready_storage(is_removable_usb: bool, status: SpaceStatus) -> VideoFacts {
     VideoFacts {
         recording_state: RecordingState::Idle,
         recorded_duration_us: 0,
@@ -62,7 +62,7 @@ fn ready_storage(is_removable_usb: bool, status: SpaceStatus) -> VideoFacts {
     }
 }
 
-fn shutter_ns(ns: u64) -> ExposureTime {
+pub(super) fn shutter_ns(ns: u64) -> ExposureTime {
     ExposureTime::from_nonzero_nanos(NonZeroU64::new(ns).expect("ненулевая выдержка"))
 }
 
@@ -88,7 +88,7 @@ fn manual_facts(shutter_ctrl: Control<ExposureTime>) -> ManualExposureFacts {
     }
 }
 
-fn enter_video(screen: &mut Screen) {
+pub(super) fn enter_video(screen: &mut Screen) {
     let t = screen.step(ScreenAction::ModeSelected(CaptureMode::Video));
     assert_eq!(t.outcome, ActionOutcome::Applied);
     assert_eq!(screen.state.mode(), CaptureMode::Video);
@@ -461,6 +461,11 @@ fn manual_shutter_presets_180_rule_clamp_only_when_exceeding_frame_budget_and_li
     let fast_250 = shutter_presets_for_fps(VideoFps::Fps30)[3].exposure;
     facts.manual_exposure = manual_facts(Control::Manual(fast_250));
     screen.step(ScreenAction::CameraFactsChanged(facts));
+    // Человек сам ставит 1/250 шкалой: выдержка, урезанная выше до 1/60, больше не «желаемое» (решение 19.12.2026).
+    if screen.state.panel != PanelState::Submenu(crate::tools::ToolId::ManualExposure) {
+        screen.step(ScreenAction::ManualExposureButtonTapped);
+    }
+    screen.step(ScreenAction::ManualShutterDragged(fast_250));
     if screen.state.panel != PanelState::VideoFormatPopover {
         screen.step(ScreenAction::VideoFormatPillTapped);
     }

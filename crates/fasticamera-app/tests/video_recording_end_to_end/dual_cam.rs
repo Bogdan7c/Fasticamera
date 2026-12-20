@@ -15,7 +15,6 @@ use fasticamera::video_recording::{ProductVideoRecorder, VideoStopOutcome};
 use fasticamera::viewfinder_control::RenderControl;
 use render_loop::viewfinder::{DualCamArm, DualCamRenderConfig};
 use settings_contract::LockCameraSetting;
-use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
 use video_contract::{
@@ -40,7 +39,6 @@ fn dual_cam_single_file_live_pip_updates_and_cold_ultrawide_switch_keep_front_st
 
     let mut recorder = ProductVideoRecorder::new(
         bridge,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

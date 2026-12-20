@@ -17,7 +17,8 @@
 Расхождения (любое — код выхода 1; объяснённые отмечены причиной, необъяснённые — нет):
   * кадр есть в сцене, записи ``camera_frame`` нет;
   * запись ``camera_frame`` есть, кадра в сцене нет: причина — ``scene_frame_not_recorded`` на этом кадре (рекордер не записал)
-    или ``frame_lost`` с этим ``seq`` (владелец потери знал номер кадра);
+    или ``frame_lost`` с ``reason = camera_lost`` и этим ``seq`` (потеря камеры, номер кадра известен); потери видеопути и
+    ``frame_discarded`` рекордер не объясняют (другой потребитель того же кадра, sim-04d);
   * один номер кадра повторяется в сцене или в журнале;
   * кадр назван выброшенным сменой потока, но лежит в сцене (журнал и сцена противоречат друг другу).
 
@@ -58,6 +59,8 @@ SCENE_MANIFEST_NAME = MANIFEST_NAME
 # Слово причины журнала для кадров, выброшенных сменой потока (то же слово несёт сегмент сцены).
 STREAM_CHANGED_REASON = "stream_changed"
 MAIN_STREAM = "main"
+# Причина ``frame_lost``, при которой кадра не было у самой камеры: только она объясняет кадр, которого нет в сцене.
+CAMERA_LOST_REASON = "camera_lost"
 # Сколько номеров кадров печатать в тексте на одно расхождение; в ``--json`` — все.
 TEXT_NUMBERS_LIMIT = 20
 
@@ -235,11 +238,19 @@ def _camera_lost_frame_count(journal: Journal) -> int:
 
 
 def _camera_lost_frames(journal: Journal) -> set[int]:
-    """Номера кадров, у которых ``frame_lost`` назвал ``seq`` (так пишут владельцы, знавшие кадр, например рендер)."""
+    """Номера кадров, которые ПОТЕРЯЛА КАМЕРА и чей ``seq`` журнал знает (``frame_lost`` с ``reason = camera_lost`` и ``seq``).
+
+    Объясняют отсутствие кадра в сцене только потери камеры: кадра не было ни у кого. Потери видеопути (``render_not_live``,
+    ``encoder_busy``, ``queue_overflow``…) и выбросы видеопути (``frame_discarded``) рекордер сцены не касаются: рекордер и рендер —
+    разные потребители одного кадра, и кадр, который рендер потерял или выбросил, рекордер записать обязан (sim-04d). Настоящая
+    потеря камеры обычно ``seq`` не несёт (у потерянного кадра номера нет), так что это множество чаще пусто."""
     return {
         seq
         for record in journal.records
-        if record.get("k") == "event" and record.get("event") == "frame_lost" and (seq := int_field(record, "seq")) is not None
+        if record.get("k") == "event"
+        and record.get("event") == "frame_lost"
+        and record.get("reason") == CAMERA_LOST_REASON
+        and (seq := int_field(record, "seq")) is not None
     }
 
 
@@ -251,7 +262,7 @@ def _scene_gap_reason(seq: int, unrecorded: dict[int, str], discarded: dict[int,
         # Сюда попадают только причины кроме нормальной смены потока: сама смена расхождением не считается.
         return f"рекордер выбросил кадр: {discarded[seq]} ({EVENT_FRAMES_DISCARDED})"
     if seq in camera_lost:
-        return "журнал записал потерю этого кадра (frame_lost с seq)"
+        return "журнал записал потерю этого кадра камерой (frame_lost, reason=camera_lost, с seq)"
     return None
 
 

@@ -7,6 +7,7 @@ use super::arming::PreviewArmingLedger;
 use super::facts::VideoFacts;
 use super::ledger::VideoCommandLedger;
 use super::raw_scene::{RawSceneFacts, RawScenePhase};
+use super::shutter_wish::ClippedShutterWish;
 use crate::level_horizon::HorizonLevelTracker;
 
 /// Текущая фаза жеста `QuickTake` из режима `PHOTO` (`A4`).
@@ -46,6 +47,8 @@ pub struct VideoScreenState {
     pub(crate) local_paused_at: Option<MonotonicNanos>,
     /// Выбрана ли ручная выдержка по правилу `180°` (автопересчёт при смене FPS по `A3`).
     pub(crate) shutter_preset_180_locked: bool,
+    /// Ручная выдержка человека, урезанная пределом кадра: возвращается, когда предел позволит (решение 19.12).
+    pub(crate) clipped_shutter_wish: ClippedShutterWish,
     /// Слоты видео-помощников `VA6` (`MF / Zebra / Peaking`), не блокируемые `View Assist` и `ACEScct`.
     pub(crate) assistant_overlays: VideoAssistantFlags,
     /// Отправленные рекордеру команды затвора и ожидаемый старт (порог свежести снимков).
@@ -74,6 +77,7 @@ impl VideoScreenState {
             local_accumulated_us: 0,
             local_paused_at: None,
             shutter_preset_180_locked: false,
+            clipped_shutter_wish: ClippedShutterWish::NothingClipped,
             assistant_overlays: VideoAssistantFlags::default(),
             commands: VideoCommandLedger::default(),
             preview_arming: PreviewArmingLedger::default(),
@@ -130,6 +134,23 @@ impl VideoScreenState {
 
     pub const fn shutter_preset_180_locked(&self) -> bool {
         self.shutter_preset_180_locked
+    }
+
+    /// Урезанная пределом кадра ручная выдержка человека (для диагностики и тестов).
+    pub const fn clipped_shutter_wish(&self) -> ClippedShutterWish {
+        self.clipped_shutter_wish
+    }
+
+    /// Человек сам выбрал выдержку (шкала, чип, `Auto`, долгий сброс): всё, что экран помнил об урезанном,
+    /// устарело. `preset_180_locked` — выбран ли при этом чип `180°`.
+    pub(crate) fn human_chose_shutter(&mut self, preset_180_locked: bool) {
+        self.shutter_preset_180_locked = preset_180_locked;
+        self.clipped_shutter_wish = ClippedShutterWish::NothingClipped;
+    }
+
+    /// Забывает урезанное желаемое без смены правила `180°` (смена режима съёмки, где выдержка общая).
+    pub(crate) fn forget_clipped_shutter_wish(&mut self) {
+        self.clipped_shutter_wish = ClippedShutterWish::NothingClipped;
     }
 
     /// Зарезервированные флаги видео-помощников (`VA6`).

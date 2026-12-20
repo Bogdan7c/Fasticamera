@@ -16,7 +16,6 @@ use frame_journal::{AppInfo, DeviceInfo};
 use render_loop::viewfinder::VideoProbeChainMode;
 use serde_json::Value;
 use settings_contract::FlightRecorderSwitch;
-use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::video_recorder::VideoOutputTarget;
@@ -170,7 +169,6 @@ fn record_mov_with_pause(switch: FlightRecorderSwitch, launch_override: Option<&
             frames,
             last_aac_queue: Mutex::new(None),
         }),
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
@@ -386,7 +384,6 @@ pub(super) fn failing_start_rig(label: &str) -> FailingStart {
     let clock = Arc::new(FakeClock::new(START_NS));
     let recorder = ProductVideoRecorder::new(
         Arc::new(RecordingPlatformBridge(Arc::clone(&platform))),
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

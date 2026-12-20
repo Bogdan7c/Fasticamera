@@ -50,7 +50,7 @@ pub(super) fn on_button_long_pressed(ctx: &mut Ctx<'_>) -> ActionOutcome {
     {
         return ActionOutcome::Rejected(Rejection::PanelBlocksAction);
     }
-    ctx.state.video.shutter_preset_180_locked = false;
+    ctx.state.video.human_chose_shutter(false);
     ctx.emit(Effect::Camera(ScreenCameraIntent::AdjustExposure(
         ManualExposureAdjustment::ResetToAuto,
     )));
@@ -68,7 +68,7 @@ pub(super) fn on_shutter_dragged(ctx: &mut Ctx<'_>, requested: ExposureTime) -> 
     let Some(ranges) = ctx.state.facts.manual_exposure.supported_ranges() else {
         return ActionOutcome::Rejected(Rejection::ExposureUnsupported);
     };
-    ctx.state.video.shutter_preset_180_locked = false;
+    ctx.state.video.human_chose_shutter(false);
     let clamped = ranges.clamp_shutter(requested);
     ctx.emit(Effect::Camera(ScreenCameraIntent::AdjustExposure(
         ManualExposureAdjustment::Shutter {
@@ -89,7 +89,7 @@ pub(super) fn on_preset_selected(ctx: &mut Ctx<'_>, preset: ShutterPreset) -> Ac
     let Some(ranges) = ctx.state.facts.manual_exposure.supported_ranges() else {
         return ActionOutcome::Rejected(Rejection::ExposureUnsupported);
     };
-    ctx.state.video.shutter_preset_180_locked = preset.is_180_degree;
+    ctx.state.video.human_chose_shutter(preset.is_180_degree);
     let clamped = ranges.clamp_shutter(preset.exposure);
     ctx.emit(Effect::Camera(ScreenCameraIntent::AdjustExposure(
         ManualExposureAdjustment::Shutter {
@@ -123,7 +123,7 @@ pub(super) fn on_shutter_auto_tapped(ctx: &mut Ctx<'_>) -> ActionOutcome {
     if let Err(rejected) = require_open_card(ctx) {
         return rejected;
     }
-    ctx.state.video.shutter_preset_180_locked = false;
+    ctx.state.video.human_chose_shutter(false);
     ctx.emit(Effect::Camera(ScreenCameraIntent::AdjustExposure(
         ManualExposureAdjustment::Shutter { value: Control::Auto },
     )));

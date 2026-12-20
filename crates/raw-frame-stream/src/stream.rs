@@ -6,6 +6,7 @@
 
 mod camera_loss_watch;
 mod deferred;
+mod discard;
 mod hub;
 mod journal;
 mod lossless;
@@ -23,7 +24,7 @@ use std::time::Instant;
 
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::flash::FlashShotId;
-use camera_contract::frame_passport::{FrameCaptureDetails, FrameSequence, StreamPassport};
+use camera_contract::frame_passport::{FrameCaptureDetails, FrameSequence, RawFramePassport, StreamPassport};
 use camera_contract::raw_metadata::FullCaptureResultHandle;
 use frame_journal::JournalSink;
 use serde::Serialize;
@@ -114,6 +115,17 @@ pub enum ViewfinderPoll {
     NoNewFrame,
     /// Потока нет (не начат или остановлен): держать прошлый кадр нельзя — reader ждёт
     /// возврата всех буферов, чтобы удалиться.
+    StreamInactive,
+}
+
+/// Что ждёт видоискатель в очереди, без выдачи ([`ViewfinderFrames::peek_for_vsync`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ViewfinderPeek {
+    /// Следующим будет выдан кадр с этим паспортом; он остаётся в очереди.
+    NextFrame(Box<RawFramePassport>),
+    /// Поток идёт, в очереди пусто.
+    NoNewFrame,
+    /// Потока нет (не начат или остановлен), и в очереди пусто.
     StreamInactive,
 }
 
@@ -426,6 +438,23 @@ impl ViewfinderFrames {
                 CellTake::Frame(lease) => ViewfinderPoll::NewFrame(lease),
                 CellTake::Nothing if state.active => ViewfinderPoll::NoNewFrame,
                 CellTake::Nothing => ViewfinderPoll::StreamInactive,
+            }
+        })
+    }
+
+    /// Какой кадр [`Self::poll_for_vsync`] выдал бы следующим при [`ViewfinderPacing::EveryFrame`], БЕЗ выдачи: очередь,
+    /// счётчики и лизинги не меняются. В других режимах это самый старый кадр очереди: `LatestWins` выдаёт самый новый, а
+    /// буфер с запасом может ещё ничего не выдать.
+    /// Видеопуть спрашивает это, когда до шага кадра нужно занять чем-то ещё общее кольцо GPU (заполнитель перехода):
+    /// кадр, для которого места не осталось, просто ждёт в очереди. Попутно истекают ожидания пары к `now`, как и при
+    /// выдаче. Ответ и состояние потока читаются под одним замком: «пусто» и «потока нет» не перепутать.
+    pub fn peek_for_vsync(&self, now: Instant) -> ViewfinderPeek {
+        self.hub.with_state(|state, deferred| {
+            state.expire_pending(now, deferred);
+            match state.viewfinder.next_queued_passport() {
+                Some(passport) => ViewfinderPeek::NextFrame(Box::new(passport.clone())),
+                None if state.active => ViewfinderPeek::NoNewFrame,
+                None => ViewfinderPeek::StreamInactive,
             }
         })
     }

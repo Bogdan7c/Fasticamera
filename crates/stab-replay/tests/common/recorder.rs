@@ -455,6 +455,7 @@ pub fn record(scenario: Scenario, shot: &Shot<'_>) -> Recording {
                 ],
                 ois: OisGeometry::Absent,
                 clock_offset_ns: CLOCK_OFFSET_NS,
+                source: None,
             }),
             valid_area: VALID_AREA,
             output_extent: [OUTPUT_EXTENT.0, OUTPUT_EXTENT.1],

@@ -10,7 +10,6 @@ use audio_engine::PcmSampleFormat;
 use frame_journal::record::{EventRecord, StaticLabel};
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::clock::BoottimeNanos;
-use shell_contract::commands::{ScreenWake, ShellCommands};
 use shell_contract::haptics::{HapticRecordingMode, HapticsService};
 use shell_contract::saf_storage::{SafDirectoryProbe, SafStorageService, SafVolumeExpectation};
 use shell_contract::surface::NativeSurface;
@@ -53,24 +52,19 @@ impl ClockPort for SystemBoottimeClock {
     }
 }
 
-/// Адаптер платформенного `ForegroundService` + удержания экрана + тихой хаптики для `video-output`.
+/// Адаптер платформенного `ForegroundService` и тихой хаптики для `video-output`.
+///
+/// Экраном он НЕ распоряжается (sim-04d). «Не гасить экран» держит один владелец — поток рендера, пока идёт показ.
+/// Раньше конец записи снимал этот признак, а рендер повторяет команду только при смене своего желания: после
+/// стопа видео видоискатель гас по системному тайм-ауту прямо в руках.
 pub struct ShellLifecycleGuard {
     recorder: Arc<dyn VideoRecorderService>,
-    commands: Arc<dyn ShellCommands>,
     haptics: Arc<dyn HapticsService>,
 }
 
 impl ShellLifecycleGuard {
-    pub fn new(
-        recorder: Arc<dyn VideoRecorderService>,
-        commands: Arc<dyn ShellCommands>,
-        haptics: Arc<dyn HapticsService>,
-    ) -> Self {
-        Self {
-            recorder,
-            commands,
-            haptics,
-        }
+    pub fn new(recorder: Arc<dyn VideoRecorderService>, haptics: Arc<dyn HapticsService>) -> Self {
+        Self { recorder, haptics }
     }
 }
 
@@ -81,13 +75,11 @@ impl LifecycleGuardPort for ShellLifecycleGuard {
             AudioGuardMode::CameraOnly => ForegroundMicUsage::CameraOnly,
         };
         let _ = self.recorder.start_foreground_service(mic);
-        let _ = self.commands.keep_screen_on(ScreenWake::KeepOn);
         self.haptics.set_recording_mode(HapticRecordingMode::RecordingActive);
     }
 
     fn end_recording_guard(&self) {
         self.haptics.set_recording_mode(HapticRecordingMode::Normal);
-        let _ = self.commands.keep_screen_on(ScreenWake::AllowSleep);
         let _ = self.recorder.stop_foreground_service();
     }
 }

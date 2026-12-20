@@ -340,10 +340,10 @@ fn frame_without_capture_metadata_is_warped_with_the_previous_frames_exposure_an
 #[test]
 fn timing_memory_falls_back_per_field_and_is_scoped_to_one_stream() {
     let mut memory = StreamTimingMemory::default();
-    let known = memory.resolve(&meta_with_timing(1, Some(4), Some(12)));
+    let known = memory.resolve(&meta_with_timing(1, Some(4), Some(12)), IngestEpoch(1));
     assert!(!known.used_fallback);
 
-    let only_exposure_missing = memory.resolve(&meta_with_timing(2, None, Some(10)));
+    let only_exposure_missing = memory.resolve(&meta_with_timing(2, None, Some(10)), IngestEpoch(1));
     assert_eq!(only_exposure_missing.exposure, Duration::from_millis(4));
     assert_eq!(only_exposure_missing.readout_skew, Duration::from_millis(10));
     assert!(only_exposure_missing.used_fallback);
@@ -353,7 +353,7 @@ fn timing_memory_falls_back_per_field_and_is_scoped_to_one_stream() {
         camera: CameraId::new("0").expect("cam0"),
         ..meta_with_timing(3, None, None)
     };
-    let fresh_stream = memory.resolve(&other_camera);
+    let fresh_stream = memory.resolve(&other_camera, IngestEpoch(1));
     assert_eq!(
         fresh_stream.exposure,
         Duration::from_millis(8),
@@ -362,10 +362,9 @@ fn timing_memory_falls_back_per_field_and_is_scoped_to_one_stream() {
     assert_eq!(fresh_stream.readout_skew, Duration::ZERO);
     assert!(fresh_stream.used_fallback);
 
-    // Новое поколение той же камеры — тоже новый поток.
-    let mut next_generation = meta_with_timing(4, None, None);
-    next_generation.stream_generation = StreamGeneration(2);
-    assert_eq!(memory.resolve(&next_generation).readout_skew, Duration::ZERO);
+    // Новая эпоха приёма той же камеры — тоже новый поток.
+    let next_epoch = meta_with_timing(4, None, None);
+    assert_eq!(memory.resolve(&next_epoch, IngestEpoch(2)).readout_skew, Duration::ZERO);
 }
 
 #[test]
@@ -375,7 +374,13 @@ fn nominal_stream_readout_is_used_only_until_a_real_readout_is_seen() {
         nominal_readout: Some(Duration::from_millis(14)),
         ..meta_with_timing(1, None, None)
     };
-    assert_eq!(memory.resolve(&first).readout_skew, Duration::from_millis(14));
-    memory.resolve(&meta_with_timing(2, Some(4), Some(12)));
-    assert_eq!(memory.resolve(&first).readout_skew, Duration::from_millis(12));
+    assert_eq!(
+        memory.resolve(&first, IngestEpoch(1)).readout_skew,
+        Duration::from_millis(14)
+    );
+    memory.resolve(&meta_with_timing(2, Some(4), Some(12)), IngestEpoch(1));
+    assert_eq!(
+        memory.resolve(&first, IngestEpoch(1)).readout_skew,
+        Duration::from_millis(12)
+    );
 }

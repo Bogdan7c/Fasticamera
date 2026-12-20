@@ -15,7 +15,10 @@ use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire
 use shell_contract::video_probe::VideoProbeDropReason;
 
 use super::pipelines::video_chain::{VideoChainSpec, VideoChainTelemetry};
+use frame_journal::record::{FrameDiscardCause, FrameDiscardPlace};
+
 use super::video_path::encoder_feed::FeedCounters;
+use super::video_path::look_ahead_discard::DiscardedLookAheadFrame;
 use super::video_stabilization::StabilizerDiagnosticsSnapshot;
 use crate::viewfinder::{
     AppliedDisplayRoll, EncoderLoss, NonMonotonicDrops, RecordingStartReport, VideoDenoiseProfile, VideoHorizonFacts,
@@ -288,19 +291,29 @@ impl VideoProbeStats {
         self.unacknowledged_encoder_loss = None;
     }
 
-    /// Look-ahead сброшен: `discarded` кадров не станут выходами цепочки. В записи каждый — событие пропуска
-    /// `RenderNotLive` (как и любой кадр камеры, не дошедший до выхода), всегда — счётчик `lookahead_frames_discarded`.
-    pub(super) fn note_lookahead_discarded(&mut self, discarded: u64, recording: bool) {
-        self.lookahead_frames_discarded += discarded;
-        if recording {
-            for _ in 0..discarded {
-                self.note_drop(VideoProbeDropReason::RenderNotLive, None, None);
-                // Журнал: ключей кадра у сброшенного look-ahead здесь нет (их знает стабилизатор): потеря без них.
-                super::journal::loss::emit_frame_lost(
-                    &self.journal,
-                    super::journal::loss::FrameLoss::new(frame_journal::record::FrameLostReason::RenderNotLive),
+    /// Окно look-ahead сброшено: `frames` не станут выходами цепочки. Счётчик `lookahead_frames_discarded` растёт на
+    /// все кадры. Кадр, который причитался файлу, — потеря файла (`RenderNotLive` в диагностике). Журнал получает
+    /// `frame_discarded` с ключом КАЖДОГО кадра, при записи и без неё (RAW-сцена, превью): кадр между `camera_frame` и
+    /// `video_step` больше не исчезает без имени.
+    pub(super) fn note_lookahead_discarded(&mut self, frames: &[DiscardedLookAheadFrame], cause: FrameDiscardCause) {
+        self.lookahead_frames_discarded += u64::try_from(frames.len()).unwrap_or(u64::MAX);
+        for frame in frames {
+            if frame.owed_to_file {
+                self.note_drop(
+                    VideoProbeDropReason::RenderNotLive,
+                    Some(frame.key.sensor_ns),
+                    Some(frame.key.seq),
                 );
             }
+            super::journal::loss::emit_event(
+                &self.journal,
+                frame_journal::record::EventRecord::frame_discarded(
+                    frame.key.seq,
+                    frame.key.sensor_ns,
+                    FrameDiscardPlace::StabilizerLookAhead,
+                    cause,
+                ),
+            );
         }
     }
 

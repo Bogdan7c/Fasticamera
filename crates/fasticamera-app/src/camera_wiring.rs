@@ -244,6 +244,7 @@ fn spawn_engine(config: &CameraConfig, backend: CameraBackendParts, links: Camer
                 .with_raw_stream(raw_stream)
                 .with_exposure_controller(choice)
                 .with_video_pool_plan(video_pool_plan)
+                .with_video_recording_config(config.video_recording)
                 .with_lens_intents(lens_intents)
                 .with_white_memory(white_memory_diagnostics)
                 .with_white_readings(white_readings)

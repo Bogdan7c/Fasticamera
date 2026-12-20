@@ -33,7 +33,7 @@ use shell_contract::audio_capture::{
     AudioActualBackend, AudioCaptureError, AudioCaptureService, AudioCaptureSpec, AudioCaptureStream, AudioInputSource,
     AudioPlaybackCoexistenceState, AudioReadStatus, AudioRouteInfo, AudioSampleEncoding,
 };
-use shell_contract::commands::{CommandOutcome, ShellCommands};
+use shell_contract::commands::CommandOutcome;
 use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::surface::NativeSurface;
@@ -376,7 +376,6 @@ fn recording_warm_standby_zoom_and_digital_crop_promotes_without_reopen() {
 
     let mut recorder = ProductVideoRecorder::new(
         bridge,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
@@ -496,7 +495,6 @@ fn recording_in_file_back_to_front_flip_keeps_audio_video_sync_and_restores_60fp
 
     let mut recorder = ProductVideoRecorder::new(
         rec_service,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

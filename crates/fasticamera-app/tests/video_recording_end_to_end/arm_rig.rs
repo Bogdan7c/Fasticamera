@@ -126,6 +126,10 @@ pub struct ArmRig {
     pub render: Arc<FakeRender>,
     pub pool: Arc<LatchingPool>,
     pub recorder: ProductVideoRecorder,
+    /// Часы рекордера: тест двигает время сам.
+    pub clock: Arc<FakeClock>,
+    /// Платформа: её лента событий показывает, какие команды ушли в оболочку.
+    pub platform: Arc<FakeShellPlatform>,
     /// План пула, с которым собран рекордер и «создан» базовый поток (единый источник базы потока `PHOTO`).
     pub plan: VideoPoolPlan,
 }
@@ -182,11 +186,10 @@ impl ArmRig {
         let pool = Arc::new(LatchingPool::new(Arc::clone(&control), plan.photo_baseline()));
         let recorder = ProductVideoRecorder::new(
             Arc::new(RecordingPlatformBridge(Arc::clone(&platform))),
-            Arc::clone(&platform) as Arc<dyn shell_contract::commands::ShellCommands>,
             Arc::clone(&platform) as Arc<dyn shell_contract::haptics::HapticsService>,
             Arc::clone(&platform) as Arc<dyn shell_contract::still_media::ShutterSoundService>,
             Arc::clone(&render) as Arc<dyn RenderControl>,
-            clock as Arc<dyn video_output::ClockPort>,
+            Arc::clone(&clock) as Arc<dyn video_output::ClockPort>,
         )
         .with_camera(handle.clone())
         .with_video_pool_demand_control(Arc::clone(&pool) as Arc<dyn VideoPoolDemandControl>)
@@ -200,6 +203,8 @@ impl ArmRig {
             render,
             pool,
             recorder,
+            clock,
+            platform,
             plan,
         }
     }

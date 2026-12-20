@@ -14,6 +14,7 @@ mod arm_rig;
 )]
 mod audio_fakes;
 mod audio_mov;
+mod camera_went_silent;
 // Общий стенд рекордера; снятие предупреждений о неиспользуемом делает его собственный `#![allow]`.
 #[path = "../../../raw-series-recorder/tests/common/mod.rs"]
 mod common;
@@ -24,6 +25,7 @@ mod failures;
 mod fakes;
 mod flight_journal;
 mod flight_journal_start_failed;
+mod flip_manual_shutter;
 mod lens_zoom_flip;
 mod live_orientation;
 mod live_orientation_recorder;
@@ -71,7 +73,7 @@ use fasticamera::video_recording::{
 use fasticamera::viewfinder_control::RenderControl;
 use render_loop::config::RenderLoopConfig;
 use render_loop::viewfinder::VideoStillKind;
-use shell_contract::commands::{CommandOutcome, ShellCommands};
+use shell_contract::commands::CommandOutcome;
 use shell_contract::haptics::{HapticOutcome, HapticPattern, HapticsService};
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::surface::{NativeSurface, SurfaceSize};
@@ -95,7 +97,6 @@ fn full_recording_lifecycle_pause_still_sound_and_haptics_ordering() {
 
     let mut recorder = ProductVideoRecorder::new(
         bridge,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
@@ -374,7 +375,6 @@ fn launch_latency_budgets_reach_the_frame_pool_and_the_render_stabilizer_of_a_re
 
     let mut recorder = ProductVideoRecorder::new(
         Arc::clone(&bridge) as Arc<_>,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
@@ -451,7 +451,6 @@ fn stabilization_wiring_sets_the_mode_look_ahead_passes_attach_config_and_restor
 
     let mut recorder = ProductVideoRecorder::new(
         Arc::clone(&bridge) as Arc<_>,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
@@ -559,7 +558,6 @@ fn one_shot_recording_switches_three_a_profile_to_video_and_restores_it_on_stop_
 
     let mut recorder = ProductVideoRecorder::new(
         Arc::clone(&bridge) as Arc<_>,
-        Arc::clone(&platform) as Arc<dyn ShellCommands>,
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,

@@ -394,6 +394,9 @@ fn noisy_frame(seed: u64) -> denoise_rig::OfferOptions {
     }
 }
 
+/// Сколько кадров проходит до границы сцены в прогонах [`noisy_scene_picture`] с историей.
+const NOISY_WARMUP_FRAMES: u64 = 12;
+
 /// Прогон на шумных кадрах через ШАГИ ВИДЕО. До границы идут `warmup` кадров (семена `1..=warmup`), потом граница
 /// (если `boundary`), потом `scene_frames` кадров сцены (семена `1000..`): одни и те же в любом прогоне. Возвращает картинку
 /// выхода цепочки после последнего кадра и счётчик сложенных шумодавом кадров.
@@ -408,7 +411,10 @@ fn noisy_scene_picture(warmup: u64, boundary: bool, scene_frames: u64) -> Option
     arm(&mut bench.backend, plain_spec());
     let mut frame_index = 0_u64;
     let mut now_ns = denoise_rig::BASE_TS_NANOS;
+    // Перед каждым кадром GPU простаивает: часть решений о кадре опирается на готовые итоги прошлых шагов, и без ожидания
+    // картинка зависела от скорости GPU (на занятой видеокарте сравнение расходилось на ступень в 1–3 % прогонов).
     let mut push = |bench: &mut denoise_rig::DenoiseBench, seed: u64| {
+        bench.backend.context().wait_idle().expect("GPU простаивает");
         bench.offer_next_frame(noisy_frame(seed));
         now_ns += denoise_rig::FRAME_STEP_NANOS;
         vulkan_support::assert_presented_or_skipped(video_path_rig::RenderWithVideoSteps::render_with_video_steps(
@@ -438,7 +444,6 @@ fn noisy_scene_picture(warmup: u64, boundary: bool, scene_frames: u64) -> Option
     }
     // Хвост шагов: кадры, ещё стоящие в очереди кольца, доходят до картинки.
     for _ in 0..4 {
-        bench.backend.context().wait_idle().expect("GPU простаивает");
         push(&mut bench, 5000);
     }
     let _ = &mut push;
@@ -456,7 +461,7 @@ fn noisy_scene_picture(warmup: u64, boundary: bool, scene_frames: u64) -> Option
 #[test]
 fn after_the_boundary_the_noisy_picture_is_exactly_the_picture_of_a_fresh_stream_on_the_same_frames() {
     // Контроль первым: без границы история шумодава меняет пиксели — иначе сравнение ничего не доказывало бы.
-    let Some((long_history, _)) = noisy_scene_picture(12, false, 6) else {
+    let Some((long_history, _)) = noisy_scene_picture(NOISY_WARMUP_FRAMES, false, 6) else {
         return;
     };
     let Some((fresh, folded_fresh)) = noisy_scene_picture(0, false, 6) else {
@@ -467,15 +472,19 @@ fn after_the_boundary_the_noisy_picture_is_exactly_the_picture_of_a_fresh_stream
         "без границы история шумодава меняет картинку: иначе сравнение не различает"
     );
     // Граница: память начата заново — на кадрах сцены картинка равна картинке свежего потока.
-    let Some((with_boundary, folded_with_boundary)) = noisy_scene_picture(12, true, 6) else {
+    let Some((with_boundary, folded_with_boundary)) = noisy_scene_picture(NOISY_WARMUP_FRAMES, true, 6) else {
         return;
     };
+    assert_eq!(
+        folded_with_boundary - folded_fresh,
+        NOISY_WARMUP_FRAMES - 1,
+        "сравнение честное: сцена в обоих прогонах сложена из одного числа кадров (первый кадр памяти не складывается)"
+    );
     assert_eq!(with_boundary.pixels.len(), fresh.pixels.len());
     assert_eq!(
         with_boundary.pixels, fresh.pixels,
         "картинка после границы побитно равна картинке свежего потока на тех же кадрах"
     );
-    assert!(folded_with_boundary > folded_fresh, "счётчик помнит и кадры до границы");
 }
 
 fn white_directive(

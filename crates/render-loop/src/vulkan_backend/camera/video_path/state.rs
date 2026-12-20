@@ -19,6 +19,7 @@ use video_stabilization::VideoOrientationHint;
 use super::encoder::EncoderSession;
 use super::encoder_attach::EncoderAttachSlot;
 use super::encoder_feed::FeedFrame;
+use super::look_ahead_discard::not_owed_to_any_file;
 use super::pending_still::{PendingStill, PendingStillStep, StillIntake, intake};
 use super::shown_frame_keeper::ShownFrameKeeper;
 use super::step_ring::{StepRing, StepRingRetirement};
@@ -346,16 +347,17 @@ impl VideoPathController {
         ingested
     }
 
-    /// Сбрасывает look-ahead (поток ушёл): удержанные лизинги возвращаются камере.
+    /// Сбрасывает look-ahead (поток ушёл): удержанные лизинги возвращаются камере, а каждый сброшенный кадр назван в
+    /// журнале (`frame_discarded`, причина `stream_ended`). Потерей файла считаются только кадры, которые файлу причитались.
     pub(in crate::vulkan_backend::camera) fn abort_stabilizer_queue(&mut self, stats: &mut ViewfinderStats) {
         self.current_frame = CurrentFrameStabilization::default();
-        let recording = self.is_recording();
-        if let Some(stabilizer) = self.armed.as_mut().and_then(|armed| armed.stabilizer.as_mut()) {
-            let discarded = stabilizer.abort_and_release();
-            stats.video_probe_mut().note_stabilizer(stabilizer.diagnostics());
-            // Кадры look-ahead, сброшенные уходом потока, никогда не станут выходами: это потеря, а не «ещё в пути».
-            stats.video_probe_mut().note_lookahead_discarded(discarded, recording);
-        }
+        let Some(stabilizer) = self.armed.as_mut().and_then(|armed| armed.stabilizer.as_mut()) else {
+            return;
+        };
+        let released = stabilizer.abort_and_release();
+        stats.video_probe_mut().note_stabilizer(stabilizer.diagnostics());
+        // Кадры look-ahead, сброшенные уходом потока, никогда не станут выходами: это выброс, а не «ещё в пути».
+        self.name_stream_ended_look_ahead(released, stats);
     }
 
     /// Синхронизирует кольцо гироскопа стабилизатора с кольцом шумодава.
@@ -420,6 +422,21 @@ impl VideoPathController {
             .as_ref()
             .and_then(|armed| armed.encoder.as_ref())
             .is_some_and(|encoder| encoder.feed().filler_open())
+    }
+
+    /// Поток ушёл во время паузы, паузу сняли: открывает окно заполнителя (см. `EncoderFeed::open_filler_after_pause`).
+    pub(in crate::vulkan_backend::camera) fn open_filler_after_pause(&mut self, now_mono_ns: i64) {
+        if let Some(encoder) = self.encoder_mut() {
+            encoder.feed_mut().open_filler_after_pause(now_mono_ns);
+        }
+    }
+
+    /// Ждёт ли заполнитель перехода метку первого кадра новой камеры: окно открыто, граница ещё не объявлена.
+    pub(in crate::vulkan_backend::camera) fn filler_awaits_first_live_frame(&self) -> bool {
+        self.armed
+            .as_ref()
+            .and_then(|armed| armed.encoder.as_ref())
+            .is_some_and(|encoder| encoder.feed().filler_awaits_first_live_frame())
     }
 
     /// Пришёл первый кадр новой камеры: заполнитель дописывает слоты строго раньше его метки. `true` — граница
@@ -593,8 +610,12 @@ impl VideoPathController {
                 .note_encoder_detached(crate::viewfinder::VideoPathPhase::Disarmed);
         }
         if let Some(mut stabilizer) = armed.stabilizer.take() {
-            let discarded = stabilizer.abort_and_release();
-            stats.video_probe_mut().note_lookahead_discarded(discarded, false);
+            // Кодер уже закрыт: файлу эти кадры не причитаются, но имя у каждого есть.
+            let released = stabilizer.abort_and_release();
+            stats.video_probe_mut().note_lookahead_discarded(
+                &not_owed_to_any_file(released),
+                frame_journal::record::FrameDiscardCause::PathClosed,
+            );
         }
         let _switch = frames.set_pacing(armed.restore_pacing);
         stats.video_probe_mut().note_disarmed();
@@ -604,7 +625,9 @@ impl VideoPathController {
         }
     }
 
-    /// Сторона камеры по умолчанию для кадров без каталога объективов (камера «1» — фронтальная).
+    /// ЕДИНСТВЕННЫЙ запасной ответ о стороне камеры, когда каталога объективов нет (стенды без каталога, фиксированное
+    /// кадрирование). Литерал `"1"` — наблюдение за телефоном владельца, а не знание о других телефонах: у них
+    /// фронталка может быть любой, поэтому при наличии каталога пользуются им (`CameraSession::facing_of_camera`).
     pub(in crate::vulkan_backend::camera) fn fallback_facing(camera_id: &str) -> LensFacing {
         if camera_id == "1" {
             LensFacing::Front

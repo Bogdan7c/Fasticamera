@@ -183,7 +183,6 @@ impl ObservingScenario for VideoStabScenario {
         let pool_demand_control = camera.raw_stream().video_pool_demand_control();
         let recorder = ProductVideoRecorder::new(
             Arc::clone(&rec_service),
-            Arc::clone(&context.services.commands),
             Arc::clone(&context.services.haptics),
             shutter_sound,
             context.gpu.render_control(),

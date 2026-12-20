@@ -318,25 +318,25 @@ impl ProductVideoRecorder {
         });
         // Рендер заморозил «верх» ориентацией файла: именно она теперь у него, а поворот в записи он отложит до стопа.
         self.note_orientation_frozen_by_encoder(file_orientation);
-        self.begin_encoder_loss_watch();
+        self.begin_recording_watches();
         self.active_extent = Some((expected.extent.width, expected.extent.height));
         self.active_orientation_degrees = u32::from(container_orientation_degrees);
         self.recording_arm_lifetime = Some(lifetime);
         Ok(())
     }
 
-    /// Включает надзор за потерей кодера: отсчёт от текущего счётчика потерь рендера (статуса нет — с нуля).
-    fn begin_encoder_loss_watch(&mut self) {
+    /// Включает надзор за записью: потеря кодера и молчание камеры. Отсчёт — от текущих счётчиков рендера (статуса нет —
+    /// с нуля).
+    fn begin_recording_watches(&mut self) {
         let observation = self.render_status.as_deref().map(|source| source.observe());
-        let probe = match &observation {
-            Some(RenderObservation::Live { status, .. }) => status
-                .backend
-                .viewfinder
-                .as_ref()
-                .map(|viewfinder| &viewfinder.video_probe),
+        let viewfinder = match &observation {
+            Some(RenderObservation::Live { status, .. }) => status.backend.viewfinder.as_ref(),
             Some(RenderObservation::Unavailable { .. }) | None => None,
         };
-        self.loss_watch.begin(probe);
+        self.loss_watch
+            .begin(viewfinder.map(|viewfinder| &viewfinder.video_probe));
+        let frames_processed = viewfinder.map_or(0, |viewfinder| viewfinder.counters.frames_processed);
+        self.frames_watch.begin(self.clock.now_boottime(), frames_processed);
     }
 
     /// Отдаёт поверхность кодера рендеру и ждёт его итога (если есть статус).
