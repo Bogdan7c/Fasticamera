@@ -310,6 +310,7 @@ dependencies = [
  "raw-series-recorder",
  "render-loop",
  "scene-estimation",
+ "scene-inputs",
  "scope-contract",
  "scope-model",
  "serde",
@@ -865,6 +866,18 @@ dependencies = [
  "isp-model",
  "serde",
  "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "scene-inputs"
+version = "0.1.0"
+dependencies = [
+ "camera-contract",
+ "frame-journal",
+ "raw-series",
+ "serde_json",
+ "shell-contract",
  "thiserror",
 ]
 

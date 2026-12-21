@@ -118,5 +118,9 @@ fn battery_current_does_not_change_the_schema_version() {
     emit(&service, discharging(-1));
     end(&service);
 
-    assert_eq!(read_lines(&path)[0]["schema"], 2);
+    assert_eq!(
+        read_lines(&path)[0]["schema"],
+        3,
+        "новый вид записи версию схемы не растит: она осталась текущей"
+    );
 }

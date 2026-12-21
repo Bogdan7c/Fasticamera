@@ -2,12 +2,14 @@
 //!
 //! Все события — слой «основа»: они пишутся при любом наборе слоёв.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::denoise::{DenoiseResetCause, DenoiseRestartReason};
 use super::discard::{FrameDiscardCause, FrameDiscardPlace};
+use super::input::{InputClass, InputKind};
 use super::label::StaticLabel;
 use super::lan_share::LanSharePhase;
+use super::loss_detail::{FrameKey, LostRecordsDetail};
 use super::processing::{ProcessingParamsEffect, ProcessingParamsFailure};
 use super::scene::{
     MemoryOwner, SceneEndReason, SceneFrameNotRecordedReason, SceneJournalId, SceneJournalStream,
@@ -28,7 +30,7 @@ pub enum FrameLostReason {
 }
 
 /// Уровень нагрева по шкале Android (`thermal_changed`); имена совпадают со шкалой `ThermalStatus` проекта.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThermalLevel {
     None,
@@ -313,6 +315,115 @@ impl EventRecord {
             Self::MemoryReset { .. } => "memory_reset",
         }
     }
+
+    /// Вход это или нет (E133). Исчерпывающий `match` без `_ =>`.
+    ///
+    /// Единственное событие-вход — смена нагрева: нагрев приходит от операционной системы, алгоритмы камеры его не
+    /// решают, а политика (например, остановка записи на перегреве) читает его как внешний факт. Остальные события — сбои
+    /// и странности, которые пишет их владелец, то есть наблюдения за решениями и за самим приложением.
+    pub fn input_class(&self) -> InputClass {
+        match self {
+            Self::ThermalChanged { .. } => InputClass::Input(InputKind::ThermalChanged),
+            Self::FrameLost { .. } => InputClass::NotInput,
+            Self::FrameDiscarded { .. } => InputClass::NotInput,
+            Self::LanShare { .. } => InputClass::NotInput,
+            Self::StopTailTimeout { .. } => InputClass::NotInput,
+            Self::VideoChainLeaked => InputClass::NotInput,
+            Self::StepRingLeaked => InputClass::NotInput,
+            Self::TeardownBlockingFallback => InputClass::NotInput,
+            Self::EncoderLost => InputClass::NotInput,
+            Self::StepSubmitFailed => InputClass::NotInput,
+            Self::VideoClockFailed => InputClass::NotInput,
+            Self::IspRecordFailed => InputClass::NotInput,
+            Self::ImportCacheReimport => InputClass::NotInput,
+            Self::StabilizationDegradedAt { .. } => InputClass::NotInput,
+            Self::DenoiseReset { .. } => InputClass::NotInput,
+            Self::DenoiseGpuReset { .. } => InputClass::NotInput,
+            Self::ProcessingParamsFailed { .. } => InputClass::NotInput,
+            Self::FocusFailed { .. } => InputClass::NotInput,
+            Self::WhiteTakeRefused { .. } => InputClass::NotInput,
+            Self::AeMeasurementFailed { .. } => InputClass::NotInput,
+            Self::ExposureStampLost { .. } => InputClass::NotInput,
+            Self::StreamDegraded { .. } => InputClass::NotInput,
+            Self::ArmFailed { .. } => InputClass::NotInput,
+            Self::AttachTimeout => InputClass::NotInput,
+            Self::StartFailed { .. } => InputClass::NotInput,
+            Self::AutoStop { .. } => InputClass::NotInput,
+            Self::MuxerFailure { .. } => InputClass::NotInput,
+            Self::ShaderSummaryUnavailable { .. } => InputClass::NotInput,
+            Self::SceneStarted { .. } => InputClass::NotInput,
+            Self::SceneWarmUpEnded { .. } => InputClass::NotInput,
+            Self::SceneFrameNotRecorded { .. } => InputClass::NotInput,
+            Self::SceneFramesDiscarded { .. } => InputClass::NotInput,
+            Self::SceneStreamChanged(_) => InputClass::NotInput,
+            Self::SceneStreamEnded { .. } => InputClass::NotInput,
+            Self::SceneEnded { .. } => InputClass::NotInput,
+            Self::MemoryReset { .. } => InputClass::NotInput,
+        }
+    }
+
+    /// Ключ кадра события, если владелец его знает целиком (и `seq`, и `sensor_ns`). Нужен, чтобы потерянное событие
+    /// называло кадр. Исчерпывающий `match`: событие, у которого появится ключ кадра, нельзя забыть.
+    pub fn frame_key(&self) -> Option<FrameKey> {
+        match self {
+            Self::FrameLost {
+                seq: Some(seq),
+                sensor_ns: Some(sensor_ns),
+                ..
+            }
+            | Self::StabilizationDegradedAt {
+                seq: Some(seq),
+                sensor_ns: Some(sensor_ns),
+                ..
+            }
+            | Self::AeMeasurementFailed {
+                seq: Some(seq),
+                sensor_ns: Some(sensor_ns),
+                ..
+            } => Some(FrameKey {
+                seq: *seq,
+                sensor_ns: *sensor_ns,
+            }),
+            Self::FrameDiscarded { seq, sensor_ns, .. }
+            | Self::DenoiseReset { seq, sensor_ns, .. }
+            | Self::DenoiseGpuReset { seq, sensor_ns, .. }
+            | Self::ProcessingParamsFailed { seq, sensor_ns, .. }
+            | Self::ExposureStampLost { seq, sensor_ns, .. }
+            | Self::SceneWarmUpEnded { seq, sensor_ns }
+            | Self::SceneFrameNotRecorded { seq, sensor_ns, .. }
+            | Self::MemoryReset { seq, sensor_ns, .. } => Some(FrameKey {
+                seq: *seq,
+                sensor_ns: *sensor_ns,
+            }),
+            // События с ключом кадра, но неполным (владелец знает не всё): ключа нет.
+            Self::FrameLost { .. } | Self::StabilizationDegradedAt { .. } | Self::AeMeasurementFailed { .. } => None,
+            Self::LanShare { .. }
+            | Self::StopTailTimeout { .. }
+            | Self::VideoChainLeaked
+            | Self::StepRingLeaked
+            | Self::TeardownBlockingFallback
+            | Self::EncoderLost
+            | Self::StepSubmitFailed
+            | Self::VideoClockFailed
+            | Self::IspRecordFailed
+            | Self::ImportCacheReimport
+            | Self::FocusFailed { .. }
+            | Self::WhiteTakeRefused { .. }
+            | Self::StreamDegraded { .. }
+            | Self::ArmFailed { .. }
+            | Self::AttachTimeout
+            | Self::StartFailed { .. }
+            | Self::ThermalChanged { .. }
+            | Self::AutoStop { .. }
+            | Self::MuxerFailure { .. }
+            | Self::ShaderSummaryUnavailable { .. }
+            | Self::SceneStarted { .. }
+            | Self::SceneFramesDiscarded { .. }
+            | Self::SceneStreamChanged(_)
+            | Self::SceneStreamEnded { .. }
+            | Self::SceneEnded { .. } => None,
+        }
+    }
 }
 
 /// Какая полоса приёмника потеряла записи (поле `lane` события `journal_records_lost`).
@@ -353,6 +464,11 @@ pub enum JournalOwnEvent {
         /// Откуда потеря; для основной очереди поле не пишется.
         #[serde(skip_serializing_if = "LossLane::is_base")]
         lane: LossLane,
+        /// Потерянные записи называют себя (схема 3, E139): границы номеров `n` и кадров, число записей без ключа
+        /// кадра. Поля, которых нет, не пишутся. В `Box`: событие редкое и собирается на потоке записи, а запись очереди
+        /// (`QueuedRecord`) от него не растёт.
+        #[serde(flatten)]
+        detail: Box<LostRecordsDetail>,
     },
     /// Паника в потоке приложения.
     Panic { thread: String, message: String },

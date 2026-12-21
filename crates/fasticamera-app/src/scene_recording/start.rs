@@ -151,7 +151,7 @@ impl StartAttempt<'_> {
         streams: &[SceneStream],
         journal_id: SceneJournalId,
     ) -> Result<SceneRequestId, StartRefusal> {
-        self.start_journal(journal_id);
+        self.start_journal(journal_id, request.second_camera);
         let parts = self.build_parts(request, streams)?;
         let prepared = prepare(parts, &self.deps.platform.recorder_ports)?;
         self.prepared = Some(prepared);
@@ -161,14 +161,23 @@ impl StartAttempt<'_> {
     }
 
     /// Журнал сцены только наблюдает: любой исход, кроме `Started`, — запись в лог, а не отказ старта.
-    fn start_journal(&mut self, journal_id: SceneJournalId) {
+    fn start_journal(&mut self, journal_id: SceneJournalId, second_camera: SecondCamera) {
         let directory = self.resources.active.directory().to_path_buf();
         let config = self.deps.config;
         let journal = self.deps.journal;
         let warm_up = &self.warm_up;
         // Заголовок собирается, только если журнал включён (выключенному не нужны ни аллокации, ни разбор).
-        let outcome = journal
-            .begin_scene(|identity| journal_start_of(identity, journal, journal_id, &directory, config, warm_up));
+        let outcome = journal.begin_scene(|identity| {
+            journal_start_of(
+                identity,
+                journal,
+                journal_id,
+                &directory,
+                config,
+                warm_up,
+                second_camera,
+            )
+        });
         if let BeginOutcome::Started { path } = outcome {
             self.resources.journal_file = path.file_name().map(|name| name.to_string_lossy().into_owned());
         }

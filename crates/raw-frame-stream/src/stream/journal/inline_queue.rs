@@ -4,8 +4,11 @@
 //! пути потока камеры недопустима. Куча требуется, только если один вызов хаба публикует пачку кадров — тогда
 //! запись не теряется, а уходит в `overflow` (редкий путь).
 
-/// Очередь `Copy`-значений: стек сначала, потом куча; порядок вставки сохраняется.
-pub(super) struct InlineQueue<T: Copy, const CAPACITY: usize> {
+/// Очередь значений: стек сначала, потом куча; порядок вставки сохраняется.
+///
+/// `Copy` не требуется: с схемы 3 запись основы журнала может держать данные за указателем (`Box` у входов
+/// настроек и вида картинки), а очередь значения только перекладывает (`Option::take`), не копируя.
+pub(super) struct InlineQueue<T, const CAPACITY: usize> {
     /// Первые значения; занято `inline_len` ячеек.
     inline: [Option<T>; CAPACITY],
     inline_len: usize,
@@ -13,17 +16,18 @@ pub(super) struct InlineQueue<T: Copy, const CAPACITY: usize> {
     overflow: Vec<T>,
 }
 
-impl<T: Copy, const CAPACITY: usize> Default for InlineQueue<T, CAPACITY> {
+impl<T, const CAPACITY: usize> Default for InlineQueue<T, CAPACITY> {
     fn default() -> Self {
         Self {
-            inline: [None; CAPACITY],
+            // `[None; CAPACITY]` требует `Copy` у `T`; `from_fn` строит те же пустые ячейки без этого требования.
+            inline: std::array::from_fn(|_| None),
             inline_len: 0,
             overflow: Vec::new(),
         }
     }
 }
 
-impl<T: Copy, const CAPACITY: usize> InlineQueue<T, CAPACITY> {
+impl<T, const CAPACITY: usize> InlineQueue<T, CAPACITY> {
     /// Кладёт значение в конец: в массив, пока есть место, иначе в кучу.
     pub(super) fn push(&mut self, value: T) {
         match self.inline.get_mut(self.inline_len) {

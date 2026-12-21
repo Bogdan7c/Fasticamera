@@ -188,4 +188,23 @@ impl SpeedEncoderRecord {
             Self::PerformanceHint(_) => "performance_hint",
         }
     }
+
+    /// Ключ кадра записи, если он у неё есть (для учёта потерь, E139).
+    pub(crate) fn frame_key(&self) -> Option<super::FrameKey> {
+        match self {
+            Self::VideoStepCpu(step) => Some(super::FrameKey {
+                seq: step.seq,
+                sensor_ns: step.sensor_ns,
+            }),
+            Self::EncoderPresent(present) => present.seq.map(|seq| super::FrameKey {
+                seq,
+                sensor_ns: present.sensor_ns,
+            }),
+            Self::PerformanceHint(hint) => Some(super::FrameKey {
+                seq: hint.seq,
+                sensor_ns: hint.sensor_ns,
+            }),
+            Self::EncoderOutput(_) | Self::MuxerWrite(_) => None,
+        }
+    }
 }

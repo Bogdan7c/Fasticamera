@@ -107,6 +107,15 @@ impl PauseProof {
     }
 }
 
+/// Когда исполняется действие относительно записи.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordingContext {
+    /// Внутри записи: рекордер обязан писать (или стоять на паузе, которую просило само действие).
+    DuringRecording,
+    /// До нажатия `Record` (`actions_before_recording`): рекордер обязан простаивать, иначе запись началась раньше срока.
+    BeforeRecording,
+}
+
 /// Стадия действия.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -148,6 +157,8 @@ pub struct ActionRun {
     pause_proof: PauseProof,
     /// Сколько держать фронтальную при перевороте.
     front_hold: Duration,
+    /// До записи или внутри неё: от этого зависит, что считается обрывом.
+    context: RecordingContext,
 }
 
 /// Что в исполнении действий зависит от плана прогона.
@@ -180,8 +191,17 @@ impl ActionRun {
         Self::build(action, PauseProof::ShutterAndRecorderPhase, rules)
     }
 
+    /// Действие ДО записи (`actions_before_recording`): тот же словарь и те же наблюдаемые доказательства, но рекордер
+    /// обязан простаивать. Пауза и фото без записи не бывают (план отвергает их раньше).
+    pub fn before_recording(action: BudgetAction, rules: ActionRules) -> Self {
+        let mut run = Self::build(action, PauseProof::ShutterAndRenderProbe, rules);
+        run.context = RecordingContext::BeforeRecording;
+        run
+    }
+
     fn build(action: BudgetAction, pause_proof: PauseProof, rules: ActionRules) -> Self {
         Self {
+            context: RecordingContext::DuringRecording,
             pause_proof,
             front_hold: rules.front_hold,
             action,
@@ -225,7 +245,7 @@ impl ActionRun {
 
     /// Один опрос: смотрит наблюдение, кладёт команды.
     pub fn poll(&mut self, obs: &TickObs, cmds: &mut Cmds) -> ActionPoll {
-        if let Some(problem) = recorder_problem(obs, self.pause_is_expected()) {
+        if let Some(problem) = self.recorder_state_problem(obs) {
             return ActionPoll::Fail(format!(
                 "{problem} во время действия {:?} ({})",
                 self.action,
@@ -255,6 +275,19 @@ impl ActionRun {
                 None => {
                     ActionPoll::Fail("внутренняя ошибка сценария: у действия управления нет исполнителя".to_owned())
                 }
+            },
+        }
+    }
+
+    /// Что не так с рекордером на этом тике для контекста действия (`None` — всё в порядке).
+    fn recorder_state_problem(&self, obs: &TickObs) -> Option<String> {
+        match self.context {
+            RecordingContext::DuringRecording => recorder_problem(obs, self.pause_is_expected()),
+            RecordingContext::BeforeRecording => match obs.screen.state.video_recorder_phase {
+                VideoRecorderPhase::Idle => None,
+                phase => Some(format!(
+                    "запись началась раньше срока (рекордер: {phase:?}, ждали простой)"
+                )),
             },
         }
     }

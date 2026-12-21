@@ -17,6 +17,7 @@
     flight_recorder.py exposure <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
     flight_recorder.py white <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
     flight_recorder.py focus <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
+    flight_recorder.py inputs <журнал> [--scene КАТАЛОГ_СЦЕНЫ] [--kind ВИД] [--limit N] [--json]
     flight_recorder.py stab-export <журнал> (--from СЕК --to СЕК | --seq-from N --seq-to N) --out ВЫРЕЗКА.jsonl [--json]
     flight_recorder.py stab-replay <журнал> [--instance N] [--json] [--tolerances ...] [--spec-override F] [--frames-out F] [--warm-up-ms N] [--no-memory-restore]
 
@@ -24,7 +25,18 @@
 Только стандартная библиотека Python и внешние ``adb``/``ffprobe``/``ffmpeg``.
 
 Коды выхода: 0 — готово; 1 — расхождения (reconcile), цепочка кадра не найдена (at), проблемы переноса (pull);
-2 — журнал/видео не читается или нет устройства/инструмента; 3 — схема журнала не 1 и не 2; 64 — неверный вызов.
+2 — журнал/видео не читается или нет устройства/инструмента; 3 — схема журнала не 1, не 2 и не 3; 64 — неверный вызов.
+
+Схема 3 (sim-05, «входы сцены»): у каждой строки журнала (кроме ``header``/``footer``) есть сквозной номер ``n`` — дыра в нём внутри файла
+значит потерянную запись (``summary`` показывает дыры, ``anomalies`` называет кадры потерь по ``journal_records_lost``); записи-входы
+человека и датчиков пишутся всегда, пока журнал включён (FR108); команда ``inputs`` (модули ``flight_recorder_inputs``,
+``flight_recorder_inputs_scene``) читает их по возрастанию ``n``: номер, время, вид, кадр (``after`` или последний ``camera_frame`` до
+входа по ``n``), причина (``journal_file_start`` — состояние в силе, повторённое в начале файла), с ``--scene`` — номер кадра в сцене и
+«разгон / полезная часть». Перечень видов-входов — файл ``flight_recorder_input_kinds.json`` (порождает и сверяет Rust-тест
+``crates/frame-journal/tests/input_kinds_json.rs``; обновление: ``FASTICAMERA_UPDATE_INPUT_KINDS=1``); модуль ``flight_recorder_input_kinds``
+читает его, второго списка в Python нет. Потери и сквозные номера — ``flight_recorder_losses``. Журнал схем 1–2 входов не содержит:
+``inputs`` отвечает «входов в журнале нет (схема N)» кодом 1. Число отсчётов ``gyro_samples``: ``count`` в схеме 3, ``n`` в схемах 1–2 —
+инструмент берёт длину массива ``ts`` (``flight_recorder_stab``).
 
 Журнал записи сцены (схема 2, без видеофайла): ``summary``, ``anomalies`` и ``at --seq`` читают его так же, как журнал видео; сверка кадров
 сцены с журналом — ``scene-reconcile`` (модули ``flight_recorder_scene``, ``flight_recorder_scene_reconcile``). Смена камеры посреди сцены
@@ -92,6 +104,9 @@ from flight_recorder_focus import build_focus_report
 from flight_recorder_focus_render import render_focus_text
 from flight_recorder_white import build_white_report
 from flight_recorder_white_render import render_white_text
+from flight_recorder_input_kinds import InputKindsError
+from flight_recorder_inputs import DEFAULT_LIMIT as INPUTS_DEFAULT_LIMIT
+from flight_recorder_inputs import InputsUsageError, build_inputs_report, render_inputs_text
 from flight_recorder_log import Journal, JournalSchemaError, JournalUnreadable, read_journal
 from flight_recorder_lost import build_lost_report
 from flight_recorder_lost_render import render_lost_text
@@ -233,6 +248,13 @@ def build_parser() -> argparse.ArgumentParser:
         _add_segment_arguments(layer_parser)
         layer_parser.add_argument("--per", choices=(EXPOSURE_PER_SECOND, EXPOSURE_PER_FRAME), default=EXPOSURE_PER_SECOND, help="строка отчёта: секунда файла (умолчание) или кадр")
         layer_parser.add_argument("--json", action="store_true")
+
+    inputs = sub.add_parser("inputs", help="входы журнала (схема 3) по возрастанию n: вид, кадр, причина, содержимое; с --scene — кадр в сцене и разгон")
+    inputs.add_argument("journal", type=Path)
+    inputs.add_argument("--scene", type=Path, default=None, help="каталог сцены: добавить номер кадра в сцене и «разгон / полезная часть»")
+    inputs.add_argument("--kind", default=None, help="только этот вид: полное имя (action/record_start), поле k (action) или подвид (record_start)")
+    inputs.add_argument("--limit", type=int, default=INPUTS_DEFAULT_LIMIT, help="сколько печатать (0 = все)")
+    inputs.add_argument("--json", action="store_true")
 
     stab_export = sub.add_parser("stab-export", help="вырезка отрезка журнала для повтора/тюнинга стабилизатора на ПК")
     _add_segment_arguments(stab_export)
@@ -466,6 +488,14 @@ def run_stab_export(args: argparse.Namespace, out: TextIO) -> int:
     return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
 
 
+def run_inputs(args: argparse.Namespace, out: TextIO) -> int:
+    journal = _load_journal(args.journal)
+    scene_directory = None if args.scene is None else args.scene.expanduser()
+    report = build_inputs_report(journal, scene_directory, args.kind, args.limit)
+    _emit(out, args.json, report, render_inputs_text(report))
+    return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
+
+
 def run_pull(args: argparse.Namespace, out: TextIO, run_adb: AdbRunner, environment: dict[str, str]) -> int:
     serial = args.serial or find_device_serial(run_adb, environment)  # нет телефона — ThermalLogError (код 2)
     phone = PhoneFiles(run_adb, serial, args.package)
@@ -507,16 +537,17 @@ def main(
             "exposure": run_exposure,
             "white": run_white,
             "focus": run_focus,
+            "inputs": run_inputs,
             "stab-export": run_stab_export,
         }
         return handlers[args.command](args, out)
-    except UsageError as error:
+    except (UsageError, InputsUsageError) as error:
         print(f"неверный вызов: {error}", file=err)
         return config.EXIT_USAGE
     except JournalSchemaError as error:
         print(f"отказ: {error}", file=err)
         return config.EXIT_UNSUPPORTED_SCHEMA
-    except (JournalUnreadable, SceneReconcileError, VideoToolError, config.ThresholdsError, ThermalLogError, VideoBudgetReportError) as error:
+    except (JournalUnreadable, SceneReconcileError, InputKindsError, VideoToolError, config.ThresholdsError, ThermalLogError, VideoBudgetReportError) as error:
         print(f"ошибка: {error}", file=err)
         return config.EXIT_UNREADABLE
     except ZonesProblem as error:  # нет кадра, стадии или поля, либо выбор неоднозначен

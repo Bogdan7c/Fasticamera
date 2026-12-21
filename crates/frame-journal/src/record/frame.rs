@@ -1,11 +1,11 @@
 //! Записи оси времени «до кодера»: кадр камеры, шаг видео и время видеокарты шага.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::label::StaticLabel;
 
 /// Замкнулась ли пара «кадр + метаданные» (`camera_frame.meta`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetaState {
     /// Метаданные кадра пришли и сопоставлены.

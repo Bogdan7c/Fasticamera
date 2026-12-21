@@ -12,6 +12,7 @@ mod flash_support;
 mod frame_rate_fallback;
 mod front_half_rate_fallback;
 mod journal;
+mod journal_inputs;
 mod journal_three_a;
 mod journal_three_a_actions;
 mod journal_three_a_repeat;

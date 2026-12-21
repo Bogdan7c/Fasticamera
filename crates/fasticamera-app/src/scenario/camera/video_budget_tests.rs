@@ -11,7 +11,7 @@ use super::super::video_budget_stabilizer::StabilizerReading;
 use super::super::video_render_integrity::RenderRecordingIntegrity;
 use super::*;
 use crate::runtime_config::RuntimeConfig;
-use crate::video_budget_config::BudgetResolution;
+use crate::video_budget_config::{BudgetAction, BudgetResolution};
 
 fn names(plan: &VideoBudgetPlan) -> Vec<&'static str> {
     build_steps(plan, &MeasurementSlot::default())
@@ -146,5 +146,24 @@ fn the_scenario_is_registered_under_its_name_and_builds_an_observing_scenario() 
     assert_eq!(
         CameraScenario::VideoBudget.observing().camera_screen_policy(),
         CameraScreenPolicy::KeepRunning
+    );
+}
+
+#[test]
+fn actions_before_recording_run_after_the_setup_and_before_the_recording_step() {
+    let plan = VideoBudgetPlan {
+        actions_before_recording: vec![BudgetAction::Zoom],
+        ..VideoBudgetPlan::default()
+    };
+
+    assert_eq!(
+        names(&plan),
+        [
+            "enter_video_mode",
+            "plan_format",
+            "plan_stabilization",
+            "before_recording_actions",
+            "video_budget_record"
+        ]
     );
 }

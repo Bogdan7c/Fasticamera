@@ -11,6 +11,7 @@ use raw_series_recorder::{ConfigSnapshot, SceneRecorderConfig};
 use super::config::RawSceneSection;
 use super::ports::{FullResultCopyPort, ScenePlatform};
 use super::refusal::StartRefusal;
+use super::start::SecondCamera;
 use super::warm_up::{SceneFrameRate, WarmUpPlan};
 use super::white::SceneWhite;
 use crate::build_info::BuildInfo;
@@ -72,6 +73,7 @@ pub(super) fn journal_start_of(
     directory: &std::path::Path,
     config: &RawSceneSection,
     warm_up: &WarmUpPlan,
+    second_camera: SecondCamera,
 ) -> SceneJournalStart {
     let environment = journal.start_environment();
     SceneJournalStart {
@@ -79,6 +81,11 @@ pub(super) fn journal_start_of(
         device: identity.device.clone(),
         settings: SettingsSnapshot::new()
             .with_text("mode", "raw_scene")
+            // Те же ключи, что у видеозаписи (`settings_snapshot_of`), в пределах того, что у сцены есть: у сцены нет
+            // профиля видео (кодера, битрейта, носителя), а частота потока и вторая камера — есть. Остальные настройки —
+            // записью `settings_state` (E137).
+            .with_number("capture_fps", i64::from(warm_up.frame_rate().frames_per_second()))
+            .with_flag("dual_cam", second_camera == SecondCamera::Include)
             // Разгон: вычисленная длина, причина, входы и правило — по ним видно, почему он такой (FR94).
             .with_number("warm_up_ms", i64::from(warm_up.duration_ms()))
             .with_text("warm_up_reason", warm_up.reason().as_str())

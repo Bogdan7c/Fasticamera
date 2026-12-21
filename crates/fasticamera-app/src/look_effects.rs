@@ -35,6 +35,7 @@ use look_presets::{SaveOutcome, SaveRequestOutcome};
 use render_loop::config::ToneBaseChoice;
 use render_loop::viewfinder::ViewfinderCommand;
 
+use crate::input_journal::LookInputFeed;
 use crate::look_recipe_log::{
     EditSettleTracker, RecipeOrigin, ScenarioClaimAtPress, ViewfinderAtPress, log_recipe, log_still_press,
 };
@@ -141,6 +142,8 @@ pub struct LookEffects {
     edit_settle: EditSettleTracker,
     /// Отпечаток рецепта, записанного в лог последним: одинаковые подряд не пишем.
     last_logged_fingerprint: Option<u64>,
+    /// Запись-вход `look_recipe` в журнал «чёрный ящик» (sim-05); без `with_input_journal` — пустышка.
+    journal_inputs: LookInputFeed,
 }
 
 /// Вид, который рендеру уже доставлен: значения ручек и модель основы (каждое знает свою доставку отдельно).
@@ -195,7 +198,13 @@ impl LookEffects {
             seen_claim_releases: None,
             edit_settle: EditSettleTracker::default(),
             last_logged_fingerprint: None,
+            journal_inputs: LookInputFeed::default(),
         }
+    }
+
+    /// Подключает журнал: вид, выставленный человеком, пишется входом `look_recipe` (на изменение и в начале файла).
+    pub fn attach_input_journal(&mut self, sink: frame_journal::JournalSink) {
+        self.journal_inputs = LookInputFeed::new(sink);
     }
 
     /// Последняя проблема вида для экрана (`None` — проблем ещё не было). Каждая новая проблема получает номер на
@@ -303,6 +312,9 @@ impl LookEffects {
     /// на рендере свой вид, и после снятия исполнитель дошлёт то, что должно быть показано. Он же считает кадры покоя
     /// правок и записывает итог жеста в лог.
     pub fn retry_if_render_unsure(&mut self, render: &dyn RenderControl) {
+        // Новый файл журнала: вид, выставленный задолго до его начала, повторяется входом (E136).
+        let handle = &self.handle;
+        self.journal_inputs.repeat_if_owed(|| recipe_of(handle));
         // Отсчёт снятий заявки начинается с первого кадра исполнителя: прежние снятия его не касаются.
         let releases = render.look_claim().status().releases;
         self.seen_claim_releases.get_or_insert(releases);
@@ -329,10 +341,16 @@ impl LookEffects {
             return;
         };
         let commit = CommitKind::of(&intent);
+        // Новый файл журнала мог открыться после последнего кадра: состояние «в начале файла» — вид ДО этого
+        // намерения, поэтому повтор идёт раньше применения (тот же порядок, что у движка камеры). Иначе файл начался
+        // бы уже с нового вида, а момент правки в нём потерялся бы.
+        self.journal_inputs.repeat_if_owed(|| handle.active_recipe());
         match handle.apply(intent) {
             Ok(applied) => {
                 self.follow_up(applied, render);
                 self.note_commit(commit);
+                let handle = &self.handle;
+                self.journal_inputs.note_changed(|| recipe_of(handle));
             }
             Err(error) => self.count_rejection(&error),
         }
@@ -550,6 +568,13 @@ impl CommitKind {
 }
 
 /// Рецепт, когда библиотеки в сборке нет: нейтральные ручки на основе конфига по умолчанию (её же берёт рендер).
+/// Действующий рецепт по ручке на библиотеку; без библиотеки — нейтраль.
+fn recipe_of(handle: &Option<LookHandle>) -> LookRecipe {
+    handle
+        .as_ref()
+        .map_or_else(unlibraried_recipe, LookHandle::active_recipe)
+}
+
 pub(crate) fn unlibraried_recipe() -> LookRecipe {
     LookRecipe {
         base: ToneBaseChoice::default().into(),

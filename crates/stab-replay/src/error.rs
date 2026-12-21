@@ -7,9 +7,38 @@ use thiserror::Error;
 
 use crate::frame_input::InputBuildError;
 
+/// Что нашлось в поле `schema` заголовка журнала, когда оно непригодно.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaFound {
+    /// В заголовке нет поля `schema` совсем.
+    Missing,
+    /// Поле есть, но значение вне 1…`newest_known`.
+    Version(u32),
+}
+
+impl std::fmt::Display for SchemaFound {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => formatter.write_str("в заголовке нет поля schema"),
+            Self::Version(version) => write!(formatter, "{version}"),
+        }
+    }
+}
+
+/// Код выхода инструмента, когда журнал снят схемой, которую повтор не знает (новее известной, нулевая или без поля).
+pub const EXIT_CODE_UNSUPPORTED_SCHEMA: u8 = 3;
+/// Код выхода для остальных непригодных журналов и ошибок запуска.
+pub const EXIT_CODE_UNUSABLE: u8 = 2;
+
 /// Журнал или настройки повтора непригодны.
 #[derive(Debug, Error)]
 pub enum ReplayError {
+    /// Схема журнала повтору неизвестна. Повтор читает схемы от 1 до `newest_known`; у новее формат мог поменяться, и
+    /// «повторить как получится» значило бы угадывать, поэтому отказ явный и со своим кодом выхода.
+    #[error(
+        "схема журнала не поддерживается: {found}; этот инструмент читает схемы от 1 до {newest_known} (повторять журнал, чью схему он не знает, значит угадывать)"
+    )]
+    UnsupportedJournalSchema { found: SchemaFound, newest_known: u32 },
     /// Файл журнала не читается.
     #[error("не удалось прочитать журнал {path}: {source}")]
     Io {
@@ -72,4 +101,14 @@ pub enum ReplayError {
         #[source]
         source: std::io::Error,
     },
+}
+
+impl ReplayError {
+    /// Код выхода процесса для этой ошибки: 3 — неизвестная схема журнала, 2 — всё остальное непригодное.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::UnsupportedJournalSchema { .. } => EXIT_CODE_UNSUPPORTED_SCHEMA,
+            _ => EXIT_CODE_UNUSABLE,
+        }
+    }
 }

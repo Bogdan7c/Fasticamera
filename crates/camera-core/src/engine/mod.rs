@@ -448,6 +448,8 @@ impl CameraEngine {
     /// до событий, которые команда вызвала.
     pub fn handle_command(&mut self, id: CommandId, command: CameraCommand, now: Instant) {
         self.counters.commands_handled += 1;
+        // Новый файл журнала: состояние человека повторяется ДО этой команды, чтобы прежнее предшествовало изменению.
+        self.journal_repeat_inputs_if_owed();
         let name = command.name();
         // Намерение до решения: по нему журнал видит, что команда сменила (например, компенсацию EV).
         let intent_before = self.desired.three_a;

@@ -14,11 +14,13 @@ use raw_frame_stream::HubLockCounters;
 
 use super::raw_scene_cost::{FullResultCost, HubLockCost};
 use super::raw_scene_findings::{SceneRead, read_scene};
+use super::raw_scene_inputs::read_scene_inputs;
+use super::raw_scene_inputs_plan::InputsExpectations;
 use super::raw_scene_plan::{SceneRunPlan, SkippedItem};
 use super::raw_scene_record::{SceneRecord, SceneRunFacts, SceneRunSlot};
 use super::raw_scene_report::{ReportInput, SceneLookup, build_report};
 use super::raw_scene_watch::{NewScene, NewScenes, SceneDirectoryWatch};
-use super::video_budget::{setup_steps, teardown_steps};
+use super::video_budget::{before_recording_steps, setup_steps, teardown_steps};
 use super::video_ui_smoke_runner::{MeasureCapture, RunnerTick, StepRunner};
 use super::video_ui_smoke_steps::SmokeStep;
 use crate::power_measurement::ThermalSnapshot;
@@ -35,9 +37,28 @@ fn build_steps(
     slot: &SceneRunSlot,
 ) -> Vec<Box<dyn SmokeStep>> {
     let mut steps = setup_steps(plan);
+    steps.extend(before_recording_steps(plan, scene_plan.action_rules));
     steps.push(Box::new(SceneRecord::new(scene_plan, watch, slot.clone())));
     steps.extend(teardown_steps(plan));
     steps
+}
+
+/// Снимать ли сцене срез наблюдения рендера и движка на каждом такте.
+///
+/// Действия управления кадром (3A) подтверждаются состоянием ДВИЖКА (`ControlView` в срезе замера): без среза их
+/// исполнение ждало бы подтверждения вечно. Плану без таких действий срез не нужен: сцена идёт, как в `sim-04`, без
+/// лишней работы на такте. Окно замера видеопути из этого среза сцена не читает (раздела 3A у сцены нет).
+fn scene_measure_capture(plan: &VideoBudgetPlan) -> MeasureCapture {
+    let has_camera_control = plan
+        .actions
+        .iter()
+        .chain(&plan.actions_before_recording)
+        .any(|action| action.is_camera_control());
+    if has_camera_control {
+        MeasureCapture::EveryTick
+    } else {
+        MeasureCapture::Skip
+    }
 }
 
 /// Живой счётчик копий полного ответа камеры; `None` — движка камеры нет.
@@ -128,8 +149,7 @@ impl RawSceneRun {
         let slot = SceneRunSlot::default();
         let skipped = scene_plan.skipped.clone();
         let steps = build_steps(plan, scene_plan, watch.clone(), &slot);
-        // Окно замера видеопути сцене не нужно: шаги берут наблюдение без снимка рендера.
-        let runner = StepRunner::start(context, steps, MeasureCapture::Skip)?;
+        let runner = StepRunner::start(context, steps, scene_measure_capture(plan))?;
         Ok(Self {
             runner,
             slot,
@@ -182,11 +202,23 @@ impl RawSceneRun {
             }
             Some(_) | None => None,
         };
+        // Входы для порта читаются только у закрытой и прочитанной сцены; не открылась читателю входов — замечание.
+        let inputs = match &lookup {
+            SceneLookup::Found {
+                scene,
+                read: SceneRead::Closed(_),
+            } => Some(read_scene_inputs(&scene.directory, &InputsExpectations::of(&self.plan))),
+            SceneLookup::Found { .. }
+            | SceneLookup::NotFound
+            | SceneLookup::Ambiguous(_)
+            | SceneLookup::CatalogUnreadable(_) => None,
+        };
         let report = build_report(ReportInput {
             plan: self.plan,
             skipped: self.skipped,
             facts,
             lookup,
+            inputs,
             full_result,
             hub_locks,
             hub_locks_secondary,

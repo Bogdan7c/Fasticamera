@@ -134,7 +134,11 @@ fn lan_share_does_not_change_the_schema_version() {
     emit_lan_share(&service, LanSharePhase::Serving, 1, 1);
     end(&service);
 
-    assert_eq!(read_lines(&path)[0]["schema"], 2);
+    assert_eq!(
+        read_lines(&path)[0]["schema"],
+        3,
+        "новый вид записи версию схемы не растит: она осталась текущей"
+    );
 }
 
 /// Испорченную строку, лежащую в настоящем файле журнала, разбор не принимает за состояние раздачи.

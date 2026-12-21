@@ -16,6 +16,8 @@ use crate::vulkan_backend::camera::journal::test_probe::{JournalFile, JournalPro
 
 /// Номер экземпляра, под которым стенд подключает журнал.
 pub(super) const INSTANCE: u32 = 7;
+/// Ёмкость кольца гироскопа стенда по умолчанию: хватает на весь сценарий без вытеснения.
+pub(super) const DEFAULT_RING_CAPACITY: usize = 8192;
 /// Период гироскопа 400 Гц, нс.
 pub(super) const GYRO_PERIOD_NS: i64 = 2_500_000;
 /// Номер кадра в потоке камеры у входного кадра `index` (нарочно не равен внутреннему `frame_id`).
@@ -145,6 +147,8 @@ pub(super) struct Scenario {
     pub journal_attached: bool,
     /// Профиль устройства стабилизатора; `None` — профиля нет и геометрия придумывается.
     pub motion_profile: Option<Arc<camera_motion::DeviceMotionProfile>>,
+    /// Сколько отсчётов держит кольцо гироскопа (малое кольцо вытесняет начало окон кадров).
+    pub ring_capacity: usize,
 }
 
 impl Scenario {
@@ -163,6 +167,7 @@ impl Scenario {
             passport_timing: |_| (Some(Duration::from_millis(8)), Some(Duration::from_millis(12))),
             journal_attached: true,
             motion_profile: None,
+            ring_capacity: DEFAULT_RING_CAPACITY,
         }
     }
 
@@ -197,7 +202,7 @@ impl Scenario {
     /// Создаёт стенд без подачи кадров (для тестов, которым нужны шаги между кадрами).
     pub fn start(self) -> Rig {
         let probe = JournalProbe::recording_with("stabilization-tape", self.desired(), JournalProbe::quick_config());
-        let ring = Arc::new(MotionRing::new(NonZeroUsize::new(8192).unwrap()));
+        let ring = Arc::new(MotionRing::new(NonZeroUsize::new(self.ring_capacity).unwrap()));
         let gravity_slot = Arc::new(GravitySlot::new());
         if let Some(sample) = self.gravity {
             gravity_slot.publish(sample);
@@ -358,9 +363,9 @@ pub(super) fn journaled_gyro(file: &JournalFile) -> Vec<(i64, f32, f32, f32)> {
     for record in file.of_kind("gyro_samples") {
         let times = record["ts"].as_array().unwrap();
         assert_eq!(
-            record["n"].as_u64().unwrap() as usize,
+            record["count"].as_u64().unwrap() as usize,
             times.len(),
-            "n сходится с массивами"
+            "count сходится с массивами"
         );
         assert!(times.len() <= 32, "пачка не больше 32 отсчётов");
         for (slot, time) in times.iter().enumerate() {

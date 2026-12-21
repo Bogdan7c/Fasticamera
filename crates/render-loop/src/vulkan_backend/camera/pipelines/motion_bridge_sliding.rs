@@ -12,6 +12,7 @@ use shell_contract::clock::BoottimeNanos;
 use shell_contract::motion::{GyroSample, MotionRing};
 
 use super::{GyroBase, MAX_CONFIRMED_BASE_AGE_NS};
+use crate::vulkan_backend::camera::journal::sensor_delivery::GyroDeliveryFacts;
 use crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats;
 
 const LOG_TARGET: &str = "fasticamera::render::denoise";
@@ -73,15 +74,26 @@ pub(super) fn should_promote_keyframe(
     preview_shift >= KEYFRAME_PROMOTE_PREVIEW_SHIFT_PX
 }
 
+/// Окно гироскопа кадра: отсчёты для решателя и факты доставки для журнала (из ОДНОГО чтения кольца).
+pub(super) struct GyroIntervalRead {
+    pub samples: Vec<GyroSample>,
+    /// До какой метки прочитано и цело ли окно (запись-вход `sensor_delivery`, E143).
+    pub delivery: GyroDeliveryFacts,
+}
+
 /// Выбирает сэмплы гироскопа на интервал от `anchor` до окончания чтения кадра `target`.
 pub(super) fn read_gyro_samples_for_interval(
     ring: Option<&MotionRing>,
     anchor: &FrameStamp,
     target: &FrameStamp,
     geometry: &CameraGeometry,
-) -> Vec<GyroSample> {
+) -> GyroIntervalRead {
     let Some(ring) = ring else {
-        return Vec::new();
+        // Кольца нет: решатель получает пустое окно, и журнал называет его пустым.
+        return GyroIntervalRead {
+            samples: Vec::new(),
+            delivery: GyroDeliveryFacts::NOTHING_READ,
+        };
     };
     let clock_ns = geometry.clock_offset().as_nanos();
     let anchor_start = anchor.timing.exposure_start().as_nanos().saturating_add(clock_ns);
@@ -94,7 +106,12 @@ pub(super) fn read_gyro_samples_for_interval(
         .saturating_add(clock_ns);
     let from = BoottimeNanos::from_nanos(anchor_start.saturating_sub(GYRO_WINDOW_MARGIN_NS));
     let to = BoottimeNanos::from_nanos(target_end.saturating_add(GYRO_WINDOW_MARGIN_NS));
-    ring.samples_between(from, to)
+    // ОДНО чтение: те же отсчёты идут решателю и в журнал, признак урезания взят под тем же замком кольца.
+    let window = ring.read_window(from, to);
+    GyroIntervalRead {
+        delivery: GyroDeliveryFacts::of_window(&window),
+        samples: window.samples,
+    }
 }
 
 /// Записывает счётчики динамического совмещения и мягкой перевязки в диагностику видоискателя.

@@ -9,12 +9,18 @@ use crate::summary::JournalSummaryGrid;
 
 /// Версия схемы файла. Менять нельзя без решения владельца плана.
 ///
+/// Схема 3 (sim-05, E134): у каждой строки, кроме `header` и `footer`, появилось поле `n` — сквозной номер записи
+/// (атомарный счётчик приёмника, общий для всех полос и файлов), и дыра в номерах внутри файла стала потерянной записью.
+/// Вместе с ним в схему вошли поля потерь (`journal_records_lost` называет номера и кадры потерянных записей), `app.revision` в заголовке и
+/// записи-входы с привязкой к кадру (`after`, `cause`). Новые ВИДЫ записей-входов (`settings_change`, `settings_state`,
+/// `look_recipe`, `sensor_delivery`, действие `lens_intent`) версию не растят — как и раньше новые виды не росли ею.
+///
 /// Схема 2 (sim-04): заголовок получил вид записи `mode = "scene"` с блоком `scene` вместо `video`, а словарь — события
 /// сцены (`scene_started`, `scene_warm_up_ended`, `scene_frame_not_recorded`, `scene_frames_discarded`, `scene_ended`,
 /// `memory_reset`) и причину
 /// сброса шумодава `scene_start`. Новые ВИДЫ событий версию не растят (так же добавлялись записи слоёв): в sim-04c —
 /// `scene_stream_changed`, `scene_stream_ended` и действие `camera_stream_restart`. Записи видео остались прежними; инструмент на ПК читает схемы 1 и 2.
-pub(crate) const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Вид записи в заголовке (`header.mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -30,11 +36,31 @@ pub(crate) struct SceneHeader<'a> {
     pub scene_id: &'a str,
 }
 
+/// Блок `header.app`: версия и тип сборки, а с схемы 3 ещё и ревизия сборки (git), если она известна.
+#[derive(Debug, Serialize)]
+pub(crate) struct HeaderApp<'a> {
+    pub version: &'a str,
+    pub build_type: &'a str,
+    /// Ревизия сборки; приложение собрано без неё — поле не пишется.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<&'a str>,
+}
+
+impl<'a> HeaderApp<'a> {
+    pub(crate) fn new(app: &'a AppInfo, revision: Option<&'a str>) -> Self {
+        Self {
+            version: &app.version,
+            build_type: &app.build_type,
+            revision,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Header<'a> {
     pub k: &'static str,
     pub schema: u32,
-    pub app: &'a AppInfo,
+    pub app: HeaderApp<'a>,
     pub device: &'a DeviceInfo,
     pub mode: HeaderMode,
     /// Описание видеофайла; только у записи видео (место и порядок ключа у видео прежние).

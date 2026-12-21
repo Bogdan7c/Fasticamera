@@ -54,7 +54,7 @@ fn scene_header_has_the_scene_block_and_no_video_block() {
     end(&service);
 
     let header = read_lines(&path).remove(0);
-    assert_eq!(header["schema"], 2);
+    assert_eq!(header["schema"], 3);
     assert_eq!(header["mode"], "scene");
     assert_eq!(header["scene"], serde_json::json!({"scene_id": "scene-7"}));
     assert!(header.get("video").is_none(), "у сцены видеофайла нет: {header}");
@@ -80,7 +80,7 @@ fn video_header_keeps_its_keys_and_their_order() {
     // Порядок ключей видео прежний; изменились только номер схемы и (у сцены) появление `scene` вместо `video`.
     assert!(
         header_line.starts_with(
-            r#"{"k":"header","schema":2,"app":{"version":"0.1.0","build_type":"release"},"device":{"model":"test-phone"},"mode":"video","video":{"file_name":"clip.mov","#
+            r#"{"k":"header","schema":3,"app":{"version":"0.1.0","build_type":"release"},"device":{"model":"test-phone"},"mode":"video","video":{"file_name":"clip.mov","#
         ),
         "{header_line}"
     );

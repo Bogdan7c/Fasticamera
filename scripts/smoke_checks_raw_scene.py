@@ -8,7 +8,8 @@
 
 * ``check_raw_scene`` — отчёт и строка: шаги пройдены, нарушений сценария нет, сцена ЗАКРЫТА, поля строки на месте и
   нужного типа; в режиме ``enforce`` дополнительно: сцена кончилась по плану (стоп или предел объёма), рекордер не
-  потерял кадров, разгон кончился;
+  потерял кадров, разгон кончился, входы для порта на месте (схема журнала 3, записи без дыр в номерах, снимок
+  настроек принят, часть ``versions`` есть; подробные нарушения входов называет сам телефон в ``violations``);
 * ``build_row``/``format_row`` — одна строка ``RAW_SCENE_ROW {json}`` (не больше 32 КиБ) для таблицы сравнения прогонов;
   печатается и у проваленного прогона;
 * ``raw_scene_cleanup`` — удаляет с телефона ТОЛЬКО свою сцену, имя и каталог которой названы в строке, и только если
@@ -174,6 +175,31 @@ def _recorder_row(recorder: object) -> dict | None:
     )
 
 
+INPUTS_FIELDS = (
+    "journal_schema",
+    "input_lines",
+    "missing_ordinals",
+    "versions_present",
+    "settings_snapshot",
+    "stabilizer_deliveries_on_scene_frames",
+    "main_stream_frames",
+    "repeated_at_file_start",
+    "inputs_by_kind",
+    "problems",
+)
+"""Поля раздела ``inputs`` отчёта, которые идут в строку: что сцена даёт порту (sim-05)."""
+EXPECTED_JOURNAL_SCHEMA = 3
+"""Схема журнала со входами для порта (Rust ``frame_journal::JOURNAL_SCHEMA_VERSION``)."""
+
+
+def _inputs_row(report: dict) -> dict | None:
+    """Раздел входов сцены: ``None`` — отчёт его не содержит (проверка входов не работала)."""
+    inputs = report.get("inputs")
+    if not isinstance(inputs, dict):
+        return None
+    return _compact({field: inputs.get(field) for field in INPUTS_FIELDS})
+
+
 def build_row(result: dict) -> dict:
     """Поля строки ``RAW_SCENE_ROW`` из результата сценария. Поле без данных в строку не пишется (ПК-проверка
     отличает «не прислали» по отсутствию ключа); ``scene_closed`` и ``scene_name`` остаются всегда, даже ``null``."""
@@ -229,6 +255,8 @@ def build_row(result: dict) -> dict:
             "sensors": sensors,
             "unavailable": _names(cost.get("not_captured")),
         },
+        "inputs": _inputs_row(report),
+        "inputs_error": report.get("inputs_error"),
         "skipped": _names(report.get("skipped")),
         "thermal": _compact({"start": _heat_summary(heat.get("start")), "end": _heat_summary(heat.get("end"))}) or None,
         "warnings": report.get("warnings") or None,
@@ -322,6 +350,7 @@ def row_problems(row: dict) -> list[str]:
             problems.append(f"cost.sensors={cost.get('sensors')!r}: ожидался список датчиков")
         if not isinstance(cost.get("unavailable"), list):
             problems.append(f"cost.unavailable={cost.get('unavailable')!r}: недоступное должно быть названо списком")
+    problems.extend(_inputs_shape_problems(row))
     _extend_violations(problems, row)
     if row.get("acceptance") == "enforce":
         problems.extend(_enforce_problems(row))
@@ -341,6 +370,46 @@ def _extend_violations(problems: list[str], row: dict) -> None:
         problems.append(f"нарушения сценария video-budget (RAW-сцена): {violations!r}")
 
 
+def _inputs_shape_problems(row: dict) -> list[str]:
+    """Раздел входов строки: если он есть, поля нужного вида (без раздела — ничего: ``enforce`` потребует его сам)."""
+    inputs = row.get("inputs")
+    if inputs is None:
+        return []
+    if not isinstance(inputs, dict):
+        return [f"inputs={inputs!r}: ожидался объект входов сцены"]
+    problems: list[str] = []
+    for field in ("input_lines", "missing_ordinals", "main_stream_frames", "stabilizer_deliveries_on_scene_frames"):
+        if not (_is_int(inputs.get(field)) and inputs[field] >= 0):
+            problems.append(f"inputs.{field}={inputs.get(field)!r}: ожидалось целое >= 0")
+    if not isinstance(inputs.get("versions_present"), bool):
+        problems.append(f"inputs.versions_present={inputs.get('versions_present')!r}: ожидался bool")
+    if not isinstance(inputs.get("problems"), list):
+        problems.append(f"inputs.problems={inputs.get('problems')!r}: ожидался список нарушений входов")
+    return problems
+
+
+def _inputs_enforce_problems(row: dict) -> list[str]:
+    """Приёмка входов: сцена даёт порту схему 3, входы без дыр, снимок настроек и версии."""
+    if row.get("inputs_error"):
+        return [f"enforce: читатель входов не открыл закрытую сцену: {row['inputs_error']}"]
+    inputs = row.get("inputs")
+    if not isinstance(inputs, dict):
+        return ["enforce: в отчёте нет раздела inputs (проверка входов сцены не работала)"]
+    problems: list[str] = []
+    if inputs.get("journal_schema") != EXPECTED_JOURNAL_SCHEMA:
+        problems.append(f"enforce: схема журнала {inputs.get('journal_schema')!r}, ожидалась {EXPECTED_JOURNAL_SCHEMA}")
+    lines = inputs.get("input_lines")
+    if not (_is_int(lines) and lines > 0):
+        problems.append(f"enforce: во входах сцены нет записей (input_lines={lines!r})")
+    if inputs.get("missing_ordinals") != 0:
+        problems.append(f"enforce: в номерах журнала дыры: пропущено {inputs.get('missing_ordinals')!r}")
+    if inputs.get("versions_present") is not True:
+        problems.append("enforce: в сцене нет части versions")
+    if inputs.get("settings_snapshot") not in ("matches_journal_state", "nothing_to_compare"):
+        problems.append(f"enforce: снимок настроек сцены не принят: {inputs.get('settings_snapshot')!r}")
+    return problems
+
+
 def _enforce_problems(row: dict) -> list[str]:
     """Приёмка ``enforce``: исход по плану, рекордер без потерь, разгон кончился."""
     problems: list[str] = []
@@ -353,6 +422,7 @@ def _enforce_problems(row: dict) -> list[str]:
         problems.append(f"enforce: рекордер потерял кадров посреди потока: {lost}")
     if row.get("warm_up_reached") is not True:
         problems.append("enforce: разгон не кончился до конца сцены, полезной части нет")
+    problems.extend(_inputs_enforce_problems(row))
     return problems
 
 

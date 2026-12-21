@@ -28,6 +28,9 @@ pub struct GyroSample {
 /// второй `t` в одном объекте JSON потерял бы одно из двух значений.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct GyroSamplesRecord {
+    /// Число отсчётов. В строке пишется как `count`, а не `n`: с схемы 3 ключ `n` занят сквозным номером записи
+    /// (в схемах 1–2 это число называлось `n`).
+    #[serde(rename = "count")]
     n: u32,
     ts: BoundedSeq<i64, GYRO_SAMPLES_PER_RECORD>,
     x: BoundedSeq<f32, GYRO_SAMPLES_PER_RECORD>,
@@ -92,10 +95,15 @@ impl GyroSamplesRecord {
     }
 }
 
-/// Форма записи в JSON при чтении: длины сверяются с `n` до того, как запись станет значением.
+/// Форма записи в JSON при чтении: длины сверяются с `count` до того, как запись станет значением.
+///
+/// В журналах схем 1–2 число отсчётов называлось `n`, а с схемы 3 `n` — сквозной номер записи (не число отсчётов), поэтому
+/// ключ `n` здесь не читается вовсе: число отсчётов старых журналов следует из длины массивов. `count`, если он есть
+/// (схема 3), сверяется с массивами.
 #[derive(Deserialize)]
 struct GyroSamplesWire {
-    n: u32,
+    #[serde(default)]
+    count: Option<u32>,
     ts: BoundedSeq<i64, GYRO_SAMPLES_PER_RECORD>,
     x: BoundedSeq<f32, GYRO_SAMPLES_PER_RECORD>,
     y: BoundedSeq<f32, GYRO_SAMPLES_PER_RECORD>,
@@ -106,10 +114,14 @@ impl<'de> Deserialize<'de> for GyroSamplesRecord {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
         let wire = GyroSamplesWire::deserialize(deserializer)?;
-        let n = usize::try_from(wire.n).map_err(D::Error::custom)?;
-        if [wire.ts.len(), wire.x.len(), wire.y.len(), wire.z.len()] != [n; 4] {
+        let held = wire.ts.len();
+        let count = match wire.count {
+            Some(count) => usize::try_from(count).map_err(D::Error::custom)?,
+            None => held,
+        };
+        if [wire.ts.len(), wire.x.len(), wire.y.len(), wire.z.len()] != [count; 4] {
             return Err(D::Error::custom(format!(
-                "gyro_samples: n = {n}, but arrays hold {}/{}/{}/{} values",
+                "gyro_samples: count = {count}, but arrays hold {}/{}/{}/{} values",
                 wire.ts.len(),
                 wire.x.len(),
                 wire.y.len(),
@@ -117,7 +129,7 @@ impl<'de> Deserialize<'de> for GyroSamplesRecord {
             )));
         }
         Ok(Self {
-            n: wire.n,
+            n: u32::try_from(held).map_err(D::Error::custom)?,
             ts: wire.ts,
             x: wire.x,
             y: wire.y,

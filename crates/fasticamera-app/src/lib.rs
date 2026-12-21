@@ -72,6 +72,7 @@ pub mod gpu_services;
 #[cfg(test)]
 mod gpu_test_support;
 pub mod horizon_facts;
+pub mod input_journal;
 pub mod jni_boundary;
 pub mod lan_sharing;
 pub mod lens_shading_profile;

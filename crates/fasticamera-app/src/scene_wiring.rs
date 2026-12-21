@@ -6,22 +6,22 @@ use std::path::Path;
 use std::sync::Arc;
 
 use android_shell::android::{AndroidAudioCaptureService, AndroidShellServices};
+use app_config::SettingsStore;
 use camera_android::{AndroidCameraDescriptionSource, FullResultCopySwitch};
 use denoise_model::DenoisePresetBank;
-use raw_series::scene::ConfigPart;
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::motion::GyroRequest;
 use shell_contract::raw_sensor::SceneSensorSource as PlatformSceneSensors;
 use shell_contract::thermal::ThermalSource;
 
+use crate::build_info::BuildInfo;
 use crate::camera_service::CameraServices;
-use crate::denoise_profiles::embedded_profile_texts;
 use crate::look_service::LookHandle;
 use crate::runtime::process_runtime;
 use crate::runtime_config::RuntimeConfig;
 use crate::scene_platform::{
-    ConfigTextSource, PresetBankDenoiseMemory, SceneGyroSource, ScenePlatformParts, SceneStreamControl,
-    SharedGyroSource, assemble_wiring, attach_camera_restart, look_snapshot_text,
+    ConfigTextSource, PresetBankDenoiseMemory, SceneConfigInputs, SceneGyroSource, ScenePlatformParts,
+    SceneStreamControl, SharedGyroSource, assemble_wiring, attach_camera_restart, scene_config_sources,
 };
 use crate::scene_recording::{FullResultCopyPort, SceneDenoiseMemorySource, SceneRecordingWiring};
 
@@ -40,6 +40,8 @@ pub struct SceneWiringInputs<'a> {
     pub shared_gyro: Arc<SharedGyroSource>,
     pub gyro_request: GyroRequest,
     pub look: &'a LookHandle,
+    /// Владелец настроек: снимок настроек сцены берётся у него (действующие, с закрепами), а не копией файла.
+    pub settings_store: &'a SettingsStore,
     pub camera: &'a CameraServices,
     pub camera_parts: SceneCameraParts,
     pub control: &'a Arc<SceneStreamControl>,
@@ -56,6 +58,7 @@ pub fn assemble_scene_wiring(inputs: SceneWiringInputs<'_>) -> Option<SceneRecor
         shared_gyro,
         gyro_request,
         look,
+        settings_store,
         camera,
         camera_parts,
         control,
@@ -79,35 +82,28 @@ pub fn assemble_scene_wiring(inputs: SceneWiringInputs<'_>) -> Option<SceneRecor
         thermal: Arc::clone(services) as Arc<dyn ThermalSource>,
         camera_descriptions: camera_parts.description_source,
         full_result_copy: Arc::new(camera_parts.full_result_copy) as Arc<dyn FullResultCopyPort>,
-        config_sources: config_sources(config, app_directory.path(), look),
+        config_sources: config_sources(config, app_directory.path(), look, settings_store),
         denoise_memory,
     };
     assemble_wiring(config.raw_scene(), control, parts)
 }
 
-/// Что сцена сохраняет о конфигурации: настройки, конфиг запуска, вид, профили устройства, которые применяет приложение.
-fn config_sources(config: &RuntimeConfig, app_directory: &Path, look: &LookHandle) -> Vec<ConfigTextSource> {
-    let mut sources = vec![ConfigTextSource::File {
-        part: ConfigPart::AppSettings,
-        path: app_directory.join(&config.app_config().file_name),
-    }];
-    match process_runtime().launch_config_json() {
-        Some(text) => sources.push(ConfigTextSource::Text {
-            part: ConfigPart::LaunchConfig,
-            json_text: text.to_owned(),
-        }),
-        None => {
-            tracing::warn!(target: "fasticamera::scene_platform", "текст конфига запуска неизвестен: сцена без него")
-        }
-    }
-    let presets_file = app_directory.join(&config.look_presets().file_name);
-    let look = look.clone();
-    sources.push(ConfigTextSource::Provider {
-        part: ConfigPart::Look,
-        build: Box::new(move || look_snapshot_text(&look.active_recipe(), &presets_file)),
-    });
-    sources.extend(ConfigTextSource::device_profiles(&embedded_profile_texts(
-        config.device(),
-    )));
-    sources
+/// Что сцена сохраняет о конфигурации: действующие настройки, конфиг запуска, вид, версии и профили устройства,
+/// которые применяет приложение. Сборка списка — в `scene_platform` (тестируется на ПК); здесь только то, что берётся
+/// из процесса Android.
+fn config_sources(
+    config: &RuntimeConfig,
+    app_directory: &Path,
+    look: &LookHandle,
+    settings_store: &SettingsStore,
+) -> Vec<ConfigTextSource> {
+    let launch_config_text = process_runtime().launch_config_json();
+    scene_config_sources(SceneConfigInputs {
+        settings_store,
+        launch_config_text,
+        look,
+        presets_file: app_directory.join(&config.look_presets().file_name),
+        build: &BuildInfo::current(),
+        device: config.device(),
+    })
 }

@@ -13,10 +13,11 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use frame_journal::input_reader::NEWEST_SUPPORTED_SCHEMA;
 use frame_journal::record::{StabConfigRecord, StabilizationRecord};
 use serde::Deserialize;
 
-use crate::error::ReplayError;
+use crate::error::{ReplayError, SchemaFound};
 use crate::gyro_pool::GyroPool;
 use crate::journal_log::{HeaderInfo, InstanceAccumulator, JournalLog, LaneLoss};
 
@@ -69,7 +70,12 @@ pub fn parse_journal(text: &str) -> Result<JournalLog, ReplayError> {
     for (index, line) in lines.iter().enumerate() {
         let is_last = index + 1 == lines.len();
         match read_line(line, &mut log, &mut accumulators, &mut gyro_samples) {
-            Ok(()) => {}
+            Ok(()) => {
+                // Схему проверяем сразу после заголовка: последующие строки новой схемы не разбираем вовсе.
+                if let Some(header) = &log.header {
+                    check_schema_is_known(header.schema)?;
+                }
+            }
             // Оборванный хвост: последняя строка, у которой не дописан даже перевод строки.
             Err(_) if is_last && !ends_with_newline => log.truncated_tail = true,
             Err(message) => {
@@ -87,6 +93,21 @@ pub fn parse_journal(text: &str) -> Result<JournalLog, ReplayError> {
         .map(|(instance, accumulator)| (instance, accumulator.finish(instance)))
         .collect();
     Ok(log)
+}
+
+/// Схема заголовка должна быть известна повтору: 1…`NEWEST_SUPPORTED_SCHEMA`. Нет поля, ноль и более новая схема —
+/// явный отказ (`UnsupportedJournalSchema`): формат новой схемы мог измениться, и «повторить как получится» значило бы
+/// угадывать. Схемы 1–3 читаются одинаково: `n` (схема 3) — лишнее поле, которое повтор не использует.
+fn check_schema_is_known(schema: Option<u32>) -> Result<(), ReplayError> {
+    let found = match schema {
+        None => SchemaFound::Missing,
+        Some(version) if (1..=NEWEST_SUPPORTED_SCHEMA).contains(&version) => return Ok(()),
+        Some(version) => SchemaFound::Version(version),
+    };
+    Err(ReplayError::UnsupportedJournalSchema {
+        found,
+        newest_known: NEWEST_SUPPORTED_SCHEMA,
+    })
 }
 
 /// Читает одну строку в журнал; текст ошибки — для сообщения с номером строки.

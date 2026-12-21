@@ -472,6 +472,11 @@ impl ChainStand {
         self.applied_products[frame]
     }
 
+    /// Намерение объектива от экрана (жест зума или кнопка): его получает движок и записывает как вход человека.
+    pub fn publish_lens_intent(&self, intent: camera_contract::zoom::LensIntent) {
+        self.camera.lens_intents().publish(intent);
+    }
+
     /// Тап по точке кадра.
     pub fn tap(&self, x: f32, y: f32) {
         self.handle()

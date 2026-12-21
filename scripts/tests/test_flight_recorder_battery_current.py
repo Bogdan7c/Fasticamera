@@ -35,7 +35,7 @@ POSITIVE = "positive_when_discharging"
 def rust_pinned_lines() -> list[dict]:
     """Строки ``battery_current``, закреплённые Rust-тестом, по порядку в исходнике."""
     source = RUST_RECORD_LINES.read_text(encoding="utf-8")
-    lines = re.findall(r'r#"(\{"t":42,"k":"battery_current".*?\})"#', source)
+    lines = re.findall(r'r#"(\{"t":42,"n":7,"k":"battery_current".*?\})"#', source)
     return [json.loads(line) for line in lines]
 
 

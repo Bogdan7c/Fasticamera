@@ -43,6 +43,18 @@ def sample_report(acceptance: str = "measure_only") -> dict:
                 {"file": "gyro.jsonl", "kind": "gyroscope", "samples": 2000, "lost_samples": 0, "loss_events": 0, "rate_hz": 200.0},
             ],
         },
+        "inputs": {
+            "journal_schema": 3,
+            "input_lines": 1850,
+            "inputs_by_kind": {"camera_frame": 1200, "sensor_delivery": 600, "settings_state": 1, "look_recipe": 1},
+            "missing_ordinals": 0,
+            "repeated_at_file_start": {"settings_state": 1, "look_recipe": 1},
+            "settings_snapshot": "matches_journal_state",
+            "versions_present": True,
+            "stabilizer_deliveries_on_scene_frames": 600,
+            "main_stream_frames": 600,
+            "problems": [],
+        },
         "cost": {
             "full_result": {
                 "window": "from_screen_settled_to_scene_read",

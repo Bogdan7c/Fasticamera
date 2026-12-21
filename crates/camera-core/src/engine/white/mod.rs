@@ -14,6 +14,7 @@
 
 mod follow;
 mod hooks;
+mod human_intent;
 mod journal;
 mod limits;
 mod owner;
@@ -35,6 +36,7 @@ use crate::white::{
     WhiteMemoryRecord, WhiteMemoryStartup, WhiteResumeRule, WhiteStatus, WhiteWiring,
 };
 use follow::{FollowChange, FollowTick};
+pub(super) use human_intent::{HeldWhiteIntent, WhiteHumanIntent};
 use owner::{FrameEffect, ManualOutcome, WhiteNotice, WhiteOwner, WhiteRemembered};
 use state_journal::{WhiteStateHint, WhiteStateJournal, WhiteStateView};
 

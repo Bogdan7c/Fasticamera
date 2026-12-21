@@ -406,6 +406,7 @@ impl ViewfinderDenoisePass {
                     .and_then(|details| details.result.exposure_time)
                     .and_then(|exposure| i64::try_from(exposure.as_nanos()).ok()),
                 anchor_missing: self.motion_bridge.take_anchor_missing_fact(),
+                gyro_delivery: self.motion_bridge.take_gyro_delivery_fact(),
             },
         });
     }

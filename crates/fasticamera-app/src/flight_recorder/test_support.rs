@@ -51,6 +51,7 @@ pub(crate) fn test_identity() -> RecorderIdentity {
         device: DeviceInfo {
             model: "test-phone".to_owned(),
         },
+        build_revision: None,
     }
 }
 

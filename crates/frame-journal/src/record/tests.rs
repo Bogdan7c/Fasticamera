@@ -8,6 +8,7 @@ fn line_of(record: impl Into<QueuedRecord>) -> String {
     append_json_line(
         &StampedRecord {
             timestamp_ns: 42,
+            ordinal: JournalOrdinal::from_raw(7),
             record: record.into(),
         },
         &mut buffer,
@@ -56,7 +57,7 @@ fn camera_frame_minimal_and_full() {
             meta: MetaState::Missing,
             missing_reason: Some(StaticLabel::new("no_result")),
         }),
-        r#"{"t":42,"k":"camera_frame","seq":7,"sensor_ns":1000,"meta":"missing","missing_reason":"no_result"}"#,
+        r#"{"t":42,"n":7,"k":"camera_frame","seq":7,"sensor_ns":1000,"meta":"missing","missing_reason":"no_result"}"#,
     );
     assert_line(
         BaseRecord::CameraFrame(CameraFrameRecord {
@@ -69,7 +70,7 @@ fn camera_frame_minimal_and_full() {
             meta: MetaState::Paired,
             missing_reason: None,
         }),
-        r#"{"t":42,"k":"camera_frame","seq":8,"sensor_ns":2000,"frame_number":5,"exposure_ns":8000000,"iso":400,"frame_duration_ns":16666666,"meta":"paired"}"#,
+        r#"{"t":42,"n":7,"k":"camera_frame","seq":8,"sensor_ns":2000,"frame_number":5,"exposure_ns":8000000,"iso":400,"frame_duration_ns":16666666,"meta":"paired"}"#,
     );
 }
 
@@ -85,7 +86,7 @@ fn video_step_and_gpu() {
             cpu_ns: 6,
             outcome: VideoStepOutcome::IspRecordFailed,
         }),
-        r#"{"t":42,"k":"video_step","seq":1,"sensor_ns":10,"slot":2,"route":"direct","wait_ns":5,"cpu_ns":6,"outcome":"isp_record_failed"}"#,
+        r#"{"t":42,"n":7,"k":"video_step","seq":1,"sensor_ns":10,"slot":2,"route":"direct","wait_ns":5,"cpu_ns":6,"outcome":"isp_record_failed"}"#,
     );
     assert_line(
         BaseRecord::VideoStepGpu(VideoStepGpuRecord {
@@ -97,7 +98,7 @@ fn video_step_and_gpu() {
             isp_warp_ns: Some(30),
             encoder_compose_ns: None,
         }),
-        r#"{"t":42,"k":"video_step_gpu","seq":1,"sensor_ns":10,"slot":2,"gpu_total_ns":900,"isp_warp_ns":30}"#,
+        r#"{"t":42,"n":7,"k":"video_step_gpu","seq":1,"sensor_ns":10,"slot":2,"gpu_total_ns":900,"isp_warp_ns":30}"#,
     );
 }
 
@@ -113,7 +114,7 @@ fn encoder_submit_all_kinds_and_outcomes() {
             drop_reason: Some(StaticLabel::new("encoder_busy")),
             encoder_present_id: Some(9),
         }),
-        r#"{"t":42,"k":"encoder_submit","sensor_ns":1,"pts_ns":2,"kind":"hidden_filler","outcome":"dropped","drop_reason":"encoder_busy","encoder_present_id":9}"#,
+        r#"{"t":42,"n":7,"k":"encoder_submit","sensor_ns":1,"pts_ns":2,"kind":"hidden_filler","outcome":"dropped","drop_reason":"encoder_busy","encoder_present_id":9}"#,
     );
     for (kind, name) in [
         (EncoderSubmitKind::Live, "live"),
@@ -132,7 +133,7 @@ fn encoder_submit_all_kinds_and_outcomes() {
         assert_eq!(
             text,
             format!(
-                r#"{{"t":42,"k":"encoder_submit","seq":3,"sensor_ns":1,"pts_ns":2,"kind":"{name}","outcome":"queued"}}"#
+                r#"{{"t":42,"n":7,"k":"encoder_submit","seq":3,"sensor_ns":1,"pts_ns":2,"kind":"{name}","outcome":"queued"}}"#
             ) + "\n"
         );
     }
@@ -151,7 +152,7 @@ fn muxer_packet_written_and_dropped() {
             outcome: MuxerPacketOutcome::Written,
             forced_step_us: Some(1),
         }),
-        r#"{"t":42,"k":"muxer_packet","backend":"rust_mov","track":"video","raw_pts_us":1000,"file_pts_us":1001,"size_bytes":4096,"key_frame":true,"outcome":"written","forced_step_us":1}"#,
+        r#"{"t":42,"n":7,"k":"muxer_packet","backend":"rust_mov","track":"video","raw_pts_us":1000,"file_pts_us":1001,"size_bytes":4096,"key_frame":true,"outcome":"written","forced_step_us":1}"#,
     );
     assert_line(
         BaseRecord::MuxerPacket(MuxerPacketRecord {
@@ -164,7 +165,7 @@ fn muxer_packet_written_and_dropped() {
             outcome: MuxerPacketOutcome::DroppedNegativePts,
             forced_step_us: None,
         }),
-        r#"{"t":42,"k":"muxer_packet","backend":"system_mp4","track":"audio","raw_pts_us":-5,"size_bytes":10,"key_frame":false,"outcome":"dropped_negative_pts"}"#,
+        r#"{"t":42,"n":7,"k":"muxer_packet","backend":"system_mp4","track":"audio","raw_pts_us":-5,"size_bytes":10,"key_frame":false,"outcome":"dropped_negative_pts"}"#,
     );
     let rust_mp4 = line_of(BaseRecord::MuxerPacket(MuxerPacketRecord {
         backend: MuxerBackend::RustMp4,
@@ -190,7 +191,7 @@ fn screen_records() {
             shown_seq: Some(4),
             shown_sensor_ns: Some(99),
         }),
-        r#"{"t":42,"k":"screen_tick","tick":3,"outcome":"skipped_previous_present_pending","swapchain_gen":1,"present_id":8,"shown_seq":4,"shown_sensor_ns":99}"#,
+        r#"{"t":42,"n":7,"k":"screen_tick","tick":3,"outcome":"skipped_previous_present_pending","swapchain_gen":1,"present_id":8,"shown_seq":4,"shown_sensor_ns":99}"#,
     );
     assert_line(
         BaseRecord::ScreenTick(ScreenTickRecord {
@@ -201,7 +202,7 @@ fn screen_records() {
             shown_seq: None,
             shown_sensor_ns: None,
         }),
-        r#"{"t":42,"k":"screen_tick","tick":4,"outcome":"surface_lost","swapchain_gen":1}"#,
+        r#"{"t":42,"n":7,"k":"screen_tick","tick":4,"outcome":"surface_lost","swapchain_gen":1}"#,
     );
     assert_line(
         BaseRecord::ScreenPresented(ScreenPresentedRecord {
@@ -210,7 +211,7 @@ fn screen_records() {
             actual_ns: 500,
             desired_ns: None,
         }),
-        r#"{"t":42,"k":"screen_presented","swapchain_gen":1,"present_id":8,"actual_ns":500}"#,
+        r#"{"t":42,"n":7,"k":"screen_presented","swapchain_gen":1,"present_id":8,"actual_ns":500}"#,
     );
 }
 
@@ -251,7 +252,7 @@ fn every_event_has_exact_line() {
                 lost_frames: None,
                 frame_number: None,
             },
-            r#"{"t":42,"k":"event","event":"frame_lost","reason":"queue_overflow","seq":3,"pts_ns":7}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"frame_lost","reason":"queue_overflow","seq":3,"pts_ns":7}"#,
         ),
         (
             EventRecord::FrameLost {
@@ -262,21 +263,21 @@ fn every_event_has_exact_line() {
                 lost_frames: Some(3),
                 frame_number: Some(118),
             },
-            r#"{"t":42,"k":"event","event":"frame_lost","reason":"camera_lost","lost_frames":3,"frame_number":118}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"frame_lost","reason":"camera_lost","lost_frames":3,"frame_number":118}"#,
         ),
         (
             EventRecord::StopTailTimeout {
                 boundary_ns: None,
                 last_written_sensor_ns: None,
             },
-            r#"{"t":42,"k":"event","event":"stop_tail_timeout"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"stop_tail_timeout"}"#,
         ),
         (
             EventRecord::StopTailTimeout {
                 boundary_ns: Some(900),
                 last_written_sensor_ns: Some(850),
             },
-            r#"{"t":42,"k":"event","event":"stop_tail_timeout","boundary_ns":900,"last_written_sensor_ns":850}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"stop_tail_timeout","boundary_ns":900,"last_written_sensor_ns":850}"#,
         ),
         (
             EventRecord::frame_discarded(
@@ -285,51 +286,51 @@ fn every_event_has_exact_line() {
                 FrameDiscardPlace::StabilizerLookAhead,
                 FrameDiscardCause::StreamEnded,
             ),
-            r#"{"t":42,"k":"event","event":"frame_discarded","seq":17,"sensor_ns":850,"place":"stabilizer_look_ahead","cause":"stream_ended"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"frame_discarded","seq":17,"sensor_ns":850,"place":"stabilizer_look_ahead","cause":"stream_ended"}"#,
         ),
         (
             EventRecord::lan_share(LanSharePhase::Off, 0, 0),
-            r#"{"t":42,"k":"event","event":"lan_share","phase":"off","connections":0,"bytes_sent":0}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"lan_share","phase":"off","connections":0,"bytes_sent":0}"#,
         ),
         (
             EventRecord::lan_share(LanSharePhase::Serving, 2, 1_048_576),
-            r#"{"t":42,"k":"event","event":"lan_share","phase":"serving","connections":2,"bytes_sent":1048576}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"lan_share","phase":"serving","connections":2,"bytes_sent":1048576}"#,
         ),
         (
             EventRecord::lan_share(LanSharePhase::WaitingForRecording, 1, 18_446_744_073_709_551_615),
-            r#"{"t":42,"k":"event","event":"lan_share","phase":"waiting_for_recording","connections":1,"bytes_sent":18446744073709551615}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"lan_share","phase":"waiting_for_recording","connections":1,"bytes_sent":18446744073709551615}"#,
         ),
         (
             EventRecord::VideoChainLeaked,
-            r#"{"t":42,"k":"event","event":"video_chain_leaked"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"video_chain_leaked"}"#,
         ),
         (
             EventRecord::StepRingLeaked,
-            r#"{"t":42,"k":"event","event":"step_ring_leaked"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"step_ring_leaked"}"#,
         ),
         (
             EventRecord::TeardownBlockingFallback,
-            r#"{"t":42,"k":"event","event":"teardown_blocking_fallback"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"teardown_blocking_fallback"}"#,
         ),
         (
             EventRecord::EncoderLost,
-            r#"{"t":42,"k":"event","event":"encoder_lost"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"encoder_lost"}"#,
         ),
         (
             EventRecord::StepSubmitFailed,
-            r#"{"t":42,"k":"event","event":"step_submit_failed"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"step_submit_failed"}"#,
         ),
         (
             EventRecord::VideoClockFailed,
-            r#"{"t":42,"k":"event","event":"video_clock_failed"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"video_clock_failed"}"#,
         ),
         (
             EventRecord::IspRecordFailed,
-            r#"{"t":42,"k":"event","event":"isp_record_failed"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"isp_record_failed"}"#,
         ),
         (
             EventRecord::ImportCacheReimport,
-            r#"{"t":42,"k":"event","event":"import_cache_reimport"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"import_cache_reimport"}"#,
         ),
         (
             EventRecord::StabilizationDegradedAt {
@@ -337,57 +338,57 @@ fn every_event_has_exact_line() {
                 sensor_ns: None,
                 cause: StabilizationCause::GyroNoSamples,
             },
-            r#"{"t":42,"k":"event","event":"stabilization_degraded","cause":"gyro_no_samples"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"stabilization_degraded","cause":"gyro_no_samples"}"#,
         ),
         (
             EventRecord::StreamDegraded { reason: None },
-            r#"{"t":42,"k":"event","event":"stream_degraded"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"stream_degraded"}"#,
         ),
         (
             EventRecord::StreamDegraded {
                 reason: Some(StaticLabel::new("slow")),
             },
-            r#"{"t":42,"k":"event","event":"stream_degraded","reason":"slow"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"stream_degraded","reason":"slow"}"#,
         ),
         (
             EventRecord::ArmFailed {
                 reason: StaticLabel::new("no_audio"),
             },
-            r#"{"t":42,"k":"event","event":"arm_failed","reason":"no_audio"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"arm_failed","reason":"no_audio"}"#,
         ),
         (
             EventRecord::AttachTimeout,
-            r#"{"t":42,"k":"event","event":"attach_timeout"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"attach_timeout"}"#,
         ),
         (
             EventRecord::StartFailed {
                 reason: StaticLabel::new("media_store"),
             },
-            r#"{"t":42,"k":"event","event":"start_failed","reason":"media_store"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"start_failed","reason":"media_store"}"#,
         ),
         (
             EventRecord::ThermalChanged {
                 from: ThermalLevel::None,
                 to: ThermalLevel::Severe,
             },
-            r#"{"t":42,"k":"event","event":"thermal_changed","from":"none","to":"severe"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"thermal_changed","from":"none","to":"severe"}"#,
         ),
         (
             EventRecord::AutoStop {
                 reason: StaticLabel::new("storage_full"),
             },
-            r#"{"t":42,"k":"event","event":"auto_stop","reason":"storage_full"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"auto_stop","reason":"storage_full"}"#,
         ),
         (
             EventRecord::MuxerFailure { reason: None },
-            r#"{"t":42,"k":"event","event":"muxer_failure"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"muxer_failure"}"#,
         ),
         (
             EventRecord::ShaderSummaryUnavailable {
                 stage: StaticLabel::new("video_tail"),
                 reason: StaticLabel::new("build_failed"),
             },
-            r#"{"t":42,"k":"event","event":"shader_summary_unavailable","stage":"video_tail","reason":"build_failed"}"#,
+            r#"{"t":42,"n":7,"k":"event","event":"shader_summary_unavailable","stage":"video_tail","reason":"build_failed"}"#,
         ),
     ];
     for (event, expected) in cases {
@@ -474,12 +475,13 @@ fn lan_share_line_reads_back_with_its_timestamp() {
 
 #[test]
 fn lan_share_line_with_an_unknown_phase_or_a_missing_field_is_rejected() {
-    let unknown_phase = r#"{"t":42,"k":"event","event":"lan_share","phase":"paused","connections":1,"bytes_sent":5}"#;
-    let missing_phase = r#"{"t":42,"k":"event","event":"lan_share","connections":1,"bytes_sent":5}"#;
-    let missing_connections = r#"{"t":42,"k":"event","event":"lan_share","phase":"serving","bytes_sent":5}"#;
-    let missing_bytes = r#"{"t":42,"k":"event","event":"lan_share","phase":"serving","connections":1}"#;
+    let unknown_phase =
+        r#"{"t":42,"n":7,"k":"event","event":"lan_share","phase":"paused","connections":1,"bytes_sent":5}"#;
+    let missing_phase = r#"{"t":42,"n":7,"k":"event","event":"lan_share","connections":1,"bytes_sent":5}"#;
+    let missing_connections = r#"{"t":42,"n":7,"k":"event","event":"lan_share","phase":"serving","bytes_sent":5}"#;
+    let missing_bytes = r#"{"t":42,"n":7,"k":"event","event":"lan_share","phase":"serving","connections":1}"#;
     let negative_connections =
-        r#"{"t":42,"k":"event","event":"lan_share","phase":"serving","connections":-1,"bytes_sent":5}"#;
+        r#"{"t":42,"n":7,"k":"event","event":"lan_share","phase":"serving","connections":-1,"bytes_sent":5}"#;
     for (line, reason) in [
         (unknown_phase, "paused"),
         (missing_phase, "phase"),
@@ -510,7 +512,7 @@ fn lan_share_parser_does_not_take_other_records_for_its_own() {
         }
         other => panic!("ждали NotLanShare, получили {other:?}"),
     }
-    let action = r#"{"t":42,"k":"action","action":"record_start"}"#;
+    let action = r#"{"t":42,"n":7,"k":"action","action":"record_start"}"#;
     match LanShareState::parse_line(action) {
         Err(LanShareParseError::NotLanShare { kind, event }) => {
             assert_eq!((kind.as_str(), event), ("action", None));
@@ -525,23 +527,25 @@ fn journal_own_events_have_exact_lines() {
         QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost {
             count: 12,
             lane: LossLane::Base,
+            detail: Box::new(LostRecordsDetail::none()),
         }),
-        r#"{"t":42,"k":"event","event":"journal_records_lost","count":12}"#,
+        r#"{"t":42,"n":7,"k":"event","event":"journal_records_lost","count":12}"#,
     );
     // Потеря полосы сводок — то же событие с пометкой полосы (расширение схемы 1, версия не меняется).
     assert_line(
         QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost {
             count: 3,
             lane: LossLane::Summary,
+            detail: Box::new(LostRecordsDetail::none()),
         }),
-        r#"{"t":42,"k":"event","event":"journal_records_lost","count":3,"lane":"summary"}"#,
+        r#"{"t":42,"n":7,"k":"event","event":"journal_records_lost","count":3,"lane":"summary"}"#,
     );
     assert_line(
         QueuedRecord::journal_event(JournalOwnEvent::Panic {
             thread: "render".to_owned(),
             message: "boom \"x\"".to_owned(),
         }),
-        r#"{"t":42,"k":"event","event":"panic","thread":"render","message":"boom \"x\""}"#,
+        r#"{"t":42,"n":7,"k":"event","event":"panic","thread":"render","message":"boom \"x\""}"#,
     );
 }
 
@@ -550,43 +554,43 @@ fn every_action_has_exact_line() {
     let cases: Vec<(ActionRecord, &str)> = vec![
         (
             ActionRecord::RecordStart { boundary_ns: Some(5) },
-            r#"{"t":42,"k":"action","action":"record_start","boundary_ns":5}"#,
+            r#"{"t":42,"n":7,"k":"action","action":"record_start","boundary_ns":5}"#,
         ),
         (
             ActionRecord::RecordPause { boundary_ns: None },
-            r#"{"t":42,"k":"action","action":"record_pause"}"#,
+            r#"{"t":42,"n":7,"k":"action","action":"record_pause"}"#,
         ),
         (
             ActionRecord::RecordResume { boundary_ns: Some(6) },
-            r#"{"t":42,"k":"action","action":"record_resume","boundary_ns":6}"#,
+            r#"{"t":42,"n":7,"k":"action","action":"record_resume","boundary_ns":6}"#,
         ),
         (
             ActionRecord::RecordStop { boundary_ns: None },
-            r#"{"t":42,"k":"action","action":"record_stop"}"#,
+            r#"{"t":42,"n":7,"k":"action","action":"record_stop"}"#,
         ),
         (
             ActionRecord::PhotoInRecording,
-            r#"{"t":42,"k":"action","action":"photo_in_recording"}"#,
+            r#"{"t":42,"n":7,"k":"action","action":"photo_in_recording"}"#,
         ),
         (
             ActionRecord::Zoom { ratio: 2.5 },
-            r#"{"t":42,"k":"action","action":"zoom","ratio":2.5}"#,
+            r#"{"t":42,"n":7,"k":"action","action":"zoom","ratio":2.5}"#,
         ),
         (
             ActionRecord::LensSwitched {
                 camera: StaticLabel::new("ultra_wide"),
             },
-            r#"{"t":42,"k":"action","action":"lens_switched","camera":"ultra_wide"}"#,
+            r#"{"t":42,"n":7,"k":"action","action":"lens_switched","camera":"ultra_wide"}"#,
         ),
         (
             ActionRecord::CameraStreamInactive,
-            r#"{"t":42,"k":"action","action":"camera_stream_inactive"}"#,
+            r#"{"t":42,"n":7,"k":"action","action":"camera_stream_inactive"}"#,
         ),
         (
             ActionRecord::FirstLiveFrame {
                 facing: CameraFacing::Front,
             },
-            r#"{"t":42,"k":"action","action":"first_live_frame","facing":"front"}"#,
+            r#"{"t":42,"n":7,"k":"action","action":"first_live_frame","facing":"front"}"#,
         ),
     ];
     for (action, expected) in cases {
@@ -610,7 +614,7 @@ fn queued_records_report_kind_and_event_names() {
     let action: QueuedRecord = BaseRecord::Action(ActionRecord::PhotoInRecording).into();
     assert_eq!((action.kind_name(), action.event_name()), ("action", None));
     let probe = QueuedRecord::Probe(ProbeLine::Probe(ProbeRecord { value: 1 }));
-    assert_line(probe, r#"{"t":42,"k":"probe","value":1}"#);
+    assert_line(probe, r#"{"t":42,"n":7,"k":"probe","value":1}"#);
 }
 
 #[test]
@@ -619,11 +623,12 @@ fn line_is_appended_after_existing_content() {
     let mut buffer = b"previous\n".to_vec();
     let stamped = StampedRecord {
         timestamp_ns: 1,
+        ordinal: JournalOrdinal::from_raw(2),
         record: BaseRecord::Action(ActionRecord::PhotoInRecording).into(),
     };
     append_json_line(&stamped, &mut buffer).unwrap();
     assert_eq!(
         String::from_utf8(buffer).unwrap(),
-        "previous\n{\"t\":1,\"k\":\"action\",\"action\":\"photo_in_recording\"}\n"
+        "previous\n{\"t\":1,\"n\":2,\"k\":\"action\",\"action\":\"photo_in_recording\"}\n"
     );
 }

@@ -11,7 +11,8 @@ publish.workspace = true
 # переводят свои типы причин в словарь `record` (правило `frame-journal-is-leaf`).
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# `raw_value`: нагрузки записей-входов (настройки, рецепт вида) идут в строку JSON-ом как есть, без разбора и без экранирования.
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 tracing.workspace = true
 

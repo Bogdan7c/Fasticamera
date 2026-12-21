@@ -14,7 +14,7 @@
 //! | `gyro.jsonl`, `gravity.jsonl`, `accel.jsonl`, `gyro-uncal.jsonl`, `accel-uncal.jsonl`, `sensor-*.jsonl` | показания датчиков и их потери |
 //! | `camera-<имя>.description.bin` | описание камеры целиком |
 //! | `audio.pcm`, `audio.jsonl` | звук микрофона и индекс блоков |
-//! | `config-*.json` | настройки, конфиг запуска, вид, профили устройства |
+//! | `config-*.json` | настройки, конфиг запуска, вид, белое, профили устройства, версии |
 //! | журнал | файл журнала; имя и сумма — в манифесте |
 //!
 //! # Точки входа
@@ -68,7 +68,7 @@ pub use config_part::{ConfigPart, InvalidProfileName, ProfileName};
 pub use error::{SceneReadError, SceneWriteError};
 pub use files::{
     ACCEL_FILE_NAME, ACCEL_UNCAL_FILE_NAME, AUDIO_BYTES_FILE_NAME, AUDIO_INDEX_FILE_NAME, GRAVITY_FILE_NAME,
-    GYRO_FILE_NAME, GYRO_UNCAL_FILE_NAME, ScenePlace,
+    GYRO_FILE_NAME, GYRO_UNCAL_FILE_NAME, JOURNAL_FILE_SUFFIX, ScenePlace,
 };
 pub use frame::{FrameBytes, SceneFrame};
 pub use frame_line::{CameraLossBefore, RawResultRef, SceneFrameLine};
@@ -78,7 +78,10 @@ pub use manifest::{
 };
 pub use memory::{InvalidMemoryOwner, KeptReason, MemoryKept, MemoryOwner, MemoryReset, SceneFrameRef, SceneMemory};
 pub use raw_result::RawResultBlob;
-pub use reader::{FrameQuery, SceneCompletion, SceneFacts, SceneReader, SceneWarning};
+pub use reader::{
+    CameraDescriptionText, CheckedBytes, ConfigText, FrameQuery, JournalFile, SceneCompletion, SceneFacts, SceneReader,
+    SceneWarning, SealCheck,
+};
 pub use recording::{
     JournalAtClosing, SceneCapacity, SceneClosing, SceneFrameHeader, SceneFrameOutcome, SceneStart, SceneSummary,
     StreamSource,

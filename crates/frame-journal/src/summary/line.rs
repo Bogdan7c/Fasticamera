@@ -10,7 +10,22 @@ use crate::record::StaticLabel;
 #[derive(Clone, Copy)]
 pub(crate) struct StampedSummary {
     pub timestamp_ns: u64,
+    pub ordinal: crate::ordinal::JournalOrdinal,
     pub record: ShaderSummaryRecord,
+}
+
+impl crate::record::StampedLaneRecord for StampedSummary {
+    fn ordinal(&self) -> crate::ordinal::JournalOrdinal {
+        self.ordinal
+    }
+
+    fn frame_key(&self) -> Option<crate::record::FrameKey> {
+        let key = self.record.frame();
+        Some(crate::record::FrameKey {
+            seq: key.seq,
+            sensor_ns: key.sensor_ns,
+        })
+    }
 }
 
 /// Строка сводки `{"k":"shader_summary",...}`. Внутренний тег `k` — как у остальных видов журнала.

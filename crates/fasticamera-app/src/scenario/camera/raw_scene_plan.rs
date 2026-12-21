@@ -127,13 +127,6 @@ pub enum ScenePlanError {
          на кадрах, которых нет в сцене; кнопки паузы в сцене нет). Уберите pause_resume из плана или выключите --raw-scene"
     )]
     PauseButtonHidden,
-    /// Действие управления кадром (3A) подтверждается состоянием движка и измеряется окном видеопути; в сцене окна нет,
-    /// и «подтверждение без измерения» план не обещает.
-    #[error(
-        "video_budget.actions: действие {action:?} в режиме RAW-сцены не поддержано (разрешены zoom, flip_front, lens_tap, lens_pinch; \
-         dual_cam — флагом плана): раздел 3A у сцены не измеряется"
-    )]
-    ActionNotForScene { action: BudgetAction },
     /// Переворот в Dual-Cam проверяется только у сцены (FR95: вторая камера уходит, сцена идёт с одной основной). Видео
     /// этот случай сценарием не обещает.
     #[error(
@@ -161,11 +154,13 @@ pub struct SceneRunPlan {
 impl SceneRunPlan {
     /// Проверяет план для сцены. Первая найденная причина — в `Err`.
     pub fn of(plan: &VideoBudgetPlan, section: &RawSceneSection) -> Result<Self, ScenePlanError> {
-        for action in &plan.actions {
+        // Действия до записи проверяются тем же словарём. Управление кадром (3A) сцене разрешено (sim-05): исполнение
+        // подтверждает срез состояния движка, который сцена снимает на каждом такте (`scene_measure_capture`), а
+        // «измерение» действия — сама сцена: запись-вход в журнале с ключом кадра. Раздела 3A окна видеопути у сцены
+        // по-прежнему нет (`SkippedSection::ThreeAWindow`). Пауза и фото без записи план отвергает раньше (`validate`).
+        for action in plan.actions.iter().chain(&plan.actions_before_recording) {
             match action {
                 BudgetAction::Zoom | BudgetAction::FlipFront | BudgetAction::LensTap | BudgetAction::LensPinch => {}
-                BudgetAction::PauseResume => return Err(ScenePlanError::PauseButtonHidden),
-                BudgetAction::Still => return Err(ScenePlanError::StillButtonHidden),
                 BudgetAction::MeteringTap
                 | BudgetAction::LockHold
                 | BudgetAction::LockRelease
@@ -175,7 +170,9 @@ impl SceneRunPlan {
                 | BudgetAction::AutoExposure
                 | BudgetAction::WhitePhone
                 | BudgetAction::WhiteAuto
-                | BudgetAction::WhiteManual => return Err(ScenePlanError::ActionNotForScene { action: *action }),
+                | BudgetAction::WhiteManual => {}
+                BudgetAction::PauseResume => return Err(ScenePlanError::PauseButtonHidden),
+                BudgetAction::Still => return Err(ScenePlanError::StillButtonHidden),
             }
         }
         Ok(Self {

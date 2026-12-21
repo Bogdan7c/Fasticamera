@@ -58,7 +58,13 @@ pub enum ConfigPart {
     White,
     /// Профиль устройства: шум, движение, виньетирование и подобное.
     DeviceProfile { name: ProfileName },
+    /// Версии (E138): ревизия сборки и номера версий форматов и алгоритмов, с которыми шла запись. Содержимое кладёт
+    /// приложение, а этот crate его не разбирает; нужно оно порту, чтобы понять, чьими алгоритмами снята сцена.
+    Versions,
 }
+
+/// Начало имени профиля устройства в имени части: за ним идёт [`ProfileName`].
+const DEVICE_PROFILE_PREFIX: &str = "device-profile-";
 
 /// Как часть называется в имени файла.
 impl fmt::Display for ConfigPart {
@@ -68,7 +74,26 @@ impl fmt::Display for ConfigPart {
             Self::LaunchConfig => formatter.write_str("launch-config"),
             Self::Look => formatter.write_str("look"),
             Self::White => formatter.write_str("white"),
-            Self::DeviceProfile { name } => write!(formatter, "device-profile-{}", name.as_str()),
+            Self::DeviceProfile { name } => write!(formatter, "{DEVICE_PROFILE_PREFIX}{}", name.as_str()),
+            Self::Versions => formatter.write_str("versions"),
+        }
+    }
+}
+
+impl ConfigPart {
+    /// Часть по её имени в имени файла — обратное к [`fmt::Display`]; `None` — это не имя части. Нужно читателю
+    /// сцены, оборванной сбоем: списка частей в её манифесте нет, и они находятся по именам файлов.
+    pub(crate) fn from_display_name(name: &str) -> Option<Self> {
+        match name {
+            "app-settings" => Some(Self::AppSettings),
+            "launch-config" => Some(Self::LaunchConfig),
+            "look" => Some(Self::Look),
+            "white" => Some(Self::White),
+            "versions" => Some(Self::Versions),
+            other => other
+                .strip_prefix(DEVICE_PROFILE_PREFIX)
+                .and_then(|profile| ProfileName::new(profile).ok())
+                .map(|name| Self::DeviceProfile { name }),
         }
     }
 }
@@ -88,5 +113,42 @@ mod tests {
             );
         }
         assert!(ProfileName::new("camera-motion").is_ok());
+    }
+
+    /// Каждая часть называется в имени файла так, что по имени её находят обратно. Новый вариант перечисления не
+    /// соберётся, пока его не добавят и сюда: `match` без «всего прочего».
+    #[test]
+    fn every_part_is_found_again_by_its_display_name() {
+        let every_part = [
+            ConfigPart::AppSettings,
+            ConfigPart::LaunchConfig,
+            ConfigPart::Look,
+            ConfigPart::White,
+            ConfigPart::DeviceProfile {
+                name: ProfileName::new("camera-motion").unwrap(),
+            },
+            ConfigPart::Versions,
+        ];
+        for part in &every_part {
+            match part {
+                ConfigPart::AppSettings
+                | ConfigPart::LaunchConfig
+                | ConfigPart::Look
+                | ConfigPart::White
+                | ConfigPart::DeviceProfile { .. }
+                | ConfigPart::Versions => {}
+            }
+            assert_eq!(ConfigPart::from_display_name(&part.to_string()).as_ref(), Some(part));
+        }
+        for not_a_part in [
+            "",
+            "config",
+            "device-profile-",
+            "device-profile-Шум",
+            "versions-2",
+            "Look",
+        ] {
+            assert_eq!(ConfigPart::from_display_name(not_a_part), None, "«{not_a_part}»");
+        }
     }
 }

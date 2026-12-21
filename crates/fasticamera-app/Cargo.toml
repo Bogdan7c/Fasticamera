@@ -46,6 +46,8 @@ raw-frame-stream.workspace = true
 # Запись RAW-сцены на телефоне (sim-04): формат сцены и рекордер; приложение владеет только жизнью сцены.
 raw-series.workspace = true
 raw-series-recorder.workspace = true
+# Читатель входов сцены (sim-05): проверка входов на телефоне после сцены и сквозные тесты читают сцену им же, как порт.
+scene-inputs.workspace = true
 render-loop.workspace = true
 shell-contract.workspace = true
 # Словарь снимка: план, события проявления, фазы.

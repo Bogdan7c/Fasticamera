@@ -456,3 +456,105 @@ fn actions_that_break_or_freeze_under_a_lock_are_refused_between_lock_hold_and_l
         );
     }
 }
+
+fn before_recording_plan(
+    before: &[BudgetAction],
+    during: &[BudgetAction],
+    settle_ms: u64,
+) -> Result<VideoBudgetPlan, VideoBudgetPlanError> {
+    let plan = VideoBudgetPlan {
+        actions_before_recording: before.to_vec(),
+        actions: during.to_vec(),
+        before_recording_settle_ms: settle_ms,
+        duration_ms: 40_000,
+        ..VideoBudgetPlan::default()
+    };
+    plan.validate().map(|()| plan)
+}
+
+#[test]
+fn actions_before_recording_are_read_by_name_and_default_to_a_settle_longer_than_the_journal_prehistory() {
+    let plan: VideoBudgetPlan =
+        parse(r#"{"actions_before_recording":["zoom","ev_shift"],"before_recording_settle_ms":4500}"#)
+            .expect("форма плана верна");
+    let default_plan = parse("{}").expect("пустой план");
+
+    assert_eq!(
+        plan.actions_before_recording,
+        vec![BudgetAction::Zoom, BudgetAction::EvShift]
+    );
+    assert_eq!(plan.before_recording_settle(), Duration::from_millis(4_500));
+    assert_eq!(plan.validate(), Ok(()));
+    assert!(default_plan.actions_before_recording.is_empty());
+    assert_eq!(
+        default_plan.before_recording_settle_ms, 3_000,
+        "умолчание — 3 с, дольше предыстории журнала в 2 с"
+    );
+}
+
+#[test]
+fn pause_and_still_cannot_be_done_before_the_recording_exists() {
+    for action in [BudgetAction::PauseResume, BudgetAction::Still] {
+        let error = before_recording_plan(&[action], &[], 3_000).expect_err("без записи нельзя");
+
+        assert_eq!(error, VideoBudgetPlanError::ActionNeedsRecording { action });
+        assert!(
+            error.to_string().contains("video_budget.actions_before_recording"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn an_action_cannot_be_both_before_and_during_the_recording_or_repeated() {
+    let overlap = before_recording_plan(&[BudgetAction::Zoom], &[BudgetAction::Zoom], 3_000).expect_err("пересечение");
+    let repeated = before_recording_plan(&[BudgetAction::Zoom, BudgetAction::Zoom], &[], 3_000).expect_err("повтор");
+
+    assert_eq!(
+        overlap,
+        VideoBudgetPlanError::DuplicateActionBeforeRecording {
+            action: BudgetAction::Zoom
+        }
+    );
+    assert_eq!(
+        repeated,
+        VideoBudgetPlanError::DuplicateActionBeforeRecording {
+            action: BudgetAction::Zoom
+        }
+    );
+}
+
+#[test]
+fn the_order_rules_of_paired_actions_hold_before_the_recording_too() {
+    let release_without_hold =
+        before_recording_plan(&[BudgetAction::LockRelease], &[], 3_000).expect_err("снятие без постановки");
+    let ordered = before_recording_plan(&[BudgetAction::LockHold, BudgetAction::LockRelease], &[], 3_000);
+
+    assert!(
+        matches!(
+            release_without_hold,
+            VideoBudgetPlanError::ActionWithoutEarlierPair { .. }
+        ),
+        "{release_without_hold:?}"
+    );
+    assert!(ordered.is_ok(), "{ordered:?}");
+}
+
+#[test]
+fn the_settle_pause_must_outlast_the_journal_prehistory_and_stay_within_a_minute() {
+    for bad in [0, 2_999, 60_001] {
+        let error = before_recording_plan(&[BudgetAction::Zoom], &[], bad).expect_err("пауза вне диапазона");
+
+        assert_eq!(
+            error,
+            VideoBudgetPlanError::BeforeRecordingSettleOutOfRange { value: bad }
+        );
+        assert!(
+            error.to_string().contains("video_budget.before_recording_settle_ms"),
+            "{error}"
+        );
+    }
+    assert!(before_recording_plan(&[BudgetAction::Zoom], &[], 3_000).is_ok());
+    // Без действий до записи пауза ничего не значит и не проверяется.
+    assert!(before_recording_plan(&[], &[], 0).is_ok());
+}

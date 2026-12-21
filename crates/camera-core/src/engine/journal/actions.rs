@@ -7,7 +7,9 @@
 //! * значение берётся из состояния ПОСЛЕ решения, а не из команды: белое прижато к пределам конфига, ручные значения
 //!   читаются из принятого намерения;
 //! * основа пишется при включённом общем тумблере независимо от слоёв (E12); журнал только наблюдает (E10): ни одна
-//!   ветка движка не зависит от того, включена ли запись.
+//!   ветка движка не зависит от того, включена ли запись;
+//! * каждая из команд движка размечена: вход человека, следствие настроек или жизненный цикл (sim-05, E133). Действие
+//!   человека несёт кадр, обработанный движком последним (E135, `input_actions`).
 
 use camera_contract::control::{Control, ExposureTime, FocusDistance, Iso};
 use camera_contract::flash::VideoTorchMode;
@@ -51,32 +53,45 @@ impl CameraEngine {
         }
     }
 
+    /// Принятая команда → записи основы. Разметка исчерпывающая (E133): новая команда не соберётся, пока ей не назовут
+    /// класс. Класс определяет отправитель команды, а не её название (E43: вход пишет тот, кто его принял):
+    ///
+    /// * **человек** — команды, которые шлёт экран камеры от жеста или управление видео от пальца. Пишутся действием
+    ///   вместе с кадром, который движок обработал последним (E135), и входят в повтор состояния нового файла (E136);
+    /// * **следствие настроек** — команды приёмников настроек (`SettingsRuntime` → `EngineSettingsPort`). Входом порта
+    ///   служит снимок и изменения настроек, а не команда: действие входом не записывается (пишется только
+    ///   наблюдение, если оно уже было у этой команды, но не как вход);
+    /// * **жизненный цикл и внутреннее** — открытие, поток, фон, запись видео, сценарии стенда. Порт породит их сам из
+    ///   входов, поэтому записи-входа нет.
     fn journal_accepted_command(&self, command: &CameraCommand, before: &ThreeAIntent) {
         let intent = &self.desired.three_a;
         match command {
+            // ---- Человек. Отправитель: экран камеры (`camera_screen_camera_port`), эффект жеста ----
             CameraCommand::FocusAndExposeAt { .. } => self.journal_metering_point(AeAfLock::Unlocked),
             CameraCommand::LockFocusAndExposureAt { .. } => self.journal_metering_point(AeAfLock::Locked),
-            CameraCommand::ResetPointOfInterest => self.journal.emit_action(ActionRecord::MeteringPointReset),
+            CameraCommand::ResetPointOfInterest => self.journal_human_action(ActionRecord::MeteringPointReset),
             CameraCommand::SetExposureBias { bias } => {
-                self.journal.emit_action(ActionRecord::ExposureBias { ev: bias.ev() });
+                self.journal_human_action(ActionRecord::ExposureBias { ev: bias.ev() });
             }
+            // Отправитель в приложении — сценарии стенда (`scenario/camera/three_a*`): живой экран ручные значения
+            // шлёт через `AdjustExposure`. Команда человеческая по смыслу (ручные значения), поэтому класс — человек.
             CameraCommand::ApplyControls { .. } => {
                 // Команда несёт весь набор ручных значений: фокус входит в запись, компенсацию пишем отдельно, если
                 // она сменилась вместе с набором.
-                self.journal.emit_action(ActionRecord::ManualExposure {
+                self.journal_human_action(ActionRecord::ManualExposure {
                     iso: manual_iso(intent.controls.iso),
                     shutter_ns: manual_shutter(intent.controls.shutter),
                     focus: Some(manual_focus(intent.controls.focus)),
                 });
                 if intent.controls.exposure_bias != before.controls.exposure_bias {
-                    self.journal.emit_action(ActionRecord::ExposureBias {
+                    self.journal_human_action(ActionRecord::ExposureBias {
                         ev: intent.controls.exposure_bias.ev(),
                     });
                 }
             }
             CameraCommand::AdjustExposure { .. } => {
                 // Точечная правка выдержки или ISO фокус не трогает.
-                self.journal.emit_action(ActionRecord::ManualExposure {
+                self.journal_human_action(ActionRecord::ManualExposure {
                     iso: manual_iso(intent.controls.iso),
                     shutter_ns: manual_shutter(intent.controls.shutter),
                     focus: None,
@@ -84,7 +99,7 @@ impl CameraEngine {
             }
             CameraCommand::SetWhite { transition, .. } => {
                 let setting = self.white.held().setting;
-                self.journal.emit_action(ActionRecord::WhiteManual {
+                self.journal_human_action(ActionRecord::WhiteManual {
                     kelvin: setting.temperature.kelvin(),
                     duv: setting.tint.duv(),
                     transition: translate::transition(*transition),
@@ -96,34 +111,57 @@ impl CameraEngine {
                     WhiteAdjustment::Temperature(_) => (WhiteAxis::Temperature, setting.temperature.kelvin()),
                     WhiteAdjustment::Tint(_) => (WhiteAxis::Tint, setting.tint.duv()),
                 };
-                self.journal.emit_action(ActionRecord::WhiteAdjust {
+                self.journal_human_action(ActionRecord::WhiteAdjust {
                     axis,
                     value,
                     transition: translate::transition(*transition),
                 });
             }
             CameraCommand::TakeWhite { source, transition } => {
-                self.journal.emit_action(ActionRecord::WhiteTake {
+                self.journal_human_action(ActionRecord::WhiteTake {
                     source: StaticLabel::new(source.name()),
                     transition: translate::transition(*transition),
                 });
             }
             CameraCommand::FollowWhite { source } => {
-                self.journal.emit_action(ActionRecord::WhiteFollow {
+                self.journal_human_action(ActionRecord::WhiteFollow {
                     source: StaticLabel::new(source.name()),
                 });
             }
-            CameraCommand::SetWhiteFollowSpeed { speed } => {
-                self.journal.emit_action(ActionRecord::WhiteFollowSpeed {
-                    speed_ms: u32::try_from(speed.millis()).unwrap_or(u32::MAX),
-                });
-            }
             CameraCommand::SetWhiteFollowPause { pause } => {
-                self.journal.emit_action(ActionRecord::WhiteFollowPause {
+                self.journal_human_action(ActionRecord::WhiteFollowPause {
                     pause: match pause {
                         WhiteFollowPause::Running => FollowPause::Running,
                         WhiteFollowPause::Paused => FollowPause::Paused,
                     },
+                });
+            }
+            // Экран ставит паузу, пока открыт раздел калибровки, и снимает при закрытии: эффект жеста человека.
+            // Пауза замораживает решения автоэкспозиции, поэтому порту она нужна как вход.
+            CameraCommand::SetExposurePause { pause } => {
+                self.journal_human_action(ActionRecord::ExposureTrackingPause {
+                    pause: translate::exposure_pause(*pause),
+                });
+            }
+            // Отправитель: управление видео (`video_control::driver`, палец на кнопке фонарика). Фонарик меняет свет
+            // сцены: выбор режима — действие человека. `Accepted` приходит только при реальной смене состояния,
+            // повтор того же режима записи не даёт.
+            CameraCommand::SetVideoTorchMode { mode } => {
+                self.journal_human_action(ActionRecord::Torch {
+                    mode: match mode {
+                        VideoTorchMode::Off => TorchModeRecord::Off,
+                        VideoTorchMode::On => TorchModeRecord::On,
+                        VideoTorchMode::Auto => TorchModeRecord::Auto,
+                    },
+                });
+            }
+
+            // ---- Следствие настроек. Отправитель: `SettingsRuntime` через `EngineSettingsPort` ----
+            // Вход порта — `settings_change`/`settings_state`. Наблюдение «что принял движок» пишется как раньше, но
+            // не как вход, и без кадра.
+            CameraCommand::SetFlickerProtection { setting } => {
+                self.journal.emit_action(ActionRecord::FlickerProtection {
+                    mode: translate::flicker_mode(*setting),
                 });
             }
             CameraCommand::SetWhiteResumeRule { rule } => {
@@ -134,48 +172,78 @@ impl CameraEngine {
                     },
                 });
             }
-            CameraCommand::SetFlickerProtection { setting } => {
-                self.journal.emit_action(ActionRecord::FlickerProtection {
-                    mode: translate::flicker_mode(*setting),
+            // Отправитель один — настройки (`SettingsRuntime`); в `frame-journal` действие `white_follow_speed` не вход
+            // (как `white_resume_rule`). Наблюдение пишется без кадра, как раньше.
+            CameraCommand::SetWhiteFollowSpeed { speed } => {
+                self.journal.emit_action(ActionRecord::WhiteFollowSpeed {
+                    speed_ms: u32::try_from(speed.millis()).unwrap_or(u32::MAX),
                 });
             }
-            CameraCommand::SetVideoTorchMode { mode } => {
-                // Фонарик меняет свет сцены: выбор режима — действие человека. `Accepted` приходит только при
-                // реальной смене состояния фонарика, повтор того же режима записи не даёт.
-                self.journal.emit_action(ActionRecord::Torch {
-                    mode: match mode {
-                        VideoTorchMode::Off => TorchModeRecord::Off,
-                        VideoTorchMode::On => TorchModeRecord::On,
-                        VideoTorchMode::Auto => TorchModeRecord::Auto,
-                    },
-                });
-            }
+            // «Тёплая пауза» потока: ставит приёмник настроек, пока открыта страница настроек.
+            CameraCommand::SetStreamingPause { .. }
+            | CameraCommand::SetLowLightPriority { .. }
+            | CameraCommand::SetPhotoAutoMaxShutter { .. }
+            | CameraCommand::SetVideoAutoLowLightFps { .. }
+            | CameraCommand::SetVideoMotionShutterCap { .. } => {}
+
+            // ---- Жизненный цикл и внутреннее приложения ----
             // Не действие человека над картинкой, но причина паузы в кадрах: без записи она в журнале необъяснима.
             CameraCommand::RestartStream => self.journal.emit_action(ActionRecord::CameraStreamRestart),
-            // Остальные команды — не действия над экспозицией, фокусом и белым: их журнал покрывает другими записями.
-            _ => {}
+            // Открытие, режим, старт и стоп потока: сценарии и автозапуск видоискателя; режим видео — арминг записи.
+            CameraCommand::Open { .. }
+            | CameraCommand::Configure { .. }
+            | CameraCommand::StartStreaming { .. }
+            | CameraCommand::StopStreaming
+            | CameraCommand::Close => {}
+            // Фон и передний план: жизненный цикл приложения (`camera_service`).
+            CameraCommand::EnterBackground | CameraCommand::EnterForeground => {}
+            // Запись видео: арминг и конец записи (`video_recording`) — следствие `record_start`/`record_stop`.
+            CameraCommand::SetThreeAProfile { .. }
+            | CameraCommand::SetOpticalStabilization { .. }
+            | CameraCommand::SetDualCam { .. }
+            | CameraCommand::SetVideoRecordingActivity { .. }
+            | CameraCommand::SetVideoLensLock { .. }
+            | CameraCommand::SetStandbyPolicy { .. } => {}
+            // Смену объектива человек просит каналом намерений (`lens_intent`); у самой команды отправителей в
+            // приложении нет, только тесты и сценарии.
+            CameraCommand::SwitchTo { .. } => {}
+            // Брекетинг шлют только лабораторные сценарии (`three_a_steps_bracket`); снимок со вспышкой — решение
+            // приложения о маршруте снимка (`still_capture_service`), вход человека там — нажатие затвора.
+            CameraCommand::CaptureBracket { .. } | CameraCommand::CaptureFlashStill { .. } => {}
         }
+    }
+
+    /// Действие человека: пишется вместе с кадром, который движок обработал последним (E135).
+    fn journal_human_action(&self, action: ActionRecord) {
+        self.journal.emit_input_action(action, self.input_frame_anchor());
     }
 
     /// Тап принят: точка уже стоит в намерении, номер тапа — номер команды.
     fn journal_metering_point(&self, lock: AeAfLock) {
+        if let Some(action) = self.metering_point_record(lock) {
+            self.journal_human_action(action);
+        }
+    }
+
+    /// Точка замера в силе как запись; `None` — точки нет. Общая для самого тапа и для повтора в начале файла.
+    pub(super) fn metering_point_record(&self, lock: AeAfLock) -> Option<ActionRecord> {
         let PointOfInterest::Point { region, request } = self.desired.three_a.point else {
-            return;
+            return None;
         };
         let frame_size = self
             .session
             .as_ref()
             .map(|session| session.configured.stream.buffer_size);
-        self.journal.emit_action(ActionRecord::MeteringPoint {
+        Some(ActionRecord::MeteringPoint {
             request: request.0,
             rect: region_rect(region, frame_size),
             lock: translate::lock_state(lock),
-        });
+        })
     }
 }
 
 /// ISO человека или «авто».
-fn manual_iso(control: Control<Iso>) -> ManualValue<u32> {
+pub(super) fn manual_iso(control: Control<Iso>) -> ManualValue<u32> {
     match control {
         Control::Auto => ManualValue::Auto,
         Control::Manual(iso) => ManualValue::Manual(iso.value()),
@@ -183,7 +251,7 @@ fn manual_iso(control: Control<Iso>) -> ManualValue<u32> {
 }
 
 /// Выдержка человека (нс) или «авто».
-fn manual_shutter(control: Control<ExposureTime>) -> ManualValue<i64> {
+pub(super) fn manual_shutter(control: Control<ExposureTime>) -> ManualValue<i64> {
     match control {
         Control::Auto => ManualValue::Auto,
         Control::Manual(shutter) => {
@@ -193,7 +261,7 @@ fn manual_shutter(control: Control<ExposureTime>) -> ManualValue<i64> {
 }
 
 /// Ручная дистанция фокуса (диоптрии) или «авто».
-fn manual_focus(control: Control<FocusDistance>) -> ManualValue<f32> {
+pub(super) fn manual_focus(control: Control<FocusDistance>) -> ManualValue<f32> {
     match control {
         Control::Auto => ManualValue::Auto,
         Control::Manual(distance) => ManualValue::Manual(distance.diopters()),

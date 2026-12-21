@@ -66,6 +66,8 @@ impl RenderJournal {
         };
         match submitted {
             SubmittedDenoise::Frame(facts) => {
+                // Вход шумодава: что кольцо гироскопа отдало этому кадру (при любых слоях журнала, FR108).
+                self.note_denoise_gyro_delivery(key, facts.recorded.prepared.gyro_delivery);
                 if let Some(restart) = RestartFacts::of(facts) {
                     self.sink.emit_base(|| {
                         BaseRecord::Event(EventRecord::DenoiseReset {
@@ -584,6 +586,7 @@ mod tests {
                     iso: None,
                     exposure_ns: None,
                     anchor_missing,
+                    gyro_delivery: None,
                 },
                 layers: denoise_model::ActiveDenoiseLayers::ALL_OFF,
                 noise: NoiseThresholds::Unavailable(noise_model::NoModelReason::ProfileAbsent),

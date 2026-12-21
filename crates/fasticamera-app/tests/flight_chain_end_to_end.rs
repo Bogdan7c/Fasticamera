@@ -310,5 +310,7 @@ const TAP_Y: f32 = 0.5;
 mod controls;
 #[path = "flight_chain_end_to_end/faults.rs"]
 mod faults;
+#[path = "flight_chain_end_to_end/inputs.rs"]
+mod inputs;
 #[path = "flight_chain_end_to_end/tool_checks.rs"]
 mod tool_checks;

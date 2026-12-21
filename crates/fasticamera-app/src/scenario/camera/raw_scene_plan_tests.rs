@@ -95,8 +95,10 @@ fn zoom_flip_and_lens_changes_are_allowed_and_keep_their_order() {
 }
 
 #[test]
-fn every_camera_control_action_is_refused_by_name() {
-    for action in [
+fn every_camera_control_action_is_accepted_and_kept_in_the_scene_order() {
+    // sim-05: действия человека над экспозицией и белым — входы сцены; сцена их принимает, исполнение подтверждает
+    // срез движка (см. `scene_measure_capture`). Порядок плана сохраняется: по нему проверка входов ищет записи.
+    let actions = [
         BudgetAction::MeteringTap,
         BudgetAction::LockHold,
         BudgetAction::LockRelease,
@@ -107,14 +109,11 @@ fn every_camera_control_action_is_refused_by_name() {
         BudgetAction::WhitePhone,
         BudgetAction::WhiteAuto,
         BudgetAction::WhiteManual,
-    ] {
-        // Парные действия в плане не проверяются здесь (это работа `VideoBudgetPlan::validate`), поэтому
-        // одиночное действие даёт именно отказ сцены, а не ошибку пары.
-        let error = SceneRunPlan::of(&plan_with(&[action]), &RawSceneSection::default()).unwrap_err();
+    ];
 
-        assert_eq!(error, ScenePlanError::ActionNotForScene { action }, "{action:?}");
-        assert!(error.to_string().contains(&format!("{action:?}")));
-    }
+    let scene = SceneRunPlan::of(&plan_with(&actions), &RawSceneSection::default()).expect("3A в сцене разрешено");
+
+    assert_eq!(scene.actions, actions);
 }
 
 #[test]
@@ -226,5 +225,42 @@ fn the_expected_neighbour_follows_the_configured_threshold() {
         scene.action_rules.neighbour,
         NeighbourCamera::Warm,
         "порог поднят настройкой"
+    );
+}
+
+#[test]
+fn camera_control_actions_before_the_scene_are_accepted_like_those_during_it() {
+    let plan = VideoBudgetPlan {
+        actions_before_recording: vec![BudgetAction::EvShift],
+        ..VideoBudgetPlan::default()
+    };
+
+    let scene = SceneRunPlan::of(&plan, &RawSceneSection::default());
+
+    assert!(scene.is_ok(), "3A до сцены разрешено, как и во время неё: {scene:?}");
+}
+
+#[test]
+fn pause_before_the_scene_is_still_refused_after_camera_control_was_allowed() {
+    // Снятие запрета на 3A не должно открыть паузу: в сцене кнопки паузы нет (FR92).
+    let plan = plan_with(&[BudgetAction::EvShift, BudgetAction::PauseResume]);
+
+    let refused = SceneRunPlan::of(&plan, &RawSceneSection::default()).expect_err("пауза в сцене запрещена");
+
+    assert_eq!(refused, ScenePlanError::PauseButtonHidden);
+}
+
+#[test]
+fn zoom_before_the_scene_is_accepted() {
+    let plan = VideoBudgetPlan {
+        actions_before_recording: vec![BudgetAction::Zoom],
+        ..VideoBudgetPlan::default()
+    };
+
+    let scene_plan = SceneRunPlan::of(&plan, &RawSceneSection::default()).expect("зум до сцены допустим");
+
+    assert!(
+        scene_plan.actions.is_empty(),
+        "действия до записи не смешиваются с действиями во время сцены"
     );
 }

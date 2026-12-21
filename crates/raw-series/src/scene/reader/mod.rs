@@ -10,6 +10,9 @@
 //! Датчики (общий механизм, гироскоп и гравитация в прежнем виде) — в `sensors`.
 
 mod cameras;
+mod config;
+mod journal;
+mod seal;
 mod sensors;
 
 use std::collections::BTreeMap;
@@ -17,12 +20,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use self::cameras::cameras_by_file_name;
+use self::config::{config_files_by_name, read_unsealed};
+use self::journal::find_unsealed_journal;
+pub use self::seal::{CameraDescriptionText, CheckedBytes, ConfigText, JournalFile, SealCheck};
 use self::sensors::open_sensors;
 use super::audio_reader::SceneAudio;
 use super::camera_description::CameraDescriptionFile;
 use super::config_part::ConfigPart;
 use super::error::SceneReadError;
-use super::files::{AUDIO_BYTES_FILE_NAME, AUDIO_INDEX_FILE_NAME, GYRO_FILE_NAME, ScenePlace, is_plain_file_name};
+use super::files::{
+    AUDIO_BYTES_FILE_NAME, AUDIO_INDEX_FILE_NAME, GYRO_FILE_NAME, ScenePlace, config_file_name, is_plain_file_name,
+};
 use super::frame::SceneFrame;
 use super::frame_line::SceneFrameLine;
 use super::from_series::open_series;
@@ -207,6 +215,7 @@ impl SceneReader {
         let mut facts = facts_of(&manifest, camera_lost_frames);
         if is_abandoned {
             facts.cameras = cameras_by_file_name(directory)?;
+            facts.config = config_files_by_name(directory)?;
         }
         Ok(Self {
             directory: directory.to_owned(),
@@ -365,20 +374,61 @@ impl SceneReader {
 
     // --- Прочие файлы --------------------------------------------------------------------------------
 
-    /// Сохранённая часть конфигурации; `None` — её в сцене нет. Сумма проверяется при чтении.
+    /// Сохранённая часть конфигурации, сверенная с печатью манифеста; `None` — её в сцене нет.
+    ///
+    /// Только для закрытой сцены. У сцены, оборванной сбоем, печатей нет, и если часть на диске лежит, это
+    /// [`SceneReadError::NotSealed`], а не молча принятые байты: такие части читает [`Self::config_text`], который
+    /// говорит, проверена ли сумма.
     pub fn config(&self, part: &ConfigPart) -> Result<Option<Vec<u8>>, SceneReadError> {
+        let Some(text) = self.config_text(part)? else {
+            return Ok(None);
+        };
+        match text.check {
+            SealCheck::Verified => Ok(Some(text.bytes)),
+            SealCheck::NotSealedSceneUnclosed => Err(SceneReadError::NotSealed {
+                place: ScenePlace::whole(config_file_name(part)),
+            }),
+        }
+    }
+
+    /// Сохранённая часть конфигурации и ответ, проверена ли её сумма; `None` — части в сцене нет.
+    ///
+    /// Закрытая сцена: сумма сверяется с печатью, испорченный файл — ошибка, ответ всегда
+    /// [`SealCheck::Verified`]. Оборванная сцена: части находятся по именам файлов, байты читаются как лежат
+    /// и помечены [`SealCheck::NotSealedSceneUnclosed`] — вызывающий обязан это учесть (E81).
+    pub fn config_text(&self, part: &ConfigPart) -> Result<Option<ConfigText>, SceneReadError> {
         let Some(stored) = self.facts.config.iter().find(|stored| &stored.part == part) else {
             return Ok(None);
         };
-        let path = self.checked_file(&stored.file_name)?;
-        std::fs::read(path)
-            .map(Some)
-            .map_err(|source| SceneReadError::io(ScenePlace::whole(&stored.file_name), source))
+        if self.closed_manifest.is_some() {
+            let path = self.checked_file(&stored.file_name)?;
+            let bytes = std::fs::read(path)
+                .map_err(|source| SceneReadError::io(ScenePlace::whole(&stored.file_name), source))?;
+            Ok(Some(ConfigText {
+                bytes,
+                check: SealCheck::Verified,
+            }))
+        } else {
+            let bytes = read_unsealed(&self.directory, &stored.file_name)?;
+            Ok(Some(ConfigText {
+                bytes,
+                check: SealCheck::NotSealedSceneUnclosed,
+            }))
+        }
     }
 
     /// Описание камеры целиком (E97), как его отдала платформа; `None` — для этой камеры описания нет. Сумма
-    /// проверяется при чтении.
+    /// проверяется при чтении у закрытой сцены; у оборванной файл читается как лежит, и об этом молчит только эта
+    /// сигнатура: кому важно знать, проверено ли, берёт [`Self::camera_description_text`].
     pub fn camera_description(&self, camera: &str) -> Result<Option<Vec<u8>>, SceneReadError> {
+        Ok(self.camera_description_text(camera)?.map(|text| text.bytes))
+    }
+
+    /// Описание камеры и ответ, проверена ли его сумма; `None` — для этой камеры описания нет.
+    ///
+    /// Закрытая сцена: сумма сверяется с печатью, испорченный файл — ошибка, ответ [`SealCheck::Verified`].
+    /// Оборванная сцена: файл найден по имени и прочитан как лежит, ответ [`SealCheck::NotSealedSceneUnclosed`].
+    pub fn camera_description_text(&self, camera: &str) -> Result<Option<CameraDescriptionText>, SceneReadError> {
         let Some(stored) = self
             .facts
             .cameras
@@ -387,15 +437,14 @@ impl SceneReader {
         else {
             return Ok(None);
         };
-        // У сцены без итога печати файла нет: он читается как лежит.
-        let path = if self.closed_manifest.is_some() {
-            self.checked_file(&stored.file)?
+        let (path, check) = if self.closed_manifest.is_some() {
+            (self.checked_file(&stored.file)?, SealCheck::Verified)
         } else {
-            self.directory.join(&stored.file)
+            (self.directory.join(&stored.file), SealCheck::NotSealedSceneUnclosed)
         };
-        std::fs::read(path)
-            .map(Some)
-            .map_err(|source| SceneReadError::io(ScenePlace::whole(&stored.file), source))
+        let bytes =
+            std::fs::read(path).map_err(|source| SceneReadError::io(ScenePlace::whole(&stored.file), source))?;
+        Ok(Some(CameraDescriptionText { bytes, check }))
     }
 
     /// Путь к журналу сцены; сумма проверяется здесь же. `None` — журнала при сцене нет.
@@ -404,6 +453,30 @@ impl SceneReader {
             Some(JournalLink::Linked { file }) => self.checked_file(&file.name).map(Some),
             Some(JournalLink::Missing { .. }) | None => Ok(None),
         }
+    }
+
+    /// Журнал сцены и ответ, проверена ли его сумма; `None` — журнала при сцене нет.
+    ///
+    /// Закрытая сцена: путь и печать из манифеста, сумма сверяется ([`SealCheck::Verified`]), испорченный журнал —
+    /// ошибка, как у [`Self::journal_path`]. Оборванная сцена: связи с журналом в манифесте нет, журнал ищется в
+    /// каталоге сцены по правилу формата (см. `FORMAT.md`), ответ [`SealCheck::NotSealedSceneUnclosed`]. Серия
+    /// версии 1 журнала не имеет.
+    pub fn journal_file(&self) -> Result<Option<JournalFile>, SceneReadError> {
+        if self.closed_manifest.is_some() {
+            return Ok(self.journal_path()?.map(|path| JournalFile {
+                path,
+                check: SealCheck::Verified,
+            }));
+        }
+        if self.facts.format_version != SCENE_FORMAT_VERSION {
+            return Ok(None);
+        }
+        Ok(
+            find_unsealed_journal(&self.directory, &self.facts.scene_id)?.map(|path| JournalFile {
+                path,
+                check: SealCheck::NotSealedSceneUnclosed,
+            }),
+        )
     }
 
     /// Итоговый манифест закрытой сцены.

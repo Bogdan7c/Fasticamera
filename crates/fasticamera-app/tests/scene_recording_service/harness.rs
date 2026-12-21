@@ -110,6 +110,16 @@ impl ScenePlatformParts {
         journal_mode: JournalMode,
         adjust: impl FnOnce(&mut RawSceneSection),
     ) -> (Self, SceneRecordingService) {
+        Self::assemble_with_config(label, journal_mode, adjust, Arc::new(FakeConfig))
+    }
+
+    /// То же, но с заданным источником частей конфигурации сцены (например, боевыми поставщиками приложения).
+    pub fn assemble_with_config(
+        label: &str,
+        journal_mode: JournalMode,
+        adjust: impl FnOnce(&mut RawSceneSection),
+        scene_config: Arc<dyn fasticamera::scene_recording::SceneConfigSource>,
+    ) -> (Self, SceneRecordingService) {
         let mut config = RawSceneSection {
             recorder: test_config(),
             boundary_margin_frames: 6,
@@ -151,7 +161,7 @@ impl ScenePlatformParts {
             sensors: Arc::new(NoSensors),
             audio: audio.clone(),
             full_result_copy: copy.clone(),
-            config: Arc::new(FakeConfig),
+            config: scene_config,
             denoise_memory: denoise_memory.clone(),
         };
         let catalog = SceneCatalog::new(scenes_root(root.path()));
@@ -192,6 +202,11 @@ impl ScenePlatformParts {
             _journal_owner: journal_owner,
         };
         (parts, service)
+    }
+
+    /// Связь с журналом стенда (если он включён): её отдают исполнителям, которые пишут в тот же журнал.
+    pub fn journal_link(&self) -> Option<FlightRecorderLink> {
+        self._journal_owner.as_ref().map(|(_, link, _)| link.clone())
     }
 
     /// Каталоги сцен на накопителе по имени.
@@ -302,6 +317,7 @@ fn raw_scene_journal(base: &Path) -> (RecordingJournal, (FlightRecorder, FlightR
             device: DeviceInfo {
                 model: "scene-phone".to_owned(),
             },
+            build_revision: Some("e2e-revision-0123".to_owned()),
         },
     );
     let link = recorder.link().clone();

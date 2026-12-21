@@ -25,7 +25,8 @@ use crate::tolerances::Tolerances;
 pub const USAGE: &str = "использование:\n  stab-replay <журнал.journal.jsonl> [--instance N] [--json] \
 [--tolerances phone|exact|<файл.json>] [--spec-override <файл.json>] [--frames-out <файл.jsonl>] \
 [--warm-up-ms N] [--no-memory-restore]\n\
-коды выхода: 0 — совпало, 1 — не совпало, 2 — журнал непригоден или вход неполон";
+коды выхода: 0 — совпало, 1 — не совпало, 2 — журнал непригоден или вход неполон, \
+3 — схема журнала повтору неизвестна";
 
 /// Откуда брать допуски.
 #[derive(Debug, Clone, PartialEq)]

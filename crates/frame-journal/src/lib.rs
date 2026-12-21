@@ -32,7 +32,10 @@ mod clock;
 pub mod config;
 pub mod directory;
 mod file_epoch;
+pub mod input_reader;
 pub mod layer;
+mod loss;
+mod ordinal;
 mod outcome;
 pub mod record;
 mod recording;
@@ -54,6 +57,7 @@ pub use config::{
 pub use directory::JournalDirectory;
 pub use file_epoch::JournalFileEpoch;
 pub use layer::{JournalDesired, JournalLayer, LayerSet, UnknownLayer, WarpGridDetail};
+pub use ordinal::JournalOrdinal;
 pub use outcome::{BeginOutcome, ClearOutcome, ClearSummary, EndOutcome, IoStage, JournalFailure, RecordingSummary};
 pub use recording::{
     AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
@@ -65,3 +69,5 @@ pub use summary::{
     JournalSummaryGrid, MAX_SUMMARY_FIELDS, MAX_SUMMARY_WORDS, ShaderSummaryRecord, SummaryExtent, SummaryFrameKey,
     SummaryGridError, SummaryGridSide, SummaryShape, SummaryShapeError, SummaryUnit,
 };
+/// Версия схемы файла журнала, которую пишет эта сборка (в заголовке `schema`); её приложение кладёт в версии сцены.
+pub use writer::SCHEMA_VERSION as JOURNAL_SCHEMA_VERSION;

@@ -157,6 +157,31 @@ fn an_unusable_journal_exits_two_with_a_clear_reason() {
 }
 
 #[test]
+fn a_journal_of_an_unknown_schema_exits_three_naming_the_schema() {
+    let dir = Workdir::new("schema");
+    let mut lines = closed_lines();
+    lines[0] = lines[0].replace(r#""schema":1"#, r#""schema":4"#);
+    assert!(
+        lines[0].contains(r#""schema":4"#),
+        "заголовок тестового журнала переписан"
+    );
+    let journal = dir.write_journal(&lines);
+
+    let output = run(&[path_str(&journal)]);
+
+    assert_eq!(output.status.code(), Some(3));
+    let message = stderr_of(&output);
+    assert!(message.contains("схема журнала не поддерживается: 4"), "{message}");
+    assert!(stdout_of(&output).is_empty(), "отчёта нет: повторять нечем");
+
+    // Те же данные известной схемы повторяются как обычно.
+    let mut known = closed_lines();
+    known[0] = known[0].replace(r#""schema":1"#, r#""schema":3"#);
+    let output = run(&[path_str(&dir.write_journal(&known))]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+}
+
+#[test]
 fn an_incomplete_input_exits_two_not_one() {
     let dir = Workdir::new("incomplete");
     let mut lines = closed_lines();

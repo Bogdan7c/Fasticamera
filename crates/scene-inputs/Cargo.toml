@@ -1,0 +1,31 @@
+[package]
+name = "scene-inputs"
+description = "Читатель входов RAW-сцены для порта камеры на ПК: кадры, датчики, звук, конфигурация и записи-входы журнала — и ничего из решений телефона (план flight-recorder, сессия sim-05, E92, E141)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Нейтральный crate для ПК-анализа и будущего порта. Зависит только от формата сцены (raw-series), записей-входов
+# журнала (frame-journal) и словарей. Решения журнала недостижимы: правила `scene-inputs-*` в
+# scripts/crate-boundaries.toml.
+[dependencies]
+camera-contract.workspace = true
+frame-journal.workspace = true
+raw-series.workspace = true
+shell-contract.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+camera-contract = { workspace = true, features = ["fixtures"] }
+# Синтетическая сцена нужна собственным тестам и без `--all-features`.
+raw-series = { workspace = true, features = ["synthetic-scene"] }
+serde_json.workspace = true
+
+[[bin]]
+name = "scene-inputs-report"
+path = "src/bin/scene-inputs-report.rs"
+
+[lints]
+workspace = true

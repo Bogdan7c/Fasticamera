@@ -31,24 +31,28 @@ impl WriterQueues {
             .take(config.summary_queue_capacity)
             .map(|stamped| StampedRecord {
                 timestamp_ns: stamped.timestamp_ns,
+                ordinal: stamped.ordinal,
                 record: QueuedRecord::Summary(Box::new(stamped.record.pack_for_writer())),
             });
         let stabilization = std::iter::from_fn(|| self.stabilization.try_recv().ok())
             .take(config.stabilization_queue_capacity)
             .map(|stamped| StampedRecord {
                 timestamp_ns: stamped.timestamp_ns,
+                ordinal: stamped.ordinal,
                 record: QueuedRecord::Stabilization(stamped.record.pack_for_writer()),
             });
         let processing = std::iter::from_fn(|| self.processing.try_recv().ok())
             .take(config.processing_queue_capacity)
             .map(|stamped| StampedRecord {
                 timestamp_ns: stamped.timestamp_ns,
+                ordinal: stamped.ordinal,
                 record: QueuedRecord::Processing(stamped.record.pack_for_writer()),
             });
         let three_a = std::iter::from_fn(|| self.three_a.try_recv().ok())
             .take(config.three_a_queue_capacity)
             .map(|stamped| StampedRecord {
                 timestamp_ns: stamped.timestamp_ns,
+                ordinal: stamped.ordinal,
                 record: QueuedRecord::ThreeA(stamped.record.pack_for_writer()),
             });
         // Слияние попарное, по порядку полос: основа со сводками, результат со слоем `stabilization`, результат с полосой
@@ -97,11 +101,16 @@ mod tests {
             QueuedRecord::journal_event(crate::record::JournalOwnEvent::JournalRecordsLost {
                 count: 1,
                 lane: crate::record::LossLane::Summary,
+                detail: Box::new(crate::record::LostRecordsDetail::none()),
             })
         } else {
             BaseRecord::Action(ActionRecord::PhotoInRecording).into()
         };
-        StampedRecord { timestamp_ns, record }
+        StampedRecord {
+            timestamp_ns,
+            ordinal: crate::ordinal::JournalOrdinal::from_raw(timestamp_ns),
+            record,
+        }
     }
 
     fn order(records: &[StampedRecord]) -> Vec<(u64, bool)> {
@@ -182,6 +191,7 @@ mod tests {
         };
         let summary_at = |timestamp_ns: u64| StampedSummary {
             timestamp_ns,
+            ordinal: crate::ordinal::JournalOrdinal::from_raw(timestamp_ns),
             record: ShaderSummaryRecord::new(
                 SummaryFrameKey {
                     seq: 1,
@@ -203,6 +213,7 @@ mod tests {
         };
         let control_at = |timestamp_ns: u64| StampedStabilization {
             timestamp_ns,
+            ordinal: crate::ordinal::JournalOrdinal::from_raw(timestamp_ns),
             record: StabilizationRecord::StabControl(StabControlRecord {
                 instance: 1,
                 op: StabControlOp::Reset,
@@ -212,6 +223,7 @@ mod tests {
         };
         let plan_changed_at = |timestamp_ns: u64| StampedProcessing {
             timestamp_ns,
+            ordinal: crate::ordinal::JournalOrdinal::from_raw(timestamp_ns),
             record: ProcessingLaneRecord::ProcessingZoom(ProcessingZoomRecord::ZoomPlanChanged(
                 ZoomPlanChangedRecord {
                     seq: 1,
@@ -224,6 +236,7 @@ mod tests {
         };
         let point_released_at = |timestamp_ns: u64| StampedThreeA {
             timestamp_ns,
+            ordinal: crate::ordinal::JournalOrdinal::from_raw(timestamp_ns),
             record: ThreeARecord::Exposure(ExposureRecord::AePointReleased(AePointReleasedRecord {
                 request: Some(1),
                 cause: PointReleaseReason::SceneChanged,

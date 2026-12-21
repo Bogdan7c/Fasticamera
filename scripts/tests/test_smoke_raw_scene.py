@@ -200,6 +200,44 @@ class RowTests(unittest.TestCase):
         measure = raw_scene.check_raw_scene(mutated("measure_only", findings__ending={"kind": "out_of_space"}))
         self.assertEqual(measure, [])
 
+    def test_the_row_carries_the_inputs_section_for_the_pc_port(self) -> None:
+        row = raw_scene.build_row(passed_result())
+
+        self.assertEqual(row["inputs"]["journal_schema"], 3)
+        self.assertEqual(row["inputs"]["main_stream_frames"], 600)
+        self.assertEqual(row["inputs"]["settings_snapshot"], "matches_journal_state")
+        self.assertNotIn("inputs_error", row, "ошибки чтения входов нет: ключа в строке нет")
+
+    def test_enforce_names_every_defect_of_the_inputs_the_port_would_get(self) -> None:
+        def problems_with(**changes: object) -> list[str]:
+            return raw_scene.check_raw_scene(mutated("enforce", **changes))
+
+        wrong_schema = problems_with(inputs__journal_schema=2)
+        gaps = problems_with(inputs__missing_ordinals=4)
+        no_versions = problems_with(inputs__versions_present=False)
+        bad_snapshot = problems_with(inputs__settings_snapshot="rejected")
+        empty = problems_with(inputs__input_lines=0)
+        no_section = problems_with(inputs=None)
+        unreadable = problems_with(inputs=None, inputs_error="нет манифеста")
+
+        self.assertTrue(any("схема журнала 2" in problem for problem in wrong_schema), wrong_schema)
+        self.assertTrue(any("дыры" in problem and "4" in problem for problem in gaps), gaps)
+        self.assertTrue(any("versions" in problem for problem in no_versions), no_versions)
+        self.assertTrue(any("снимок настроек" in problem and "rejected" in problem for problem in bad_snapshot), bad_snapshot)
+        self.assertTrue(any("нет записей" in problem for problem in empty), empty)
+        self.assertTrue(any("нет раздела inputs" in problem for problem in no_section), no_section)
+        self.assertTrue(any("не открыл закрытую сцену" in problem and "нет манифеста" in problem for problem in unreadable), unreadable)
+
+    def test_input_defects_are_only_numbers_in_measure_only(self) -> None:
+        defective = mutated("measure_only", inputs__journal_schema=2, inputs__missing_ordinals=4)
+
+        self.assertEqual(raw_scene.check_raw_scene(defective), [])
+
+    def test_a_malformed_inputs_section_is_a_problem_in_both_modes(self) -> None:
+        for acceptance in ("measure_only", "enforce"):
+            problems = raw_scene.check_raw_scene(mutated(acceptance, inputs__missing_ordinals="много"))
+            self.assertTrue(any("inputs.missing_ordinals" in problem for problem in problems), problems)
+
     def test_the_size_limit_ending_is_planned(self) -> None:
         self.assertEqual(raw_scene.check_raw_scene(mutated("enforce", findings__ending={"kind": "size_limit"})), [])
 

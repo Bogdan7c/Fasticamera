@@ -10,7 +10,10 @@
 //! * `ae_request` — запись запроса экспозиции, принятого камерой, и её повтор (FR36);
 //! * `focus_state` — запись плана и прогресса фокуса и её повтор (FR36);
 //! * `hooks` — точки входа `CameraEngine` (запрос принят, результат кадра, вид фокуса);
-//! * `actions` — действия человека и отказы команд (основа);
+//! * `actions` — действия человека и отказы команд (основа) и разметка каждой команды: вход человека или нет;
+//! * `input_actions` — запись входа человека с кадром, который движок обработал последним (E135), и намерение
+//!   объектива «как получено»;
+//! * `input_repeat` — повтор намерений человека в начале каждого файла журнала при любых слоях (E136);
 //! * `repeat` — память повтора (общая для слоёв, в том числе для белого);
 //! * `translate` — перевод доменных типов в словарь журнала.
 //!
@@ -25,6 +28,8 @@ mod actions;
 mod ae_request;
 mod focus_state;
 mod hooks;
+mod input_actions;
+mod input_repeat;
 pub(in crate::engine) mod repeat;
 pub(in crate::engine) mod translate;
 
@@ -48,6 +53,7 @@ pub(in crate::engine) use ae_request::{
 use focus_state::FocusStateJournal;
 pub(in crate::engine) use focus_state::FocusView;
 pub(in crate::engine) use hooks::nominal_frame_duration_ns;
+use input_repeat::InputRepeatLedger;
 
 /// Приёмник журнала внутри движка, память записанного и намерения отдачи.
 #[derive(Debug)]
@@ -57,6 +63,8 @@ pub(super) struct EngineJournal {
     ae_request: AeRequestJournal,
     /// Последнее записанное состояние фокуса и его повтор (FR36).
     focus: FocusStateJournal,
+    /// Для какого файла журнала повторены входы человека (E136); не зависит от слоёв.
+    input_repeat: InputRepeatLedger,
 }
 
 impl Default for EngineJournal {
@@ -67,10 +75,13 @@ impl Default for EngineJournal {
 
 impl EngineJournal {
     pub(super) fn new(sink: JournalSink) -> Self {
+        // Входы человека повторяются на СМЕНЕ файла: в файле, действующем при подключении, человек ещё ничего не говорил.
+        let input_repeat = InputRepeatLedger::starting_at(sink.file_epoch());
         Self {
             sink,
             ae_request: AeRequestJournal::default(),
             focus: FocusStateJournal::default(),
+            input_repeat,
         }
     }
 

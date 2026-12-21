@@ -199,6 +199,12 @@ pub enum SceneReadError {
     },
     #[error("в буфер {buffer_bytes} Б не помещается кадр {frame_bytes} Б")]
     FrameBufferSize { frame_bytes: u64, buffer_bytes: usize },
+    /// Файл есть, но сцену оборвал сбой: итогового манифеста с печатью нет, сверять сумму не с чем.
+    #[error("{place}: сцена не закрыта, печати файла нет: байты не сверены")]
+    NotSealed { place: ScenePlace },
+    /// В каталоге оборванной сцены несколько файлов, подходящих под имя журнала: какой из них её, сказать нельзя.
+    #[error("журнал оборванной сцены неоднозначен: подходят файлы {files:?}")]
+    JournalAmbiguous { files: Vec<String> },
     #[error("в сцене нет файла «{name}»")]
     FileAbsent { name: String },
     #[error("датчика с номером {id:?} в сцене нет")]

@@ -21,6 +21,7 @@ use denoise_model::{
 use denoise_vulkan::FusedOutcome;
 use noise_model::NoiseModelProvenance;
 
+use crate::vulkan_backend::camera::journal::sensor_delivery::GyroDeliveryFacts;
 use crate::vulkan_backend::camera::pipelines::motion_bridge::AnchorGap;
 
 /// Почему шумодав был создан заново (журнальная причина, E37): запрос сброса её не знает, потому что новый
@@ -53,6 +54,8 @@ pub(in crate::vulkan_backend::camera) struct PreparedFrameFacts {
     pub exposure_ns: Option<i64>,
     /// Почему ответ движения заменён заглушкой (нет опоры, нет базы гироскопа, шум не готов).
     pub anchor_missing: Option<AnchorGap>,
+    /// Что кольцо гироскопа отдало кадру (запись-вход `sensor_delivery`); `None` — окно гироскопа не читалось.
+    pub gyro_delivery: Option<GyroDeliveryFacts>,
 }
 
 /// Что записано в команды кадра: решение политики и всё, чем кадр отличается от соседей по настройкам.

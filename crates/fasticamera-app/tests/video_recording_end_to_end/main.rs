@@ -24,6 +24,7 @@ mod encoder_lost;
 mod failures;
 mod fakes;
 mod flight_journal;
+mod flight_journal_inputs;
 mod flight_journal_start_failed;
 mod flip_manual_shutter;
 mod lens_zoom_flip;
@@ -37,6 +38,7 @@ mod render_teardown;
 #[path = "../scene_recording_service/fakes.rs"]
 #[allow(dead_code, unused_imports, reason = "общие подделки платформы сцены")]
 mod scene_fakes;
+mod scene_inputs;
 #[path = "../scene_recording_service/harness.rs"]
 #[allow(dead_code, unused_imports, reason = "общий стенд платформы сцены")]
 mod scene_parts;

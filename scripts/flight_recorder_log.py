@@ -1,9 +1,9 @@
-"""Чтение журнала чёрного ящика (JSON Lines, схемы v1 и v2) с честной обработкой обрывов.
+"""Чтение журнала чёрного ящика (JSON Lines, схемы v1, v2 и v3) с честной обработкой обрывов.
 
 Правила чтения (решения E7/E8 и бриф сессии 01):
   * обрезанная последняя строка (убитое приложение) — читаем всё до обрыва, предупреждаем «журнал оборван»;
   * нет записи ``footer`` — предупреждаем «журнал оборван (нет итога)»;
-  * ``schema`` не 1 и не 2 — отказ (``JournalSchemaError``), а не попытка угадать формат;
+  * ``schema`` не 1, 2 и не 3 — отказ (``JournalSchemaError``), а не попытка угадать формат;
   * неизвестный вид ``k`` или имя события не роняет разбор: запись сохраняется и считается в сводке;
   * записи с ``t`` раньше ``header.started_ns`` — предыстория (до нажатия «Запись»), помечаются.
 """
@@ -15,7 +15,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from flight_recorder_config import SUPPORTED_SCHEMAS
+from flight_recorder_config import INPUTS_SINCE_SCHEMA, SUPPORTED_SCHEMAS
 
 # Виды записей схемы v1. Всё остальное — «неизвестный вид» (вперёд-совместимость): хранится и считается.
 KNOWN_KINDS = frozenset(
@@ -69,6 +69,11 @@ KNOWN_KINDS = frozenset(
         "white_hint",
         "focus_frame",
         "focus_state",
+        # Основа схемы 3 (sim-05): записи-входы человека и датчиков. Перечень входов целиком — ``flight_recorder_input_kinds``.
+        "settings_change",
+        "settings_state",
+        "look_recipe",
+        "sensor_delivery",
         "footer",
     }
 )
@@ -110,6 +115,17 @@ class Journal:
     @property
     def started_ns(self) -> int | None:
         return int_field(self.header, "started_ns")
+
+    @property
+    def schema(self) -> int | None:
+        """Схема журнала из заголовка (после ``read_journal`` это одна из ``SUPPORTED_SCHEMAS``)."""
+        return int_field(self.header, "schema")
+
+    @property
+    def has_ordinals_and_inputs(self) -> bool:
+        """Схема 3 и новее: у строк есть сквозной номер ``n``, а входы человека и датчиков записаны (E134)."""
+        schema = self.schema
+        return schema is not None and schema >= INPUTS_SINCE_SCHEMA
 
     @property
     def is_scene(self) -> bool:

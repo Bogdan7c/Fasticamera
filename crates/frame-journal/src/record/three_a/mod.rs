@@ -168,7 +168,57 @@ pub enum ThreeAParseError {
 #[derive(Clone, Copy)]
 pub(crate) struct StampedThreeA {
     pub timestamp_ns: u64,
+    pub ordinal: crate::ordinal::JournalOrdinal,
     pub record: ThreeARecord,
+}
+
+impl ThreeARecord {
+    /// Ключ кадра записи, если он у неё есть (для учёта потерь, E139): у заявок, состояний и решений о точке замера
+    /// кадра нет.
+    pub fn frame_key(&self) -> Option<crate::record::FrameKey> {
+        use crate::record::FrameKey;
+        match self {
+            Self::Exposure(ExposureRecord::AeFrame(frame)) => Some(FrameKey {
+                seq: frame.seq,
+                sensor_ns: frame.sensor_ns,
+            }),
+            Self::Exposure(ExposureRecord::AeMetering(metering)) => Some(FrameKey {
+                seq: metering.seq,
+                sensor_ns: metering.sensor_ns,
+            }),
+            Self::Exposure(ExposureRecord::ExposureFrame(frame)) => Some(FrameKey {
+                seq: frame.seq,
+                sensor_ns: frame.sensor_ns,
+            }),
+            Self::White(WhiteRecord::WhiteFrame(frame)) => Some(FrameKey {
+                seq: frame.seq,
+                sensor_ns: frame.sensor_ns,
+            }),
+            Self::White(WhiteRecord::WhiteHint(hint)) => Some(FrameKey {
+                seq: hint.seq,
+                sensor_ns: hint.sensor_ns,
+            }),
+            Self::Focus(FocusRecord::FocusFrame(frame)) => Some(FrameKey {
+                seq: frame.seq,
+                sensor_ns: frame.sensor_ns,
+            }),
+            Self::Exposure(
+                ExposureRecord::AeProposalReview(_) | ExposureRecord::AeRequest(_) | ExposureRecord::AePointReleased(_),
+            )
+            | Self::White(WhiteRecord::WhiteState(_))
+            | Self::Focus(FocusRecord::FocusState(_)) => None,
+        }
+    }
+}
+
+impl crate::record::StampedLaneRecord for StampedThreeA {
+    fn ordinal(&self) -> crate::ordinal::JournalOrdinal {
+        self.ordinal
+    }
+
+    fn frame_key(&self) -> Option<crate::record::FrameKey> {
+        self.record.frame_key()
+    }
 }
 
 /// Строка полосы на стороне потока записи: тело в `Box` по размеру вида. Запись очереди остаётся прежнего размера.

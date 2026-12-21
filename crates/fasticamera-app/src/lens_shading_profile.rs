@@ -20,7 +20,11 @@ use camera_contract::lens_shading::{
 };
 use serde::Deserialize;
 
+use crate::denoise_profiles::EmbeddedProfileText;
 use crate::device_config::DeviceConfig;
+
+/// Имя профиля виньетирования в снимке конфигурации сцены (строчные латинские буквы, цифры и дефис).
+pub const LENS_SHADING_PROFILE_NAME: &str = "lens-shading";
 
 /// Профиль основного устройства разработки (OnePlus 11), вшитый в сборку.
 const EMBEDDED_PROFILE_JSON: &str = include_str!("../../../device-profiles/oneplus-cph2447/lens-shading.json");
@@ -97,6 +101,19 @@ struct ProfileGrid {
 /// Калибровки вшитого профиля для устройства `device` (из конфига нативной части).
 pub fn embedded_lens_shading(device: &DeviceConfig) -> Result<LensShadingCalibrations, LensShadingProfileError> {
     parse_lens_shading_profile(EMBEDDED_PROFILE_JSON, device)
+}
+
+/// Вшитый профиль виньетирования как текст для снимка конфигурации сцены (часть `device-profile-lens-shading`).
+///
+/// Профиль идёт в сцену только если он действительно ПРИМЕНЯЕТСЯ на этом устройстве (по тому же правилу, что и
+/// [`embedded_lens_shading`]): чужому телефону чужую калибровку не применяют, и в сцену её класть незачем. Профиль,
+/// который не разобрался, в сцену не идёт (ошибка запуска и так названа при сборке камеры).
+pub fn embedded_lens_shading_profile_text(device: &DeviceConfig) -> Option<EmbeddedProfileText> {
+    let calibrations = embedded_lens_shading(device).ok()?;
+    (!calibrations.is_empty()).then_some(EmbeddedProfileText {
+        name: LENS_SHADING_PROFILE_NAME,
+        json_text: EMBEDDED_PROFILE_JSON,
+    })
 }
 
 /// Разбирает профиль `json` и отбирает его для устройства `device`.

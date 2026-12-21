@@ -30,6 +30,10 @@ pub const MAX_DURATION_MS: u64 = 600_000;
 /// Дольше минуты ждать перед нажатием `Record` незачем: пауза нужна, чтобы стабилизатор прожил дольше предыстории журнала
 /// (2 с), а не чтобы греть телефон до записи.
 pub const MAX_PRE_RECORD_MS: i64 = 60_000;
+/// Пауза между последним действием «до записи» и нажатием `Record` не короче этого, мс: дольше предыстории журнала
+/// (2 с), чтобы состояние, оставленное действиями, попало в файл как состояние в силе (sim-05), а не как свежее
+/// действие предыстории. Она же умолчание.
+pub const MIN_BEFORE_RECORDING_SETTLE_MS: u64 = 3_000;
 /// Решение владельца (10.12.2026): бюджет GPU на кадр — 70% периода кадра.
 pub const DEFAULT_GPU_BUDGET_FRACTION: f64 = 0.70;
 
@@ -264,6 +268,13 @@ pub struct VideoBudgetPlan {
     pub pre_record_ms: i64,
     /// Действия во время записи (пусто — просто запись).
     pub actions: Vec<BudgetAction>,
+    /// Действия ДО нажатия `Record` (sim-05): из того же словаря, выполняются и подтверждаются до записи, потом пауза
+    /// [`Self::before_recording_settle_ms`]. Так проверяется «состояние, выставленное задолго до старта, есть в начале
+    /// файла». Пауза и фото (`pause_resume`, `still`) без записи бессмысленны и отвергаются.
+    pub actions_before_recording: Vec<BudgetAction>,
+    /// Пауза после последнего действия «до записи» перед нажатием `Record`, мс (не меньше
+    /// [`MIN_BEFORE_RECORDING_SETTLE_MS`]). Без таких действий не используется.
+    pub before_recording_settle_ms: u64,
     /// Включить `Dual-Cam` (PiP) перед записью.
     pub dual_cam: bool,
     pub camera_screen: BudgetCameraScreen,
@@ -285,6 +296,8 @@ impl Default for VideoBudgetPlan {
             duration_ms: 60_000,
             pre_record_ms: 0,
             actions: Vec::new(),
+            actions_before_recording: Vec::new(),
+            before_recording_settle_ms: MIN_BEFORE_RECORDING_SETTLE_MS,
             dual_cam: false,
             camera_screen: BudgetCameraScreen::default(),
             gpu_work_suppression: Vec::new(),
@@ -327,6 +340,18 @@ pub enum VideoBudgetPlanError {
         "video_budget.actions: ev_shift между manual_exposure и auto_exposure: при полностью ручной экспозиции сдвиг EV игнорируется, подтвердить его нечем"
     )]
     EvShiftWhileFullyManual,
+    #[error(
+        "video_budget.actions_before_recording: действие {action:?} указано дважды или уже есть в actions (каждое выполняется один раз)"
+    )]
+    DuplicateActionBeforeRecording { action: BudgetAction },
+    #[error(
+        "video_budget.actions_before_recording: действие {action:?} требует идущей записи (пауза и фото без записи не бывают). Поставьте его в actions"
+    )]
+    ActionNeedsRecording { action: BudgetAction },
+    #[error(
+        "video_budget.before_recording_settle_ms = {value}: нужно от {MIN_BEFORE_RECORDING_SETTLE_MS} до {MAX_PRE_RECORD_MS} мс (дольше предыстории журнала в 2 с)"
+    )]
+    BeforeRecordingSettleOutOfRange { value: u64 },
     #[error("video_budget.gpu_budget_fraction = {value}: нужно число больше 0 и не больше 1")]
     GpuBudgetFractionOutOfRange { value: f64 },
     #[error(
@@ -379,6 +404,7 @@ impl VideoBudgetPlan {
             }
         }
         self.validate_control_actions()?;
+        self.validate_before_recording()?;
         let fraction = self.gpu_budget_fraction;
         if !(fraction.is_finite() && fraction > 0.0 && fraction <= 1.0) {
             return Err(VideoBudgetPlanError::GpuBudgetFractionOutOfRange { value: fraction });
@@ -419,40 +445,46 @@ impl VideoBudgetPlan {
                 required,
             });
         }
-        let position_of = |wanted: BudgetAction| self.actions.iter().position(|action| *action == wanted);
-        for (index, action) in self.actions.iter().enumerate() {
-            let Some(requires) = action.requires_earlier() else {
-                continue;
-            };
-            if !position_of(requires).is_some_and(|earlier| earlier < index) {
-                return Err(VideoBudgetPlanError::ActionWithoutEarlierPair {
-                    action: *action,
-                    requires,
-                });
-            }
-        }
-        if let Some(lock) = position_of(BudgetAction::LockHold) {
-            let release = position_of(BudgetAction::LockRelease).unwrap_or(usize::MAX);
-            let broken_by_lock = [
-                BudgetAction::MeteringTap,
-                BudgetAction::EvShift,
-                BudgetAction::EvReset,
-                BudgetAction::WhiteAuto,
-            ];
-            for action in broken_by_lock {
-                if position_of(action).is_some_and(|index| lock < index && index < release) {
-                    return Err(VideoBudgetPlanError::ActionWhileLocked { action });
+        validate_action_order(&self.actions)
+    }
+
+    /// Проверка действий «до записи»: без паузы и фото, без повторов и пересечений с `actions`, пары в порядке,
+    /// пауза после них не короче предыстории журнала. Длительность записи тут ни при чём: действия идут до неё.
+    fn validate_before_recording(&self) -> Result<(), VideoBudgetPlanError> {
+        for (index, action) in self.actions_before_recording.iter().enumerate() {
+            match action {
+                BudgetAction::PauseResume | BudgetAction::Still => {
+                    return Err(VideoBudgetPlanError::ActionNeedsRecording { action: *action });
                 }
+                BudgetAction::Zoom
+                | BudgetAction::FlipFront
+                | BudgetAction::LensTap
+                | BudgetAction::LensPinch
+                | BudgetAction::MeteringTap
+                | BudgetAction::LockHold
+                | BudgetAction::LockRelease
+                | BudgetAction::EvShift
+                | BudgetAction::EvReset
+                | BudgetAction::ManualExposure
+                | BudgetAction::AutoExposure
+                | BudgetAction::WhitePhone
+                | BudgetAction::WhiteAuto
+                | BudgetAction::WhiteManual => {}
+            }
+            if self.actions_before_recording[..index].contains(action) || self.actions.contains(action) {
+                return Err(VideoBudgetPlanError::DuplicateActionBeforeRecording { action: *action });
             }
         }
-        if let (Some(manual), Some(shift)) = (
-            position_of(BudgetAction::ManualExposure),
-            position_of(BudgetAction::EvShift),
-        ) {
-            let back_to_auto = position_of(BudgetAction::AutoExposure).unwrap_or(usize::MAX);
-            if manual < shift && shift < back_to_auto {
-                return Err(VideoBudgetPlanError::EvShiftWhileFullyManual);
-            }
+        if self.actions_before_recording.is_empty() {
+            return Ok(());
+        }
+        validate_action_order(&self.actions_before_recording)?;
+        if !(MIN_BEFORE_RECORDING_SETTLE_MS..=MAX_PRE_RECORD_MS.unsigned_abs())
+            .contains(&self.before_recording_settle_ms)
+        {
+            return Err(VideoBudgetPlanError::BeforeRecordingSettleOutOfRange {
+                value: self.before_recording_settle_ms,
+            });
         }
         Ok(())
     }
@@ -460,6 +492,11 @@ impl VideoBudgetPlan {
     /// Длина записи.
     pub fn duration(&self) -> Duration {
         Duration::from_millis(self.duration_ms)
+    }
+
+    /// Пауза после действий «до записи» перед нажатием `Record`.
+    pub fn before_recording_settle(&self) -> Duration {
+        Duration::from_millis(self.before_recording_settle_ms)
     }
 
     /// Пауза перед нажатием `Record` (после `validate` значение неотрицательное).
@@ -489,6 +526,47 @@ impl VideoBudgetPlan {
             .filter(|work| **work != SuppressibleGpuWork::ScreenPresentation)
             .fold(GpuWorkSuppression::NONE, |mask, work| mask.suppressing(*work))
     }
+}
+
+/// Порядок действий в одной последовательности: парные действия стоят после своей пары, блокировка и ручная
+/// экспозиция не ломают соседние действия (правила те же для действий во время записи и до неё).
+fn validate_action_order(actions: &[BudgetAction]) -> Result<(), VideoBudgetPlanError> {
+    let position_of = |wanted: BudgetAction| actions.iter().position(|action| *action == wanted);
+    for (index, action) in actions.iter().enumerate() {
+        let Some(requires) = action.requires_earlier() else {
+            continue;
+        };
+        if !position_of(requires).is_some_and(|earlier| earlier < index) {
+            return Err(VideoBudgetPlanError::ActionWithoutEarlierPair {
+                action: *action,
+                requires,
+            });
+        }
+    }
+    if let Some(lock) = position_of(BudgetAction::LockHold) {
+        let release = position_of(BudgetAction::LockRelease).unwrap_or(usize::MAX);
+        let broken_by_lock = [
+            BudgetAction::MeteringTap,
+            BudgetAction::EvShift,
+            BudgetAction::EvReset,
+            BudgetAction::WhiteAuto,
+        ];
+        for action in broken_by_lock {
+            if position_of(action).is_some_and(|index| lock < index && index < release) {
+                return Err(VideoBudgetPlanError::ActionWhileLocked { action });
+            }
+        }
+    }
+    if let (Some(manual), Some(shift)) = (
+        position_of(BudgetAction::ManualExposure),
+        position_of(BudgetAction::EvShift),
+    ) {
+        let back_to_auto = position_of(BudgetAction::AutoExposure).unwrap_or(usize::MAX);
+        if manual < shift && shift < back_to_auto {
+            return Err(VideoBudgetPlanError::EvShiftWhileFullyManual);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -76,6 +76,26 @@ impl StabilizationRecord {
         }
     }
 
+    /// Ключ кадра записи, если он у неё есть (для учёта потерь, E139): у отсчётов гироскопа и управляющих записей кадра
+    /// нет.
+    pub fn frame_key(&self) -> Option<crate::record::FrameKey> {
+        match self {
+            Self::StabInput(input) => Some(crate::record::FrameKey {
+                seq: input.seq,
+                sensor_ns: input.sensor_ns,
+            }),
+            Self::StabFrame(frame) => Some(crate::record::FrameKey {
+                seq: frame.seq,
+                sensor_ns: frame.sensor_ns,
+            }),
+            Self::StabGrid(grid) => Some(crate::record::FrameKey {
+                seq: grid.seq(),
+                sensor_ns: grid.sensor_ns(),
+            }),
+            Self::GyroSamples(_) | Self::StabControl(_) => None,
+        }
+    }
+
     /// Это полная сетка (она пишется только при `header.stab_full_grid`).
     pub fn is_full_grid(&self) -> bool {
         matches!(self, Self::StabGrid(_))
@@ -137,7 +157,18 @@ pub enum ParseLineError {
 #[derive(Clone, Copy)]
 pub(crate) struct StampedStabilization {
     pub timestamp_ns: u64,
+    pub ordinal: crate::ordinal::JournalOrdinal,
     pub record: StabilizationRecord,
+}
+
+impl crate::record::StampedLaneRecord for StampedStabilization {
+    fn ordinal(&self) -> crate::ordinal::JournalOrdinal {
+        self.ordinal
+    }
+
+    fn frame_key(&self) -> Option<crate::record::FrameKey> {
+        self.record.frame_key()
+    }
 }
 
 /// Строка слоя на стороне потока записи: тело в `Box` по размеру вида. Размер записи очереди остаётся прежним

@@ -28,6 +28,8 @@ pub struct JournalService {
     config: JournalConfig,
     directory: JournalDirectory,
     shared: Arc<SinkShared>,
+    /// Ревизия сборки приложения для заголовка журнала (`header.app.revision`); задаётся при создании службы.
+    build_revision: Option<String>,
     /// Получатель очереди: лежит здесь, пока поток записи не запущен.
     queue_slot: QueueSlot,
     state: Mutex<ServiceState>,
@@ -55,6 +57,7 @@ impl JournalService {
             config,
             directory,
             shared: Arc::new(SinkShared::new()),
+            build_revision: None,
             queue_slot: Arc::new(Mutex::new(None)),
             state: Mutex::new(ServiceState {
                 applied: JournalDesired::disabled(),
@@ -63,6 +66,15 @@ impl JournalService {
                 writer: None,
             }),
         })
+    }
+
+    /// Задаёт ревизию сборки приложения: она попадает в заголовок каждого файла журнала (`header.app.revision`), и по
+    /// ней видно, каким кодом снят журнал. Не вызвана — поле в заголовке не пишется. Это свойство процесса, а не записи,
+    /// поэтому оно задаётся службе один раз, а не каждому старту записи.
+    #[must_use]
+    pub fn with_build_revision(mut self, revision: impl Into<String>) -> Self {
+        self.build_revision = Some(revision.into());
+        self
     }
 
     /// Приёмник для систем. Можно раздать до включения журнала: он оживёт, когда журнал включат.
@@ -110,6 +122,7 @@ impl JournalService {
         let (reply, answer) = mpsc::sync_channel(1);
         let request = BeginRequest {
             start,
+            build_revision: self.build_revision.clone(),
             layers: state.applied.layers,
             summary_grid: state.applied.summary_grid,
             warp_grid: state.applied.warp_grid,

@@ -95,9 +95,9 @@ impl<'a> StabRecords<'a> {
                     .unwrap_or_else(|| panic!("в `{name}` не число: {record}")) as f32
             };
             assert_eq!(
-                record["n"].as_u64(),
+                record["count"].as_u64(),
                 Some(times.len() as u64),
-                "n совпадает с ts: {record}"
+                "count совпадает с ts: {record}"
             );
             for (index, time) in times.iter().enumerate() {
                 samples.push((

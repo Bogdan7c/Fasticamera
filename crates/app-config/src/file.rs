@@ -291,7 +291,7 @@ impl SettingsFile {
 
 /// Убирает отменённое поле `settings.video.dual_cam.layout` из старых файлов схемы v2,
 /// чтобы сохранённый ранее `settings.json` продолжал читаться без карантина.
-fn strip_legacy_dual_cam_layout(document: &mut Value) {
+pub(crate) fn strip_legacy_dual_cam_layout(document: &mut Value) {
     if let Some(dual_cam) = document
         .get_mut("settings")
         .and_then(Value::as_object_mut)

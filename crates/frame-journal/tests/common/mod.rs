@@ -3,6 +3,7 @@
 //! `dead_code` здесь разрешён (общий модуль подключается в каждый бинарник целиком).
 #![allow(dead_code)]
 
+pub mod inputs;
 pub mod processing;
 pub mod stab;
 pub mod three_a;

@@ -5,7 +5,7 @@
 //!
 //! Стенд — [`rig`]: сценарий «гироскоп в кольце → кадры → файл журнала». Группы тестов: `records` (вход, выход, сетка,
 //! настройки, память), `gyro` (сырые отсчёты и «высокая вода»), `faults` (дыры, ранние выходы, счётчики, слой выключен),
-//! `control` (управляющие вызовы).
+//! `control` (управляющие вызовы), `sensor_delivery` (записи-входы доставки датчиков, E143).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "тест")]
 
 mod control;
@@ -13,6 +13,7 @@ mod faults;
 mod gyro;
 mod records;
 mod rig;
+mod sensor_delivery;
 
 /// Какой ранний выход принудительно включить (в продукте оба недостижимы).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

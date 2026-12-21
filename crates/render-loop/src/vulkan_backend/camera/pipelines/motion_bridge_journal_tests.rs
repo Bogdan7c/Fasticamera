@@ -243,3 +243,83 @@ fn a_bypass_or_a_disabled_mode_makes_the_next_restart_a_plain_rebuild_not_a_stal
     bridge.sync_mode(ViewfinderDenoiseMode::Off, ViewfinderDenoiseAlignment::GyroOnly);
     assert_eq!(missing_cause(&mut bridge), Some(AnchorGap::AnchorRebuild));
 }
+
+/// Шумодав потребляет гироскоп только на кадре, где ему нужна опора и база: первый кадр (опоры нет) окно не читает,
+/// следующий читает целое окно; а если кольцо успело вытеснить начало окна — доставка называет его урезанным.
+#[test]
+fn the_gyro_window_read_for_a_frame_is_reported_as_whole_or_truncated_and_only_once() {
+    use frame_journal::record::SensorWindow;
+    let Some(context) = context_or_skip() else {
+        return;
+    };
+    let base_ns: i64 = 1_000_000_000;
+    let step_ns: i64 = 16_666_667;
+    // `extra_samples` — сколько отсчётов лечь в кольцо ПОСЛЕ первого кадра, далеко в будущее: это вытесняет окно второго.
+    let second_frame_delivery = |extra_samples: i64| {
+        let source = RetentionRingMotionSource::new();
+        let motion_src: Arc<dyn MotionSource> = source.clone();
+        let mut bridge = MotionBridge::new(&context, 3, Some(test_motion_profile()), Some(motion_src));
+        bridge.sync_mode(
+            ViewfinderDenoiseMode::Bilateral5x5,
+            ViewfinderDenoiseAlignment::GyroOnly,
+        );
+        let ring = source.ring();
+        let stream = test_stream_passport();
+        let push_gyro_at = |time: i64| {
+            let _ = ring.push(GyroSample {
+                time: BoottimeNanos::from_nanos(time),
+                velocity: AngularVelocity {
+                    x_rad_per_s: 0.0,
+                    y_rad_per_s: 0.0,
+                    z_rad_per_s: 0.0,
+                },
+            });
+        };
+        let mut time = base_ns - 62_500_000;
+        while time <= base_ns + 3 * step_ns + 60_000_000 {
+            push_gyro_at(time);
+            time += 2_500_000;
+        }
+        let prepare_frame = |bridge: &mut MotionBridge, frame: u64| {
+            let passport = test_passport(&stream, frame, base_ns + i64::try_from(frame).expect("кадр") * step_ns);
+            let prepared = bridge.prepare_alignment(
+                &passport,
+                StreamGeneration(1),
+                None,
+                ViewfinderDenoiseAlignment::GyroOnly,
+                0.6,
+            );
+            (prepared, bridge.take_gyro_delivery_fact())
+        };
+        let (first, first_delivery) = prepare_frame(&mut bridge, 0);
+        assert_eq!(
+            first_delivery, None,
+            "первый кадр без опоры гироскоп не читал: записи доставки нет"
+        );
+        bridge.commit_after_submit(true, false, false, first.target_stamp, first.sensor_to_anchor);
+        // Время идёт вперёд: новые отсчёты после окон кадров, столько, сколько просили.
+        let mut later = base_ns + 10_000_000_000;
+        for _ in 0..extra_samples {
+            push_gyro_at(later);
+            later += 2_500_000;
+        }
+        let (_, delivery) = prepare_frame(&mut bridge, 1);
+        assert_eq!(
+            bridge.take_gyro_delivery_fact(),
+            None,
+            "доставка кадра отдаётся один раз"
+        );
+        delivery
+    };
+
+    let whole = second_frame_delivery(0).expect("второй кадр читал окно гироскопа");
+    assert_eq!(whole.window, SensorWindow::Complete);
+    assert!(
+        whole.until_ns.is_some_and(|until| until >= base_ns + step_ns),
+        "окно дошло до конца кадра: {whole:?}"
+    );
+
+    // Кольцо на 5 секунд (около 2000 отсчётов) переполнено отсчётами с «будущего»: окно кадра 1 вытеснено.
+    let evicted = second_frame_delivery(3_000).expect("второй кадр читал окно гироскопа");
+    assert_eq!(evicted.window, SensorWindow::Truncated);
+}

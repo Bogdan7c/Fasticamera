@@ -165,6 +165,13 @@ impl EffectExecutor {
         self
     }
 
+    /// Подключает журнал «чёрный ящик» к входам вида картинки: `look_recipe` на изменение и в начале файла (sim-05).
+    #[must_use]
+    pub fn with_input_journal(mut self, sink: frame_journal::JournalSink) -> Self {
+        self.look.attach_input_journal(sink);
+        self
+    }
+
     /// Подключает видеопорт (`ProductVideoPort` или тестовый фейк).
     #[must_use]
     pub fn with_video(mut self, video: Box<dyn VideoScreenPort>) -> Self {

@@ -11,18 +11,20 @@
 //! поэтому `try_send` — это копирование памяти без аллокации, а замок берётся, только если получатель уснул
 //! на этом канале, чего поток записи не делает (он лишь опрашивает `try_recv`).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::SyncSender;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 
 use crate::clock::boottime_ns;
 use crate::file_epoch::{FileEpochCounter, JournalFileEpoch};
 use crate::layer::{JournalLayer, LayerSet, WarpGridDetail};
+use crate::loss::{AtomicLossTally, LossTally};
+use crate::ordinal::{JournalOrdinal, OrdinalCounter};
 use crate::record::{
     BaseRecord, DenoiseRecord, ExposureRecord, FocusRecord, ProcessingLaneRecord, ProcessingRecordError,
     ProcessingZoomRecord, QueuedRecord, SpeedEncoderRecord, StabConfigRecord, StabRecordError, StabilizationRecord,
-    StampedProcessing, StampedRecord, StampedStabilization, StampedThreeA, ThreeARecord, ThreeARecordError,
-    WhiteRecord,
+    StampedLaneRecord, StampedProcessing, StampedRecord, StampedStabilization, StampedThreeA, ThreeARecord,
+    ThreeARecordError, WhiteRecord,
 };
 use crate::summary::{JournalSummaryGrid, ShaderSummaryRecord, StampedSummary, SummaryShapeError};
 
@@ -46,25 +48,28 @@ pub(crate) struct SinkShared {
     layers: AtomicU32,
     /// Сетка зон сводок, упакованная [`JournalSummaryGrid::pack`]; читается без замка.
     summary_grid: AtomicU32,
-    /// Записи, выброшенные приёмником; поток записи забирает число через [`Self::take_lost`].
-    lost_records: AtomicU64,
+    /// Сквозной номер записи `n` (E134): один счётчик на все полосы, не сбрасывается между файлами журнала.
+    ordinals: OrdinalCounter,
+    /// Записи, выброшенные приёмником; поток записи забирает учёт через [`Self::take_lost`]. Потерянная запись
+    /// называет себя (E139): номер `n` и ключ кадра попадают в событие `journal_records_lost`.
+    lost_records: AtomicLossTally,
     /// Сводки, выброшенные приёмником (полоса полна или форма неверна); забирает [`Self::take_lost_summaries`].
-    lost_summaries: AtomicU64,
+    lost_summaries: AtomicLossTally,
     /// Неверная форма сводки уже попала в лог (чтобы ошибка стадии не засыпала лог сто раз в секунду).
     malformed_summary_logged: AtomicBool,
     /// Записи слоя `stabilization`, выброшенные приёмником (полоса полна или запись не собрана);
     /// забирает [`Self::take_lost_stabilization`].
-    lost_stabilization: AtomicU64,
+    lost_stabilization: AtomicLossTally,
     /// Ошибка сборки записи слоя `stabilization` уже попала в лог.
     malformed_stabilization_logged: AtomicBool,
     /// Записи полосы `processing`, выброшенные приёмником (полоса полна или запись не собрана); забирает
     /// [`Self::take_lost_processing`].
-    lost_processing: AtomicU64,
+    lost_processing: AtomicLossTally,
     /// Ошибка сборки записи полосы `processing` уже попала в лог.
     malformed_processing_logged: AtomicBool,
     /// Записи полосы `three_a`, выброшенные приёмником (полоса полна или запись не собрана); забирает
     /// [`Self::take_lost_three_a`].
-    lost_three_a: AtomicU64,
+    lost_three_a: AtomicLossTally,
     /// Ошибка сборки записи полосы `three_a` уже попала в лог.
     malformed_three_a_logged: AtomicBool,
     /// Полная сетка искажения стабилизатора (FR30) включена на эту запись; читается без замка.
@@ -82,14 +87,15 @@ impl SinkShared {
             active: AtomicBool::new(false),
             layers: AtomicU32::new(0),
             summary_grid: AtomicU32::new(JournalSummaryGrid::DEFAULT.pack()),
-            lost_records: AtomicU64::new(0),
-            lost_summaries: AtomicU64::new(0),
+            ordinals: OrdinalCounter::new(),
+            lost_records: AtomicLossTally::new(),
+            lost_summaries: AtomicLossTally::new(),
             malformed_summary_logged: AtomicBool::new(false),
-            lost_stabilization: AtomicU64::new(0),
+            lost_stabilization: AtomicLossTally::new(),
             malformed_stabilization_logged: AtomicBool::new(false),
-            lost_processing: AtomicU64::new(0),
+            lost_processing: AtomicLossTally::new(),
             malformed_processing_logged: AtomicBool::new(false),
-            lost_three_a: AtomicU64::new(0),
+            lost_three_a: AtomicLossTally::new(),
             malformed_three_a_logged: AtomicBool::new(false),
             full_warp_grid: AtomicBool::new(false),
             file_epoch: FileEpochCounter::default(),
@@ -144,85 +150,101 @@ impl SinkShared {
         self.is_layer_active(JournalLayer::Stabilization) && self.full_warp_grid.load(Ordering::Acquire)
     }
 
-    /// Ставит запись в очередь с меткой «сейчас». Не ждёт: полна очередь — потеря +1.
+    /// Следующий сквозной номер записи. Номер берёт приёмник в момент постановки в очередь (вместе с меткой времени) и
+    /// поток записи для собственных событий журнала.
+    pub(crate) fn next_ordinal(&self) -> JournalOrdinal {
+        self.ordinals.take_next()
+    }
+
+    /// Ставит запись в очередь с меткой «сейчас» и новым номером. Не ждёт: полна очередь — потеря, названная номером
+    /// и ключом кадра.
     pub(crate) fn push(&self, record: QueuedRecord) {
         let stamped = StampedRecord {
             timestamp_ns: boottime_ns(),
+            ordinal: self.next_ordinal(),
             record,
         };
-        let accepted = match self.lanes.get() {
-            Some(lanes) => lanes.records.try_send(stamped).is_ok(),
-            None => false,
-        };
-        if !accepted {
-            self.lost_records.fetch_add(1, Ordering::Relaxed);
-        }
+        self.send_to_lane(
+            self.lanes.get().map(|lanes| &lanes.records),
+            stamped,
+            &self.lost_records,
+        );
     }
 
-    /// Ставит сводку на полосу сводок с меткой «сейчас». Не ждёт: полна полоса — потеря сводки +1.
+    /// Ставит сводку на полосу сводок с меткой «сейчас». Не ждёт: полна полоса — потеря сводки.
     pub(crate) fn push_summary(&self, record: ShaderSummaryRecord) {
         let stamped = StampedSummary {
             timestamp_ns: boottime_ns(),
+            ordinal: self.next_ordinal(),
             record,
         };
-        let accepted = match self.lanes.get() {
-            Some(lanes) => lanes.summaries.try_send(stamped).is_ok(),
-            None => false,
-        };
-        if !accepted {
-            self.lost_summaries.fetch_add(1, Ordering::Relaxed);
-        }
+        self.send_to_lane(
+            self.lanes.get().map(|lanes| &lanes.summaries),
+            stamped,
+            &self.lost_summaries,
+        );
     }
 
-    /// Ставит запись на широкую полосу слоя `stabilization` с меткой «сейчас». Не ждёт: полна полоса — потеря +1.
+    /// Ставит запись на широкую полосу слоя `stabilization` с меткой «сейчас». Не ждёт: полна полоса — потеря.
     pub(crate) fn push_stabilization(&self, record: StabilizationRecord) {
         let stamped = StampedStabilization {
             timestamp_ns: boottime_ns(),
+            ordinal: self.next_ordinal(),
             record,
         };
-        let accepted = match self.lanes.get() {
-            Some(lanes) => lanes.stabilization.try_send(stamped).is_ok(),
-            None => false,
-        };
-        if !accepted {
-            self.lost_stabilization.fetch_add(1, Ordering::Relaxed);
-        }
+        self.send_to_lane(
+            self.lanes.get().map(|lanes| &lanes.stabilization),
+            stamped,
+            &self.lost_stabilization,
+        );
     }
 
-    /// Ставит запись на полосу `processing` с меткой «сейчас». Не ждёт: полна полоса — потеря +1.
+    /// Ставит запись на полосу `processing` с меткой «сейчас». Не ждёт: полна полоса — потеря.
     pub(crate) fn push_processing(&self, record: ProcessingLaneRecord) {
         let stamped = StampedProcessing {
             timestamp_ns: boottime_ns(),
+            ordinal: self.next_ordinal(),
             record,
         };
-        let accepted = match self.lanes.get() {
-            Some(lanes) => lanes.processing.try_send(stamped).is_ok(),
-            None => false,
-        };
-        if !accepted {
-            self.lost_processing.fetch_add(1, Ordering::Relaxed);
-        }
+        self.send_to_lane(
+            self.lanes.get().map(|lanes| &lanes.processing),
+            stamped,
+            &self.lost_processing,
+        );
     }
 
-    /// Ставит запись на полосу `three_a` с меткой «сейчас». Не ждёт: полна полоса — потеря +1.
+    /// Ставит запись на полосу `three_a` с меткой «сейчас». Не ждёт: полна полоса — потеря.
     pub(crate) fn push_three_a(&self, record: ThreeARecord) {
         let stamped = StampedThreeA {
             timestamp_ns: boottime_ns(),
+            ordinal: self.next_ordinal(),
             record,
         };
-        let accepted = match self.lanes.get() {
-            Some(lanes) => lanes.three_a.try_send(stamped).is_ok(),
-            None => false,
+        self.send_to_lane(
+            self.lanes.get().map(|lanes| &lanes.three_a),
+            stamped,
+            &self.lost_three_a,
+        );
+    }
+
+    /// Общая отправка на полосу. Полосы нет (журнал ещё не включали) или она полна — запись возвращается из отказавшей
+    /// очереди целиком, и потеря записывается вместе с её номером и ключом кадра (E139): ни замка, ни лишнего копирования
+    /// на успешном пути.
+    fn send_to_lane<T: StampedLaneRecord>(&self, lane: Option<&SyncSender<T>>, stamped: T, losses: &AtomicLossTally) {
+        let rejected = match lane {
+            Some(sender) => match sender.try_send(stamped) {
+                Ok(()) => return,
+                Err(TrySendError::Full(stamped) | TrySendError::Disconnected(stamped)) => stamped,
+            },
+            None => stamped,
         };
-        if !accepted {
-            self.lost_three_a.fetch_add(1, Ordering::Relaxed);
-        }
+        losses.note_lost_record(rejected.ordinal(), rejected.frame_key());
     }
 
     /// Запись полосы `three_a` не собрана (имя источника длиннее ёмкости, поправок больше ёмкости): это ошибка
     /// продюсера, а не нагрузка. Запись считается потерянной (видно в итоге журнала), причина один раз попадает в лог.
     pub(crate) fn note_malformed_three_a(&self, error: ThreeARecordError) {
-        self.lost_three_a.fetch_add(1, Ordering::Relaxed);
+        self.lost_three_a.note_unbuilt_record();
         if !self.malformed_three_a_logged.swap(true, Ordering::Relaxed) {
             tracing::warn!(%error, "frame-journal: a three_a-lane record cannot be built and is dropped");
         }
@@ -231,7 +253,7 @@ impl SinkShared {
     /// Запись полосы `processing` не собрана (плиток больше ёмкости, длинный идентификатор камеры): это ошибка
     /// продюсера, а не нагрузка. Запись считается потерянной (видно в итоге журнала), причина один раз попадает в лог.
     pub(crate) fn note_malformed_processing(&self, error: ProcessingRecordError) {
-        self.lost_processing.fetch_add(1, Ordering::Relaxed);
+        self.lost_processing.note_unbuilt_record();
         if !self.malformed_processing_logged.swap(true, Ordering::Relaxed) {
             tracing::warn!(%error, "frame-journal: a processing-lane record cannot be built and is dropped");
         }
@@ -240,7 +262,7 @@ impl SinkShared {
     /// Запись слоя `stabilization` не собрана (сетка не влезла, текст длиннее ёмкости…): это ошибка продюсера, а не
     /// нагрузка. Запись считается потерянной (видно в итоге журнала), причина один раз попадает в лог.
     pub(crate) fn note_malformed_stabilization(&self, error: StabRecordError) {
-        self.lost_stabilization.fetch_add(1, Ordering::Relaxed);
+        self.lost_stabilization.note_unbuilt_record();
         if !self.malformed_stabilization_logged.swap(true, Ordering::Relaxed) {
             tracing::warn!(%error, "frame-journal: a stabilization record cannot be built and is dropped");
         }
@@ -249,35 +271,35 @@ impl SinkShared {
     /// Сводка собрана с неверной формой: это ошибка стадии, а не нагрузка. Сводка считается потерянной (видно в
     /// итоге журнала), а причина один раз попадает в лог.
     pub(crate) fn note_malformed_summary(&self, error: SummaryShapeError) {
-        self.lost_summaries.fetch_add(1, Ordering::Relaxed);
+        self.lost_summaries.note_unbuilt_record();
         if !self.malformed_summary_logged.swap(true, Ordering::Relaxed) {
             tracing::warn!(%error, "frame-journal: shader summary has a malformed shape and is dropped");
         }
     }
 
-    /// Забирает и обнуляет счётчик потерь основной очереди.
-    pub(crate) fn take_lost(&self) -> u64 {
-        self.lost_records.swap(0, Ordering::Relaxed)
+    /// Забирает и обнуляет учёт потерь основной очереди.
+    pub(crate) fn take_lost(&self) -> LossTally {
+        self.lost_records.take()
     }
 
-    /// Забирает и обнуляет счётчик потерь полосы сводок.
-    pub(crate) fn take_lost_summaries(&self) -> u64 {
-        self.lost_summaries.swap(0, Ordering::Relaxed)
+    /// Забирает и обнуляет учёт потерь полосы сводок.
+    pub(crate) fn take_lost_summaries(&self) -> LossTally {
+        self.lost_summaries.take()
     }
 
-    /// Забирает и обнуляет счётчик потерь полосы слоя `stabilization`.
-    pub(crate) fn take_lost_stabilization(&self) -> u64 {
-        self.lost_stabilization.swap(0, Ordering::Relaxed)
+    /// Забирает и обнуляет учёт потерь полосы слоя `stabilization`.
+    pub(crate) fn take_lost_stabilization(&self) -> LossTally {
+        self.lost_stabilization.take()
     }
 
-    /// Забирает и обнуляет счётчик потерь полосы `processing`.
-    pub(crate) fn take_lost_processing(&self) -> u64 {
-        self.lost_processing.swap(0, Ordering::Relaxed)
+    /// Забирает и обнуляет учёт потерь полосы `processing`.
+    pub(crate) fn take_lost_processing(&self) -> LossTally {
+        self.lost_processing.take()
     }
 
-    /// Забирает и обнуляет счётчик потерь полосы `three_a`.
-    pub(crate) fn take_lost_three_a(&self) -> u64 {
-        self.lost_three_a.swap(0, Ordering::Relaxed)
+    /// Забирает и обнуляет учёт потерь полосы `three_a`.
+    pub(crate) fn take_lost_three_a(&self) -> LossTally {
+        self.lost_three_a.take()
     }
 }
 

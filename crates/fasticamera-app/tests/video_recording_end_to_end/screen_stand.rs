@@ -27,7 +27,7 @@ use fasticamera::camera_screen_source::{
 };
 use fasticamera::camera_screen_video::{RecordedVideoJournal, VideoPortContext};
 use fasticamera::camera_service::CameraServices;
-use fasticamera::camera_wiring::{CameraBackendParts, start_camera};
+use fasticamera::camera_wiring::{CameraBackendParts, CameraLinks, start_camera_with_links};
 use fasticamera::gpu_services::RenderStatusSource;
 use fasticamera::horizon_facts::HorizonFactsWatcher;
 use fasticamera::look_white_stops::LookWhiteStopsWatcher;
@@ -82,6 +82,13 @@ pub struct StandOptions {
     pub free_bytes: u64,
     /// Служба RAW-сцены (sim-04): с ней тумблер «RAW Scene» превращает запись в сцену. `None` — сцен нет.
     pub scene_service: Option<fasticamera::scene_recording::SceneRecordingService>,
+    /// Журнал «чёрный ящик» (sim-05): с ним движок, исполнитель настроек и исполнитель вида пишут записи-входы в ЭТОТ
+    /// журнал, как на телефоне. `None` — журнала нет.
+    pub journal: Option<fasticamera::flight_recorder::FlightRecorderLink>,
+    /// Библиотека пресетов вида: с ней у исполнителя эффектов есть исполнитель вида (и его запись `look_recipe`).
+    pub look: Option<fasticamera::look_service::LookHandle>,
+    /// Закрепы запуска (`--metering-period` и другие): сильнее выбора человека, в файл настроек не попадают.
+    pub launch_pins: app_config::LaunchPins,
 }
 
 impl Default for StandOptions {
@@ -95,6 +102,9 @@ impl Default for StandOptions {
             },
             free_bytes: 32 * 1024 * 1024 * 1024,
             scene_service: None,
+            journal: None,
+            look: None,
+            launch_pins: app_config::LaunchPins::default(),
         }
     }
 }
@@ -109,6 +119,9 @@ pub struct ScreenStand {
     board: Arc<ScreenBoard>,
     pub store: SettingsStore,
     wiring: SettingsWiring,
+    /// Журнал, к которому подключены движок и исполнители (если стенд собран с ним).
+    journal_link: Option<fasticamera::flight_recorder::FlightRecorderLink>,
+    look: Option<fasticamera::look_service::LookHandle>,
     pub platform: Arc<FakeShellPlatform>,
     pub render: Arc<FakeRender>,
     pub still_platform: Arc<FakeStillPlatform>,
@@ -126,12 +139,20 @@ impl ScreenStand {
     pub fn start(options: StandOptions) -> Self {
         let control = FakeBackendControl::new();
         control.set_cameras(oneplus11_visible_cameras());
-        let services = start_camera(
+        let services = start_camera_with_links(
             &CameraConfig::default(),
             CameraBackendParts {
                 factory: control.factory(),
                 diagnostics: Arc::new(BackendDiagnostics::new(4)),
                 raw_stream: RawStreamServices::detached(),
+            },
+            CameraLinks {
+                // Движок пишет входы человека в журнал стенда (как на телефоне); без журнала — приёмник-пустышка.
+                journal: options
+                    .journal
+                    .as_ref()
+                    .map_or_else(frame_journal::JournalSink::disabled, |link| link.sink().clone()),
+                ..CameraLinks::default()
             },
         );
         let handle = services.running().expect("движок запущен").handle().clone();
@@ -181,6 +202,7 @@ impl ScreenStand {
             std::env::temp_dir().as_path(),
             &StoreConfig {
                 mode: StoreMode::InMemory,
+                launch_pins: options.launch_pins,
                 ..StoreConfig::default()
             },
             LegacyWhiteSource::UnavailableThisRun,
@@ -191,9 +213,9 @@ impl ScreenStand {
         let wiring = SettingsWiring {
             store: store.clone(),
             still_plan: StillPlanSettingsSource::default(),
-            flight_recorder: fasticamera::flight_recorder::FlightRecorderLink::unavailable(
-                "в тесте журнал не подключён",
-            ),
+            flight_recorder: options.journal.clone().unwrap_or_else(|| {
+                fasticamera::flight_recorder::FlightRecorderLink::unavailable("в тесте журнал не подключён")
+            }),
             scene_stream: None,
         };
         let initial = VideoPortContext {
@@ -213,6 +235,8 @@ impl ScreenStand {
             board,
             store,
             wiring,
+            journal_link: options.journal,
+            look: options.look,
             platform,
             render,
             still_platform,
@@ -251,10 +275,15 @@ impl ScreenStand {
             shutter_sound: Arc::new(SilentShutterSound::default()),
             // Канал намерений объектива — тот же, что читает движок: переворот и зум экрана доходят до камеры.
             lens: self.services.lens_intents().clone(),
-            look: None,
+            look: self.look.clone(),
         })
         .with_settings(settings_runtime)
         .with_video(Box::new(video.attach_screen()));
+        // Как в боевой сборке (`camera_screen_service`): исполнитель вида пишет `look_recipe` в тот же журнал.
+        let executor = match &self.journal_link {
+            Some(link) => executor.with_input_journal(link.sink().clone()),
+            None => executor,
+        };
         let screen = CameraScreen::new(
             ScreenConfig::default(),
             UiKitTokens::default(),
@@ -332,6 +361,11 @@ impl ScreenStand {
                 );
             }
         }
+    }
+
+    /// Намерение объектива от экрана (жест зума или кнопка) тем же каналом, что читает движок.
+    pub fn publish_lens_intent(&self, intent: camera_contract::zoom::LensIntent) {
+        self.services.lens_intents().publish(intent);
     }
 
     pub fn ui_frames(&mut self, count: usize) {

@@ -30,6 +30,7 @@ pub(in crate::vulkan_backend::camera) mod loss;
 pub(in crate::vulkan_backend::camera) mod processing;
 mod processing_repeat;
 pub(in crate::vulkan_backend) mod screen;
+pub(in crate::vulkan_backend::camera) mod sensor_delivery;
 pub(in crate::vulkan_backend::camera) mod speed;
 pub(in crate::vulkan_backend::camera) mod stabilization;
 pub(in crate::vulkan_backend::camera) mod steps;

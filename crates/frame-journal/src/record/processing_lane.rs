@@ -63,7 +63,35 @@ impl ProcessingLaneRecord {
 #[derive(Clone, Copy)]
 pub(crate) struct StampedProcessing {
     pub timestamp_ns: u64,
+    pub ordinal: crate::ordinal::JournalOrdinal,
     pub record: ProcessingLaneRecord,
+}
+
+impl ProcessingLaneRecord {
+    /// Ключ кадра записи, если он у неё есть (для учёта потерь, E139).
+    pub(crate) fn frame_key(&self) -> Option<crate::record::FrameKey> {
+        match self {
+            Self::Denoise(DenoiseRecord::DenoiseFrame(frame)) => Some(crate::record::FrameKey {
+                seq: frame.seq,
+                sensor_ns: frame.sensor_ns,
+            }),
+            Self::Denoise(DenoiseRecord::DenoiseAlign(align)) => Some(crate::record::FrameKey {
+                seq: align.seq,
+                sensor_ns: align.sensor_ns,
+            }),
+            Self::ProcessingZoom(record) => record.frame_key(),
+        }
+    }
+}
+
+impl crate::record::StampedLaneRecord for StampedProcessing {
+    fn ordinal(&self) -> crate::ordinal::JournalOrdinal {
+        self.ordinal
+    }
+
+    fn frame_key(&self) -> Option<crate::record::FrameKey> {
+        self.record.frame_key()
+    }
 }
 
 /// Строка полосы на стороне потока записи: тело в `Box` по размеру вида. Запись очереди остаётся прежнего размера.

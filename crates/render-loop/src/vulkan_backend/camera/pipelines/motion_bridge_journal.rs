@@ -11,6 +11,7 @@ use motion_vulkan::{
     MotionVulkanError,
 };
 
+use crate::vulkan_backend::camera::journal::sensor_delivery::GyroDeliveryFacts;
 use crate::vulkan_backend::camera::pipelines::denoise_summaries::TileCopyRequest;
 
 /// Почему у кадра нет опорного кадра для совмещения (журнальный факт «почему опоры нет»).
@@ -43,6 +44,8 @@ pub(super) struct BridgeJournalFacts {
     anchor_gap: Option<AnchorGap>,
     /// Причина для кадра, который подготавливается СЕЙЧАС: что стало «заменителем» ответа движения.
     stand_in: Option<AnchorGap>,
+    /// Что кольцо гироскопа отдало кадру, который подготавливается СЕЙЧАС (`None` — окно гироскопа не читалось).
+    gyro_delivery: Option<GyroDeliveryFacts>,
     /// Вердикт решателя по слоту (`None` — решатель в слоте не работал), ждёт, пока сессия заберёт его после fence.
     verdicts: Vec<Option<InlineAlignDiagnostics>>,
     /// Просит ли журнал копию плиток на записи совмещения СЛЕДУЮЩЕГО кадра (ставит проход шумодава на каждом кадре).
@@ -115,6 +118,7 @@ impl BridgeJournalFacts {
         Self {
             anchor_gap: None,
             stand_in: None,
+            gyro_delivery: None,
             verdicts: vec![None; frame_slots],
             tile_copy: TileCopyRequest::Off,
             armed_tile_copy: TileCopyRequest::Off,
@@ -157,6 +161,17 @@ impl BridgeJournalFacts {
     /// Начало подготовки очередного кадра: прежняя причина-заменитель к нему не относится.
     pub(super) fn begin_prepare(&mut self) {
         self.stand_in = None;
+        self.gyro_delivery = None;
+    }
+
+    /// Окно гироскопа кадра прочитано из кольца: что оно отдало.
+    pub(super) fn note_gyro_delivery(&mut self, delivery: GyroDeliveryFacts) {
+        self.gyro_delivery = Some(delivery);
+    }
+
+    /// Доставка гироскопа подготовленного кадра (отдаётся один раз).
+    pub(super) fn take_gyro_delivery(&mut self) -> Option<GyroDeliveryFacts> {
+        self.gyro_delivery.take()
     }
 
     /// Ответ движения заменён из-за отсутствия опоры: причина — липкая, а если её нет, опору перестраивают.
@@ -357,6 +372,12 @@ impl super::MotionBridge {
     /// Журнал: почему ответ движения последнего подготовленного кадра — заменитель (отдаётся один раз).
     pub(in crate::vulkan_backend::camera) fn take_anchor_missing_fact(&mut self) -> Option<AnchorGap> {
         self.journal.take_stand_in()
+    }
+
+    /// Журнал: что кольцо гироскопа отдало последнему подготовленному кадру (отдаётся один раз). `None` — окно не
+    /// читалось (нет опоры, нет базы гироскопа, шум не готов): шумодав гироскоп на этом кадре не потреблял.
+    pub(in crate::vulkan_backend::camera) fn take_gyro_delivery_fact(&mut self) -> Option<GyroDeliveryFacts> {
+        self.journal.take_gyro_delivery()
     }
 
     /// Журнал: опору не строили, потому что модель шума не готова (вызывается после `invalidate_anchor`).

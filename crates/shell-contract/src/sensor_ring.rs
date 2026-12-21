@@ -6,6 +6,9 @@
 //! («выборка за интервал», [`SampleRing::samples_between`]) этого не умеет: оно не помнит, что уже
 //! отдано, и о вытеснении молчит.
 //!
+//! Окно по времени без курсора ([`SampleRing::read_window`]) вытеснение не прячет: вместе с отсчётами оно говорит, цело ли
+//! его начало ([`WindowStart`]) — по этому признаку потребитель знает, что получил урезанное окно.
+//!
 //! Устройство:
 //! * [`SampleRing`] — кольцо с ОДНИМ писателем (поток датчика) и многими читателями. Каждому
 //!   принятому отсчёту присваивается сквозной порядковый номер (0, 1, 2 …). Номер самого старого
@@ -73,11 +76,33 @@ pub struct SampleLoss {
     pub before: BoottimeNanos,
 }
 
+/// Окно отсчётов, прочитанное одним взглядом на кольцо ([`SampleRing::read_window`]): сами отсчёты и признак, что
+/// начало окна уже вытеснено из кольца и читатель получил его урезанным.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RingWindow<S> {
+    /// Отсчёты окна по возрастанию времени (то же, что вернул бы [`SampleRing::samples_between`]).
+    pub samples: Vec<S>,
+    /// Цело ли начало окна.
+    pub start: WindowStart,
+}
+
+/// Цело ли начало запрошенного окна: вытеснение кольца могло съесть его начало молча.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowStart {
+    /// Ни один отсчёт, который попал бы в окно, не вытеснен.
+    Intact,
+    /// Кольцо вытеснило отсчёты с меткой не раньше начала окна: окно короче, чем должно быть.
+    Evicted,
+}
+
 #[derive(Debug)]
 struct RingState<S> {
     samples: VecDeque<S>,
     capacity: NonZeroUsize,
     stats: RingStats,
+    /// Метка последнего вытесненного отсчёта (самого свежего из потерянных). Вытесняется всегда самый старый, поэтому
+    /// все вытесненные отсчёты не позже этой метки; `None` — вытеснений не было.
+    last_evicted_time: Option<BoottimeNanos>,
 }
 
 impl<S: RingSample> RingState<S> {
@@ -107,6 +132,7 @@ impl<S: RingSample> SampleRing<S> {
                 samples: VecDeque::with_capacity(capacity.get()),
                 capacity,
                 stats: RingStats::default(),
+                last_evicted_time: None,
             }),
         }
     }
@@ -124,7 +150,8 @@ impl<S: RingSample> SampleRing<S> {
         }
         let evicting = state.samples.len() == state.capacity.get();
         if evicting {
-            state.samples.pop_front();
+            let evicted_time = state.samples.pop_front().map(|oldest| oldest.time());
+            state.last_evicted_time = evicted_time.or(state.last_evicted_time);
             state.stats.evicted += 1;
         }
         state.samples.push_back(sample);
@@ -140,6 +167,26 @@ impl<S: RingSample> SampleRing<S> {
     /// отдано, и о вытеснении не сообщает — для «всё один раз с отчётом о потере» есть [`RingReader`].
     pub fn samples_between(&self, from: BoottimeNanos, to: BoottimeNanos) -> Vec<S> {
         let state = self.lock_state();
+        Self::window_samples(&state, from, to)
+    }
+
+    /// То же окно `[from, to]`, что и [`Self::samples_between`], но с отчётом, цело ли его начало: читатель окна по
+    /// времени (без курсора) иначе не узнал бы, что кольцо уже вытеснило часть запрошенного. Отсчёты и признак берутся
+    /// под одним замком, поэтому согласованы. Окно, где `from > to`, пусто по определению и урезанным не считается.
+    pub fn read_window(&self, from: BoottimeNanos, to: BoottimeNanos) -> RingWindow<S> {
+        let state = self.lock_state();
+        let start = match state.last_evicted_time {
+            Some(last_evicted) if from <= to && last_evicted >= from => WindowStart::Evicted,
+            _ => WindowStart::Intact,
+        };
+        RingWindow {
+            samples: Self::window_samples(&state, from, to),
+            start,
+        }
+    }
+
+    /// Отсчёты с меткой в `[from, to]` из уже захваченного состояния.
+    fn window_samples(state: &RingState<S>, from: BoottimeNanos, to: BoottimeNanos) -> Vec<S> {
         // Кольцо отсортировано по времени (push отвергает непорядок), поэтому границы — бинарный поиск.
         let start = state.samples.partition_point(|sample| sample.time() < from);
         let end = state.samples.partition_point(|sample| sample.time() <= to);

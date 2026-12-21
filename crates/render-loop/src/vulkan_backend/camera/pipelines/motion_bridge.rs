@@ -347,7 +347,9 @@ impl MotionBridge {
             .map(GyroSubscription::ring)
             .or(self.external_gyro_ring.as_ref())
             .map(Arc::as_ref);
-        let gyro_samples = sliding::read_gyro_samples_for_interval(ring, &base.stamp, &target, estimator.geometry());
+        let gyro_read = sliding::read_gyro_samples_for_interval(ring, &base.stamp, &target, estimator.geometry());
+        self.journal.note_gyro_delivery(gyro_read.delivery);
+        let gyro_samples = gyro_read.samples;
         let prepared_seed =
             match estimator.prepare_gyro_seed_from_base(&base.stamp, &base.to_anchor, &target, &gyro_samples) {
                 Ok(seed) => seed,

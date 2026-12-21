@@ -31,6 +31,7 @@ pub use facts::{
     BandFacts, BandSwatch, LookFacts, LookProblem, LookProblemKind, MIN_WHEEL_RING_STOPS, WheelHueRing,
     WheelHueRingError,
 };
+pub use fingerprint::FINGERPRINT_LAYOUT_VERSION;
 pub use intent::{CleanView, LookIntent};
 pub use knob::{LookKnob, LookKnobError};
 pub use preset::{

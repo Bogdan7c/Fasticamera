@@ -271,9 +271,9 @@ class ReadingRulesTests(JournalTestCase):
         self.assertIn("журнал оборван (нет итога)", json.loads(out)["warnings"])
 
     def test_unknown_schema_is_refused_with_code_3(self) -> None:
-        # Схемы 1 и 2 читаются (схема 2 — sim-04); неизвестная — честный отказ.
+        # Схемы 1, 2 и 3 читаются (схема 2 — sim-04, схема 3 — sim-05); неизвестная — честный отказ.
         builder = JournalBuilder()
-        builder.header["schema"] = 3
+        builder.header["schema"] = 4
         code, out, err = run_tool(["summary", str(self.write(builder))])
         self.assertEqual(code, 3)
         self.assertEqual(out, "")

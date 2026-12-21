@@ -93,7 +93,7 @@ fn causes_of(file: &JournalFile) -> Vec<(u64, &str)> {
 /// Значения записи без метки времени, кадра, причины и списка изменений: то, что обязано совпасть у повтора и пересчёта.
 fn values_of(record: &Value) -> Value {
     let mut values = record.clone();
-    for field in ["t", "seq", "sensor_ns", "cause", "changed"] {
+    for field in ["t", "n", "seq", "sensor_ns", "cause", "changed"] {
         values.as_object_mut().expect("запись — объект").remove(field);
     }
     values

@@ -18,5 +18,6 @@ mod session;
 mod thread;
 
 pub(crate) use command::{BeginRequest, Command, EndRequest};
+pub use header::SCHEMA_VERSION;
 pub(crate) use queues::WriterQueues;
 pub(crate) use thread::{QueueSlot, WriterHandle, spawn_writer};

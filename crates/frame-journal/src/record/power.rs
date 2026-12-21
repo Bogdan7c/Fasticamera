@@ -3,12 +3,12 @@
 //! Это ОСНОВА (FR24): пишется всегда при включённом журнале, без слоя. Нагрев — тот же `ThermalLevel`, что у
 //! события `thermal_changed`.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::event::ThermalLevel;
 
 /// Состояние зарядки (по `BatteryManager`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChargingState {
     Charging,
@@ -20,7 +20,7 @@ pub enum ChargingState {
 }
 
 /// Источник питания (по `BatteryManager`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PowerSource {
     Unplugged,
@@ -33,7 +33,7 @@ pub enum PowerSource {
 }
 
 /// Показание монитора нагрева и батареи (≈ раз в 2 с).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PowerSampleRecord {
     pub thermal_status: ThermalLevel,
     /// Запас по нагреву из того же показания монитора; нет — платформа не дала.

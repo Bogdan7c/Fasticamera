@@ -1,0 +1,31 @@
+{
+  "comment": "Перечень видов-входов журнала (k, подвид). Не править руками: файл порождает тест crates/frame-journal/tests/input_kinds_json.rs из InputKind::ALL; читает scripts/flight_recorder_input_kinds.py. Подвид sub - значение поля action у k=action и поля event у k=event; у прочих видов null.",
+  "kinds": [
+    {"k": "action", "sub": "exposure_bias"},
+    {"k": "action", "sub": "exposure_tracking_pause"},
+    {"k": "action", "sub": "lens_intent"},
+    {"k": "action", "sub": "manual_exposure"},
+    {"k": "action", "sub": "metering_point"},
+    {"k": "action", "sub": "metering_point_reset"},
+    {"k": "action", "sub": "photo_in_recording"},
+    {"k": "action", "sub": "record_pause"},
+    {"k": "action", "sub": "record_resume"},
+    {"k": "action", "sub": "record_start"},
+    {"k": "action", "sub": "record_stop"},
+    {"k": "action", "sub": "torch"},
+    {"k": "action", "sub": "white_adjust"},
+    {"k": "action", "sub": "white_follow"},
+    {"k": "action", "sub": "white_follow_pause"},
+    {"k": "action", "sub": "white_held"},
+    {"k": "action", "sub": "white_manual"},
+    {"k": "action", "sub": "white_take"},
+    {"k": "battery_current", "sub": null},
+    {"k": "camera_frame", "sub": null},
+    {"k": "event", "sub": "thermal_changed"},
+    {"k": "look_recipe", "sub": null},
+    {"k": "power_sample", "sub": null},
+    {"k": "sensor_delivery", "sub": null},
+    {"k": "settings_change", "sub": null},
+    {"k": "settings_state", "sub": null}
+  ]
+}

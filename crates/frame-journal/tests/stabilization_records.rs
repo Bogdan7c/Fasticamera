@@ -178,7 +178,7 @@ fn gyro_samples_line_is_exact_and_columns_are_in_time_order() {
     assert_eq!(
         body_of(&record),
         concat!(
-            r#"{"k":"gyro_samples","n":3,"ts":[1000000,3500000,6000000],"#,
+            r#"{"k":"gyro_samples","count":3,"ts":[1000000,3500000,6000000],"#,
             r#""x":[0.0,0.125,0.25],"y":[-0.5,-0.5,-0.5],"z":[0.0625,0.0625,0.0625]}"#,
         )
     );
@@ -211,20 +211,20 @@ fn gyro_samples_full_record_holds_exactly_the_capacity_and_one_more_is_an_error(
     let empty = GyroSamplesRecord::from_samples(&[]).unwrap();
     assert!(empty.is_empty());
     let text = body_of(&StabilizationRecord::GyroSamples(empty));
-    assert_eq!(text, r#"{"k":"gyro_samples","n":0,"ts":[],"x":[],"y":[],"z":[]}"#);
+    assert_eq!(text, r#"{"k":"gyro_samples","count":0,"ts":[],"x":[],"y":[],"z":[]}"#);
 }
 
 #[test]
 fn gyro_samples_with_inconsistent_lengths_do_not_read() {
-    let wrong_n = r#"{"t":1,"k":"gyro_samples","n":3,"ts":[1,2],"x":[0.0,0.0],"y":[0.0,0.0],"z":[0.0,0.0]}"#;
+    let wrong_n = r#"{"t":1,"k":"gyro_samples","count":3,"ts":[1,2],"x":[0.0,0.0],"y":[0.0,0.0],"z":[0.0,0.0]}"#;
     assert!(
         StabilizationRecord::parse_line(wrong_n).is_err(),
-        "n не сходится с массивами"
+        "count не сходится с массивами"
     );
-    let ragged = r#"{"t":1,"k":"gyro_samples","n":2,"ts":[1,2],"x":[0.0],"y":[0.0,0.0],"z":[0.0,0.0]}"#;
+    let ragged = r#"{"t":1,"k":"gyro_samples","count":2,"ts":[1,2],"x":[0.0],"y":[0.0,0.0],"z":[0.0,0.0]}"#;
     assert!(StabilizationRecord::parse_line(ragged).is_err(), "массивы разной длины");
     let too_many = format!(
-        r#"{{"t":1,"k":"gyro_samples","n":33,"ts":[{ts}],"x":[{zs}],"y":[{zs}],"z":[{zs}]}}"#,
+        r#"{{"t":1,"k":"gyro_samples","count":33,"ts":[{ts}],"x":[{zs}],"y":[{zs}],"z":[{zs}]}}"#,
         ts = vec!["1"; 33].join(","),
         zs = vec!["0.0"; 33].join(",")
     );
@@ -507,7 +507,7 @@ fn non_finite_gyro_and_grid_values_keep_their_position() {
     let text = body_of(&record);
     assert_eq!(
         text,
-        r#"{"k":"gyro_samples","n":2,"ts":[1,2],"x":[null,1.0],"y":[0.0,null],"z":[0.0,0.0]}"#
+        r#"{"k":"gyro_samples","count":2,"ts":[1,2],"x":[null,1.0],"y":[0.0,null],"z":[0.0,0.0]}"#
     );
     let (_, back) = StabilizationRecord::parse_line(&line_of(&record)).unwrap();
     let StabilizationRecord::GyroSamples(back) = back else {
@@ -533,5 +533,28 @@ fn other_kinds_are_not_stabilization_records() {
     assert!(
         StabilizationRecord::parse_line(r#"{"k":"stab_control"}"#).is_err(),
         "нет метки t"
+    );
+}
+
+/// Ключ `n` в строке журнала с схемы 3 — сквозной номер записи, а не число отсчётов: запись читается и с номером
+/// (схема 3), и в прежнем виде, где `n` был числом отсчётов (схемы 1–2); число отсчётов тогда следует из массивов.
+#[test]
+fn gyro_samples_read_with_the_ordinal_or_the_old_count_in_n() {
+    let with_ordinal =
+        r#"{"t":1,"n":987654321,"k":"gyro_samples","count":2,"ts":[1,2],"x":[0.0,0.5],"y":[0.0,0.0],"z":[0.0,0.0]}"#;
+    let (_, record) = StabilizationRecord::parse_line(with_ordinal).unwrap();
+    let StabilizationRecord::GyroSamples(batch) = record else {
+        panic!("ждали gyro_samples");
+    };
+    assert_eq!(batch.len(), 2, "порядковый номер не принят за число отсчётов");
+
+    let old_form = r#"{"t":1,"k":"gyro_samples","n":2,"ts":[1,2],"x":[0.0,0.5],"y":[0.0,0.0],"z":[0.0,0.0]}"#;
+    let (_, record) = StabilizationRecord::parse_line(old_form).unwrap();
+    let StabilizationRecord::GyroSamples(old_batch) = record else {
+        panic!("ждали gyro_samples");
+    };
+    assert_eq!(
+        old_batch.samples().collect::<Vec<_>>(),
+        batch.samples().collect::<Vec<_>>()
     );
 }

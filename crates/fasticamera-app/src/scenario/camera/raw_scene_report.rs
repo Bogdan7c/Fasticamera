@@ -21,6 +21,7 @@ use super::raw_scene_watch::NewScene;
 use super::video_budget_measurement::ActionRecord;
 use super::video_budget_report::{HeatReport, clip_heat, clip_text};
 use super::video_ui_smoke_report::VideoUiStepRecord;
+use crate::input_journal::scene_check::SceneInputsFindings;
 use crate::power_measurement::ThermalSnapshot;
 use crate::scene_recording::SceneClosingReport;
 use crate::video_budget_config::VideoBudgetPlan;
@@ -108,6 +109,13 @@ pub struct RawSceneReport {
     /// Факты закрытой сцены; `None` — сцена не закрыта или не найдена.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub findings: Option<SceneFindings>,
+    /// Что сцена говорит о входах для порта (sim-05); `None` — сцена не закрыта или читатель входов её не открыл
+    /// (причина в `warnings`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<SceneInputsFindings>,
+    /// Почему читатель входов не открыл закрытую сцену: для порта это дефект (в приёмке — нарушение).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inputs_error: Option<String>,
     pub cost: SceneCostReport,
     /// Части замера, которых в режиме сцены нет.
     pub skipped: Vec<SkippedItem>,
@@ -134,6 +142,8 @@ pub struct ReportInput {
     /// Факты шага записи; `None` — шаг не дошёл даже до слота.
     pub facts: Option<SceneRunFacts>,
     pub lookup: SceneLookup,
+    /// Проверка входов закрытой сцены: `Err` — читатель входов сцену не открыл (причина идёт в замечания).
+    pub inputs: Option<Result<SceneInputsFindings, String>>,
     pub full_result: Option<FullResultCost>,
     pub hub_locks: Option<HubLockCost>,
     /// Замок хаба второй камеры за то же окно; `None` — второй камеры в сцене не было.
@@ -234,6 +244,7 @@ pub fn build_report(input: ReportInput) -> RawSceneReport {
         skipped,
         facts,
         lookup,
+        inputs,
         full_result,
         hub_locks,
         hub_locks_secondary,
@@ -288,12 +299,19 @@ pub fn build_report(input: ReportInput) -> RawSceneReport {
         }),
         recorder,
     };
+    let (inputs, inputs_error) = match inputs {
+        Some(Ok(found)) => (Some(found), None),
+        Some(Err(reason)) => (None, Some(clip_text(&reason))),
+        None => (None, None),
+    };
     let mut report = RawSceneReport {
         kind: REPORT_KIND,
         plan,
         scene,
         recording,
         findings,
+        inputs,
+        inputs_error,
         cost,
         skipped,
         heat: HeatReport {

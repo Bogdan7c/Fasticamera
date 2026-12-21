@@ -64,6 +64,14 @@ pub fn violations_of(report: &RawSceneReport, early_error: Option<&str>) -> Vec<
                 findings.reader_warnings.join("; ")
             ));
         }
+        // Входы для порта (sim-05): сцена без них порту не нужна. Проверка видит и «журнал выключен»: в приёмке это
+        // нарушение, в `measure_only` — только числа в отчёте.
+        if let Some(error) = report.inputs_error.as_deref() {
+            violations.push(format!("входы сцены: {error}"));
+        }
+        if let Some(inputs) = report.inputs.as_ref() {
+            violations.extend(inputs.problems.iter().map(|problem| format!("входы сцены: {problem}")));
+        }
     }
     violations
 }

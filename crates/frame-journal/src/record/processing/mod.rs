@@ -39,4 +39,26 @@ impl ProcessingZoomRecord {
             Self::StreamChange(_) => "stream_change",
         }
     }
+
+    /// Ключ кадра записи, если он у неё есть и известен целиком (для учёта потерь, E139).
+    pub fn frame_key(&self) -> Option<crate::record::FrameKey> {
+        match self {
+            Self::ProcessingParams(params) => Some(crate::record::FrameKey {
+                seq: params.seq,
+                sensor_ns: params.sensor_ns,
+            }),
+            Self::ZoomPlan(plan) => Some(crate::record::FrameKey {
+                seq: plan.seq,
+                sensor_ns: plan.sensor_ns,
+            }),
+            Self::ZoomPlanChanged(change) => Some(crate::record::FrameKey {
+                seq: change.seq,
+                sensor_ns: change.sensor_ns,
+            }),
+            Self::StreamChange(change) => match (change.seq, change.sensor_ns) {
+                (Some(seq), Some(sensor_ns)) => Some(crate::record::FrameKey { seq, sensor_ns }),
+                (Some(_), None) | (None, Some(_)) | (None, None) => None,
+            },
+        }
+    }
 }

@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use crate::loss::LossTally;
 use crate::record::StampedRecord;
 
 /// Кольцо предыстории: ограничено и по возрасту, и по числу записей.
@@ -9,9 +10,9 @@ pub(crate) struct Prehistory {
     records: VecDeque<StampedRecord>,
     window_ns: u64,
     max_records: usize,
-    /// Сколько записей вытеснено по пределу числа, пока они были моложе окна: это настоящая потеря
-    /// (по возрасту записи уходят штатно и потерей не считаются).
-    young_evicted: u64,
+    /// Записи, вытесненные по пределу числа, пока они были моложе окна: это настоящая потеря (по возрасту записи уходят
+    /// штатно и потерей не считаются). Потеря называет себя номерами и кадрами вытесненных записей (E139).
+    young_evicted: LossTally,
 }
 
 impl Prehistory {
@@ -20,7 +21,7 @@ impl Prehistory {
             records: VecDeque::new(),
             window_ns,
             max_records,
-            young_evicted: 0,
+            young_evicted: LossTally::default(),
         }
     }
 
@@ -31,7 +32,8 @@ impl Prehistory {
             if let Some(evicted) = self.records.pop_front()
                 && now_ns.saturating_sub(evicted.timestamp_ns) <= self.window_ns
             {
-                self.young_evicted += 1;
+                self.young_evicted
+                    .note_lost_record(Some(evicted.ordinal), evicted.record.frame_key());
             }
         }
     }
@@ -47,8 +49,8 @@ impl Prehistory {
         }
     }
 
-    /// Отдаёт всё накопленное (в порядке поступления) и число записей, потерянных по пределу.
-    pub(crate) fn take_all(&mut self) -> (Vec<StampedRecord>, u64) {
+    /// Отдаёт всё накопленное (в порядке поступления) и учёт записей, потерянных по пределу.
+    pub(crate) fn take_all(&mut self) -> (Vec<StampedRecord>, LossTally) {
         let lost = std::mem::take(&mut self.young_evicted);
         (self.records.drain(..).collect(), lost)
     }
@@ -67,6 +69,7 @@ mod tests {
     fn record_at(timestamp_ns: u64) -> StampedRecord {
         StampedRecord {
             timestamp_ns,
+            ordinal: crate::ordinal::JournalOrdinal::from_raw(timestamp_ns),
             record: BaseRecord::Action(ActionRecord::PhotoInRecording).into(),
         }
     }
@@ -81,7 +84,7 @@ mod tests {
         let (kept, lost) = prehistory.take_all();
         let timestamps: Vec<u64> = kept.iter().map(|record| record.timestamp_ns).collect();
         assert_eq!(timestamps, vec![120, 190]);
-        assert_eq!(lost, 0, "уход по возрасту — не потеря");
+        assert!(lost.is_empty(), "уход по возрасту — не потеря");
     }
 
     #[test]
@@ -96,8 +99,11 @@ mod tests {
             kept.iter().map(|record| record.timestamp_ns).collect::<Vec<_>>(),
             vec![3, 4]
         );
-        assert_eq!(lost, 2);
-        assert_eq!(prehistory.take_all().1, 0, "счётчик обнуляется после выдачи");
+        assert_eq!(lost.count, 2);
+        // Потеря называет себя: вытеснены самые старые записи, номера 1 и 2.
+        assert_eq!((lost.detail.first_n, lost.detail.last_n), (Some(1), Some(2)));
+        assert_eq!(lost.detail.without_frame_key, 2, "у действия нет ключа кадра");
+        assert!(prehistory.take_all().1.is_empty(), "счётчик обнуляется после выдачи");
     }
 
     #[test]
@@ -105,6 +111,6 @@ mod tests {
         let mut prehistory = Prehistory::new(10, 1);
         prehistory.push(record_at(0), 0);
         prehistory.push(record_at(1000), 1000);
-        assert_eq!(prehistory.take_all().1, 0);
+        assert!(prehistory.take_all().1.is_empty());
     }
 }

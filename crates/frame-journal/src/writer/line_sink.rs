@@ -125,6 +125,7 @@ mod tests {
     fn record() -> StampedRecord {
         StampedRecord {
             timestamp_ns: 5,
+            ordinal: crate::ordinal::JournalOrdinal::from_raw(1),
             record: BaseRecord::Action(ActionRecord::PhotoInRecording).into(),
         }
     }
@@ -148,7 +149,7 @@ mod tests {
         sink.flush().unwrap();
         assert_eq!(
             String::from_utf8(sink.writer.clone()).unwrap(),
-            "{\"t\":5,\"k\":\"action\",\"action\":\"photo_in_recording\"}\n"
+            "{\"t\":5,\"n\":1,\"k\":\"action\",\"action\":\"photo_in_recording\"}\n"
         );
         assert!(!sink.is_flush_due(Duration::ZERO), "после сброса несброшенного нет");
     }

@@ -12,7 +12,7 @@ use common::tamper::{edit_first, gyro_times, join, kind_of};
 use frame_journal::record::StabConfigReason;
 use serde_json::{Value, json};
 use stab_replay::compare::PushFlag;
-use stab_replay::error::ReplayError;
+use stab_replay::error::{ReplayError, SchemaFound};
 use stab_replay::frame_input::build_frame_input;
 use stab_replay::journal_reader::parse_journal;
 use stab_replay::run::replay_journal;
@@ -393,4 +393,91 @@ fn look_ahead_depth_of_the_scenario_is_the_one_in_the_config() {
         .max()
         .unwrap();
     assert_eq!(deepest as usize, LOOK_AHEAD_FRAMES);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Версия схемы журнала: 1–3 читаются, остальное — явный отказ со своим кодом выхода.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Журнал с заголовком, у которого поле `schema` заменено (`None` — поля нет вовсе).
+fn journal_with_schema(schema: Option<u32>) -> Vec<String> {
+    let mut lines = closed_journal(action_recording(), 0);
+    let mut header: Value = serde_json::from_str(&lines[0]).unwrap();
+    let fields = header.as_object_mut().unwrap();
+    match schema {
+        Some(version) => fields.insert("schema".to_owned(), json!(version)),
+        None => fields.remove("schema"),
+    };
+    lines[0] = header.to_string();
+    lines
+}
+
+/// Тот же журнал в виде схемы 3: каждая строка кроме заголовка и итога несёт сквозной номер `n`.
+fn journal_with_ordinals() -> Vec<String> {
+    let mut lines = journal_with_schema(Some(3));
+    let last = lines.len() - 1;
+    for (ordinal, line) in lines.iter_mut().enumerate().skip(1).take(last - 1) {
+        let mut value: Value = serde_json::from_str(line).unwrap();
+        value.as_object_mut().unwrap().insert("n".to_owned(), json!(ordinal));
+        *line = value.to_string();
+    }
+    lines
+}
+
+#[test]
+fn journals_of_the_known_schemas_replay_and_match() {
+    for schema in [1, 2, 3] {
+        let report = report_of(&journal_with_schema(Some(schema)), &exact_request());
+        assert_eq!(report.instances[0].verdict, Verdict::Match, "схема {schema}");
+        assert_eq!(report.exit_code, 0, "схема {schema}");
+    }
+}
+
+#[test]
+fn a_schema_three_journal_with_ordinals_replays_exactly_like_one_without() {
+    let plain = report_of(&journal_with_schema(Some(3)), &exact_request());
+    let numbered = report_of(&journal_with_ordinals(), &exact_request());
+
+    assert_eq!(numbered.instances[0].verdict, Verdict::Match);
+    assert_eq!(numbered.exit_code, 0);
+    assert_eq!(
+        format!("{:?}", numbered.instances[0].frames),
+        format!("{:?}", plain.instances[0].frames),
+        "номера строк не меняют ни одного сравнения"
+    );
+    assert_eq!(numbered.journal.schema, Some(3));
+    assert_eq!(numbered.journal.skipped_lines, plain.journal.skipped_lines);
+}
+
+#[test]
+fn an_unknown_schema_is_refused_before_any_replay_with_its_own_exit_code() {
+    for (schema, expected) in [
+        (Some(4), SchemaFound::Version(4)),
+        (Some(0), SchemaFound::Version(0)),
+        (Some(999), SchemaFound::Version(999)),
+        (None, SchemaFound::Missing),
+    ] {
+        let text = join(&journal_with_schema(schema));
+        let error = parse_journal(&text).expect_err("журнал неизвестной схемы не читается");
+        match &error {
+            ReplayError::UnsupportedJournalSchema { found, newest_known } => {
+                assert_eq!(*found, expected, "{schema:?}");
+                assert_eq!(*newest_known, 3);
+            }
+            other => panic!("ждали отказ по схеме для {schema:?}, получили {other:?}"),
+        }
+        assert_eq!(error.exit_code(), 3, "{schema:?}");
+        let message = error.to_string();
+        assert!(message.contains("схема журнала не поддерживается"), "{message}");
+        assert!(message.contains("от 1 до 3"), "{message}");
+    }
+}
+
+#[test]
+fn other_unusable_journals_keep_exit_code_two() {
+    let mut lines = journal_with_schema(Some(3));
+    lines[1] = "это не JSON {{{".to_owned();
+    let error = parse_journal(&join(&lines)).expect_err("нечитаемая строка в середине");
+    assert!(matches!(error, ReplayError::MalformedLine { .. }), "{error:?}");
+    assert_eq!(error.exit_code(), 2);
 }

@@ -59,6 +59,8 @@ impl CameraEngine {
     /// Пришёл результат кадра основной сессии: журнал повторяет состояния, которые положено повторить (FR36), и
     /// сверяет вид фокуса. Журнал только наблюдает: возвращать нечего.
     pub(in crate::engine) fn journal_on_result_frame(&mut self) {
+        // Входы человека нового файла повторяются на первой же возможности, слои для них не нужны (E136).
+        self.journal_repeat_inputs_if_owed();
         if self.journal.is_exposure_layer_active() {
             let standing = self.standing_request_tickets();
             self.journal.repeat_ae_requests_if_owed(standing);

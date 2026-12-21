@@ -143,7 +143,7 @@ fn samples_are_written_in_batches_of_at_most_32_and_a_repeat_adds_nothing() {
     let sizes: Vec<u64> = file
         .of_kind("gyro_samples")
         .iter()
-        .map(|record| record["n"].as_u64().unwrap())
+        .map(|record| record["count"].as_u64().unwrap())
         .collect();
     assert_eq!(
         sizes,

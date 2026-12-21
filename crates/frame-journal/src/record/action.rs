@@ -1,7 +1,8 @@
 //! Действия (`k = "action"`): то, что сделал человек или система в записи; пишет владелец факта действия.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use super::input::{InputClass, InputKind};
 use super::label::StaticLabel;
 use super::three_a::WhiteResumeRuleRecord;
 use super::three_a::numbers;
@@ -11,12 +12,45 @@ use super::three_a::{
 };
 
 /// Сторона камеры (`first_live_frame.facing`); имена совпадают с `LensFacing` проекта.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CameraFacing {
     Back,
     Front,
     External,
+}
+
+/// Жест, которым человек выбрал увеличение (`lens_intent.gesture`): зеркало `ZoomGesture` движка (журнал от домена не
+/// зависит). Различие нужно порту: плавный жест тянет значение непрерывно, дискретный — переключает кнопкой.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LensIntentGesture {
+    /// Кнопка объектива или двойной тап: значение выбрано сразу.
+    Discrete,
+    /// Щипок или ползунок: значение меняется непрерывно.
+    Continuous,
+}
+
+/// Спрос экрана на «тёплые» соседние камеры (`lens_intent.standby`): зеркало `StandbyDemand` движка. Это не выбор
+/// объектива, но он влияет на движок (кого греть), поэтому входит в намерение.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LensStandbyDemand {
+    /// Колесо зума открыто или идёт щипок: соседей держать тёплыми.
+    KeepNeighbourWarm,
+    /// Тёплые камеры не нужны.
+    NotNeeded,
+}
+
+/// Пауза слежения нашей автоэкспозиции (`exposure_tracking_pause.pause`): зеркало `ExposureTrackingPause` движка.
+/// Свой тип, а не `FollowPause`: тот назван по слежению белого, а это другой замок на другом исполнителе.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExposureTrackingPauseRecord {
+    /// Автоэкспозиция следит за сценой как обычно.
+    Running,
+    /// Автоэкспозиция стоит: выдержка и ISO заморожены, пока человек держит открытым раздел калибровки.
+    Paused,
 }
 
 /// Действия. Вложенный тег — поле `action`. `boundary_ns` — граница действия на шкале времени сенсора, если известна.
@@ -127,6 +161,33 @@ pub enum ActionRecord {
     TorchAutoLatched {
         lit: bool,
     },
+    /// Намерение объектива в том виде, как его получил движок (sim-05, E43): какая сторона, какое увеличение и каким
+    /// жестом. Применённое значение (`zoom`) и смена объектива (`lens_switched`) — решения, а это — вход. Привязку к
+    /// кадру и причину записи несёт обёртка [`super::AnchoredAction`].
+    LensIntent {
+        facing: CameraFacing,
+        ratio: f32,
+        gesture: LensIntentGesture,
+        /// Спрос экрана на тёплые соседние камеры; нет — писатель его не называл (записи до этого поля).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        standby: Option<LensStandbyDemand>,
+    },
+    /// Удерживаемое белое, повторённое в начале файла журнала (только `cause = journal_file_start`): значение, которое
+    /// движок держит сейчас, взятое у источника `source`. Это ЗНАЧЕНИЕ состояния, а не просьба: «взять белое у
+    /// источника» водитель порта переиграл бы как «возьми сейчас» и взял бы белое с другого кадра. Авторитетный
+    /// источник удерживаемого белого на старте сцены — `config-white.json` (FR86); эта запись — то же значение для обычной
+    /// видеозаписи и для сверки. Ручное белое повторяется как `white_manual`, слежение — как `white_follow`.
+    WhiteHeld {
+        source: StaticLabel,
+        kelvin: f64,
+        duv: f64,
+    },
+    /// Человек поставил слежение нашей автоэкспозиции на паузу или снял её (экран камеры шлёт паузу, пока открыт раздел
+    /// калибровки). Пауза замораживает решения автоэкспозиции, поэтому порту она нужна как вход. Кадр и причину записи
+    /// несёт обёртка [`super::AnchoredAction`].
+    ExposureTrackingPause {
+        pause: ExposureTrackingPauseRecord,
+    },
 }
 
 impl ActionRecord {
@@ -158,6 +219,52 @@ impl ActionRecord {
             Self::MeteringPeriod { .. } => "metering_period",
             Self::Torch { .. } => "torch",
             Self::TorchAutoLatched { .. } => "torch_auto_latched",
+            Self::LensIntent { .. } => "lens_intent",
+            Self::WhiteHeld { .. } => "white_held",
+            Self::ExposureTrackingPause { .. } => "exposure_tracking_pause",
+        }
+    }
+
+    /// Вход это или нет (E133). Исчерпывающий `match` без `_ =>`: новое действие не соберётся, пока ему не сказали.
+    ///
+    /// Граница проведена по владельцу решения. Действие человека, принятое движком камеры, — вход. Применённое значение
+    /// (`zoom`), смена объектива и состояние потока — решения или наблюдения системы. `flicker_protection`,
+    /// `metering_period`, `white_follow_speed` и `white_resume_rule` приходят из слоя настроек приложения (`SettingChange`), а не от пальца
+    /// на экране камеры: входом будет запись `settings_change`/`settings_state`, а эти — её следствие.
+    pub fn input_class(&self) -> InputClass {
+        match self {
+            Self::RecordStart { .. } => InputClass::Input(InputKind::RecordStart),
+            Self::RecordPause { .. } => InputClass::Input(InputKind::RecordPause),
+            Self::RecordResume { .. } => InputClass::Input(InputKind::RecordResume),
+            Self::RecordStop { .. } => InputClass::Input(InputKind::RecordStop),
+            Self::PhotoInRecording => InputClass::Input(InputKind::PhotoInRecording),
+            Self::MeteringPoint { .. } => InputClass::Input(InputKind::MeteringPoint),
+            Self::MeteringPointReset => InputClass::Input(InputKind::MeteringPointReset),
+            Self::ExposureBias { .. } => InputClass::Input(InputKind::ExposureBias),
+            Self::ManualExposure { .. } => InputClass::Input(InputKind::ManualExposure),
+            Self::WhiteTake { .. } => InputClass::Input(InputKind::WhiteTake),
+            Self::WhiteFollow { .. } => InputClass::Input(InputKind::WhiteFollow),
+            Self::WhiteFollowPause { .. } => InputClass::Input(InputKind::WhiteFollowPause),
+            Self::WhiteManual { .. } => InputClass::Input(InputKind::WhiteManual),
+            Self::WhiteAdjust { .. } => InputClass::Input(InputKind::WhiteAdjust),
+            Self::Torch { .. } => InputClass::Input(InputKind::Torch),
+            Self::LensIntent { .. } => InputClass::Input(InputKind::LensIntent),
+            Self::ExposureTrackingPause { .. } => InputClass::Input(InputKind::ExposureTrackingPause),
+            Self::WhiteHeld { .. } => InputClass::Input(InputKind::WhiteHeld),
+            // Применённое значение зума — решение движка (намерение — `lens_intent`).
+            Self::Zoom { .. } => InputClass::NotInput,
+            Self::LensSwitched { .. } => InputClass::NotInput,
+            Self::CameraStreamInactive => InputClass::NotInput,
+            Self::CameraStreamRestart => InputClass::NotInput,
+            Self::FirstLiveFrame { .. } => InputClass::NotInput,
+            // Настройки: вход — `settings_change`/`settings_state`, эти три — их следствие.
+            Self::WhiteResumeRule { .. } => InputClass::NotInput,
+            Self::FlickerProtection { .. } => InputClass::NotInput,
+            Self::MeteringPeriod { .. } => InputClass::NotInput,
+            // Скорость слежения за белым выбирают только настройки (`white.follow_speed`): вход — `settings_change`.
+            Self::WhiteFollowSpeed { .. } => InputClass::NotInput,
+            // Решение системы при старте записи.
+            Self::TorchAutoLatched { .. } => InputClass::NotInput,
         }
     }
 }

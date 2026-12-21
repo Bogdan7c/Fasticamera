@@ -44,10 +44,12 @@ fn footer_of(lines: &[Value]) -> &Value {
     footer
 }
 
-/// Строка файла без метки `t`: то, что продюсер отдал, в виде JSON.
+/// Строка файла без метки `t` и сквозного номера `n`: то, что продюсер отдал, в виде JSON.
 fn without_stamp(line: &Value) -> Value {
     let mut body = line.clone();
-    body.as_object_mut().unwrap().remove("t").unwrap();
+    let fields = body.as_object_mut().unwrap();
+    fields.remove("t").unwrap();
+    fields.remove("n").unwrap();
     body
 }
 
@@ -143,7 +145,7 @@ fn every_kind_reaches_the_file_exactly_and_is_counted_by_kind() {
     assert_eq!(header["stab_full_grid"], true);
     assert_eq!(header["config"]["stabilization_queue_capacity"], 256);
 
-    // Точный текст каждой строки: метка `t`, затем ровно то, что отдал продюсер (сравнение строк, а не чисел
+    // Точный текст каждой строки: метка `t`, сквозной номер `n`, затем ровно то, что отдал продюсер (сравнение строк, а не чисел
     // `f32`, которые разбор в `Value` расширил бы до `f64`).
     let text = std::fs::read_to_string(&path).unwrap();
     for record in &records {
@@ -155,7 +157,8 @@ fn every_kind_reaches_the_file_exactly_and_is_counted_by_kind() {
             .filter(|line| line.starts_with("{\"t\":") && line.contains(&format!("\"k\":\"{kind}\"")))
             .collect();
         assert_eq!(found.len(), 1, "{kind}");
-        let after_stamp = found[0].split_once(',').unwrap().1;
+        // После метки `t` и сквозного номера `n` идёт ровно то, что отдал продюсер.
+        let after_stamp = found[0].splitn(3, ',').nth(2).unwrap();
         assert_eq!(after_stamp, expected_tail, "{kind}");
     }
     let config_line = lines_of_kind(&lines, "stab_config");

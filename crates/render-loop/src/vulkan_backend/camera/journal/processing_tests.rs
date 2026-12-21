@@ -296,7 +296,7 @@ fn note_without_own_reason(journal: &mut RenderJournal, params: &isp_model::para
 /// Поле записи без метки времени `t` и без полей кадра/причины: то, что обязано совпасть у повтора и у пересчёта.
 fn values_of(record: &serde_json::Value) -> serde_json::Value {
     let mut values = record.clone();
-    for field in ["t", "seq", "sensor_ns", "cause", "changed"] {
+    for field in ["t", "n", "seq", "sensor_ns", "cause", "changed"] {
         values.as_object_mut().unwrap().remove(field);
     }
     values

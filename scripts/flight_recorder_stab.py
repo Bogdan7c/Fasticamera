@@ -6,7 +6,7 @@
     stab_config    настройки экземпляра стабилизатора (при создании и при старте записи), ``spec`` вложен объектом
     stab_input     на КАЖДЫЙ кадр, поданный стабилизатору: что подано и что увидел гироскоп (``push``)
     stab_frame     на каждый ВЫХОДНОЙ кадр: поправка, автозум, упор, окно look-ahead, горизонт
-    gyro_samples   сырые отсчёты гироскопа (до 32 на запись; массив времён называется ``ts``, ``t`` занят меткой журнала)
+    gyro_samples   сырые отсчёты гироскопа (до 32 на запись; массив времён называется ``ts``, ``t`` занят меткой журнала; число отсчётов — длина ``ts``; ``count`` схемы 3 сверяется с ней, ``n`` не читается)
     stab_control   что случилось со стабилизатором (ориентация, сброс, смена кольца гироскопа)
     stab_grid      полная сетка искажения (только если включена в заголовке)
 
@@ -102,11 +102,18 @@ class GyroGap:
 
 
 def gyro_points_of_record(record: dict) -> list[GyroPoint] | None:
-    """Отсчёты пачки ``gyro_samples`` по порядку записи или ``None``, если массивы не сходятся с ``n``."""
+    """Отсчёты пачки ``gyro_samples`` по порядку записи или ``None``, если массивы не сходятся.
+
+    Число отсчётов — длина массива ``ts``. Поле ``n`` НЕ читается: в схемах 1–2 это было число отсчётов, а со схемы 3 это
+    сквозной номер строки (E134), и число отсчётов переехало в ``count``. Длина массива одинакова в обеих схемах, поэтому
+    схему знать не нужно (так же читает запись crate ``frame-journal``). Если ``count`` есть, он обязан совпасть с длиной.
+    """
     times, xs, ys, zs = (record.get(name) for name in ("ts", "x", "y", "z"))
-    count = int_field(record, "n")
     arrays = (times, xs, ys, zs)
-    if count is None or not all(isinstance(array, list) and len(array) == count for array in arrays):
+    if not all(isinstance(array, list) for array in arrays) or len({len(array) for array in arrays}) != 1:
+        return None
+    declared_count = record.get("count")
+    if declared_count is not None and (isinstance(declared_count, bool) or declared_count != len(times)):
         return None
     if any(isinstance(ts, bool) or not isinstance(ts, int) for ts in times):
         return None

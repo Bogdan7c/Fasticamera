@@ -40,6 +40,9 @@ const LOG_TARGET: &str = "fasticamera::flight_recorder";
 pub struct RecorderIdentity {
     pub app: AppInfo,
     pub device: DeviceInfo,
+    /// Ревизия сборки (git): служба кладёт её в заголовок каждого файла журнала (`header.app.revision`, схема 3), чтобы
+    /// по любому журналу было видно, каким кодом он снят. `None` — сборка без ревизии (на ПК; поле в заголовке не пишется).
+    pub build_revision: Option<String>,
 }
 
 impl RecorderIdentity {
@@ -58,6 +61,7 @@ impl RecorderIdentity {
             device: DeviceInfo {
                 model: config.device().model.clone().unwrap_or_else(|| "unknown".to_owned()),
             },
+            build_revision: crate::build_info::BuildInfo::current().git_revision.map(str::to_owned),
         }
     }
 }
@@ -295,6 +299,11 @@ impl FlightRecorder {
         };
         let service = JournalService::new(launch.journal_config().clone(), JournalDirectory::new(directory))
             .map_err(|error| format!("служба журнала не создана: {error}"))?;
+        // Ревизия — свойство процесса: задаётся службе один раз, а не каждому старту записи.
+        let service = match &identity.build_revision {
+            Some(revision) => service.with_build_revision(revision.clone()),
+            None => service,
+        };
         let service = Arc::new(service);
         let sink = service.sink();
         let environment = StartEnvironmentSource::new(EnvironmentSampler::new(sink.clone()));

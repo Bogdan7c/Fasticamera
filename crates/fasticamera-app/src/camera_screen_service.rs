@@ -692,7 +692,9 @@ impl CameraScreenService {
         }
         if let Some(settings) = &self.settings {
             executor = executor
-                .with_settings(settings.runtime_for_screen(settings_engine_port(env.camera), env.gpu.render_control()));
+                .with_settings(settings.runtime_for_screen(settings_engine_port(env.camera), env.gpu.render_control()))
+                // Вид картинки пишется входом в тот же журнал, что и настройки (sim-05).
+                .with_input_journal(settings.flight_recorder.sink().clone());
         }
         if let Some(video_port) = video_port {
             executor = executor.with_video(video_port);

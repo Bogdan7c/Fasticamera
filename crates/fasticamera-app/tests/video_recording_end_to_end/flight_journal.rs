@@ -81,6 +81,7 @@ fn journal_link(
             device: DeviceInfo {
                 model: "e2e-phone".to_owned(),
             },
+            build_revision: None,
         },
     );
     let link = recorder.link().clone();
@@ -143,10 +144,10 @@ fn probe_video_packets(file: &Path) -> Vec<ProbedVideoPacket> {
 }
 
 /// Итог одной записи `.mov` с паузой.
-struct MovRun {
-    file: PathBuf,
+pub(super) struct MovRun {
+    pub(super) file: PathBuf,
     /// Каталог журналов этого прогона.
-    journals: PathBuf,
+    pub(super) journals: PathBuf,
     _scratch: Scratch,
 }
 
@@ -154,6 +155,24 @@ struct MovRun {
 /// вручную, поэтому границы действий в журнале известны точно: старт `START_NS`, пауза `+100 мс`, возобновление
 /// `+300 мс`, стоп `+400 мс`.
 fn record_mov_with_pause(switch: FlightRecorderSwitch, launch_override: Option<&str>) -> MovRun {
+    record_mov_with_pause_and_inputs(switch, launch_override, |_, _| {})
+}
+
+/// Этап записи, на котором тест может сыграть вход человека.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunStage {
+    /// Запись ещё не стартовала (файл журнала не открыт).
+    BeforeStart,
+    /// Запись идёт (файл журнала открыт, часы стоят на старте).
+    Recording,
+}
+
+/// То же, что [`record_mov_with_pause`], но тест получает связь с журналом на двух этапах и играет входы человека (sim-05).
+pub(super) fn record_mov_with_pause_and_inputs(
+    switch: FlightRecorderSwitch,
+    launch_override: Option<&str>,
+    mut play_inputs: impl FnMut(&FlightRecorderLink, RunStage),
+) -> MovRun {
     let scratch = Scratch::new("mov");
     let journals = scratch.0.join("flight-recorder");
     let file = scratch.0.join("clip.mov");
@@ -196,6 +215,7 @@ fn record_mov_with_pause(switch: FlightRecorderSwitch, launch_override: Option<&
         source: AudioSourceKind::BuiltIn,
         dsp: AudioDspSettings::default(),
     };
+    play_inputs(&link, RunStage::BeforeStart);
     recorder
         .start(
             &profile,
@@ -209,6 +229,7 @@ fn record_mov_with_pause(switch: FlightRecorderSwitch, launch_override: Option<&
             }),
         )
         .expect("запись стартовала");
+    play_inputs(&link, RunStage::Recording);
     // Поддельная сессия сразу отдаёт шесть кадров; ждём, пока поток муксера положит их и чанки звука в файл.
     thread::sleep(Duration::from_millis(400));
     clock.advance_ms(100);
@@ -244,8 +265,9 @@ fn the_journal_of_a_paused_recording_matches_the_container_packet_by_packet() {
     // Заголовок: что за файл и каким муксером он пишется.
     let header = &lines[0];
     assert_eq!(header["k"], "header");
-    // Схема журнала 2 с sim-04: в заголовке появился режим (видео или сцена), строки видео остались прежними.
-    assert_eq!(header["schema"], 2);
+    // Схема журнала 3 с sim-05: у каждой строки тела есть порядковый номер `n`; строки видео остались прежними.
+    assert_eq!(header["schema"], frame_journal::JOURNAL_SCHEMA_VERSION);
+    assert_eq!(header["schema"], 3);
     assert_eq!(
         header["video"]["file_name"], "clip.mov",
         "полное имя файла с расширением"

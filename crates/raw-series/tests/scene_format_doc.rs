@@ -317,6 +317,7 @@ fn manifest_samples(base: &SceneManifest) -> Vec<Value> {
         ConfigPart::Look => ConfigPart::Look,
         ConfigPart::White => ConfigPart::White,
         ConfigPart::DeviceProfile { .. } => ConfigPart::DeviceProfile { name: ProfileName::new("noise").expect("имя") },
+        ConfigPart::Versions => ConfigPart::Versions,
     );
     with(&|manifest| {
         manifest.config = parts

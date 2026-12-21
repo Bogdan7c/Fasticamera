@@ -12,8 +12,9 @@ use super::session::RecordingSession;
 use crate::clock::boottime_ns;
 use crate::config::JournalConfig;
 use crate::directory::JournalDirectory;
+use crate::loss::LossTally;
 use crate::outcome::JournalFailure;
-use crate::record::{JournalOwnEvent, LossLane, QueuedRecord, StampedRecord};
+use crate::record::{LossLane, StampedRecord};
 use crate::sink::SinkShared;
 
 /// Имя потока записи (Linux обрезает имена до 15 байт, в `/proc` оно видно как `fasticamera-jou`).
@@ -130,25 +131,18 @@ impl WriterThread {
         for stamped in self.queues.drain_in_time_order(&self.config) {
             self.route(stamped, now_ns);
         }
-        let lost = self.shared.take_lost();
-        if lost > 0 {
-            self.route_loss(lost, LossLane::Base, now_ns);
-        }
-        let lost_summaries = self.shared.take_lost_summaries();
-        if lost_summaries > 0 {
-            self.route_loss(lost_summaries, LossLane::Summary, now_ns);
-        }
-        let lost_stabilization = self.shared.take_lost_stabilization();
-        if lost_stabilization > 0 {
-            self.route_loss(lost_stabilization, LossLane::Stabilization, now_ns);
-        }
-        let lost_processing = self.shared.take_lost_processing();
-        if lost_processing > 0 {
-            self.route_loss(lost_processing, LossLane::Processing, now_ns);
-        }
-        let lost_three_a = self.shared.take_lost_three_a();
-        if lost_three_a > 0 {
-            self.route_loss(lost_three_a, LossLane::ThreeA, now_ns);
+        // Потери приёмника по полосам: каждая потеря называет себя номерами `n` и кадрами (E139).
+        let lane_losses = [
+            (LossLane::Base, self.shared.take_lost()),
+            (LossLane::Summary, self.shared.take_lost_summaries()),
+            (LossLane::Stabilization, self.shared.take_lost_stabilization()),
+            (LossLane::Processing, self.shared.take_lost_processing()),
+            (LossLane::ThreeA, self.shared.take_lost_three_a()),
+        ];
+        for (lane, tally) in lane_losses {
+            if !tally.is_empty() {
+                self.route_loss(tally, lane, now_ns);
+            }
         }
         if self.session.is_none() {
             self.prehistory.trim_by_age(now_ns);
@@ -167,29 +161,26 @@ impl WriterThread {
     }
 
     /// Потеря на входе очереди или полосы видна в журнале событием `journal_records_lost` (инвариант 3).
-    fn route_loss(&mut self, count: u64, lane: LossLane, now_ns: u64) {
+    fn route_loss(&mut self, tally: LossTally, lane: LossLane, now_ns: u64) {
+        // Событие о потере — тоже запись журнала: номер ему выдаёт тот же общий счётчик, что и остальным записям.
+        let ordinal = self.shared.next_ordinal();
         match self.session.as_mut() {
-            Some(session) => session.report_lost(count, lane, now_ns),
+            Some(session) => session.report_lost(tally, lane, now_ns, ordinal),
             None => {
-                let event = QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost { count, lane });
-                self.prehistory.push(
-                    StampedRecord {
-                        timestamp_ns: now_ns,
-                        record: event,
-                    },
-                    now_ns,
-                );
+                let event = StampedRecord::records_lost(tally, lane, now_ns, ordinal);
+                self.prehistory.push(event, now_ns);
             }
         }
     }
 
     fn begin_recording(&mut self, request: BeginRequest) {
         self.prehistory.trim_by_age(request.started_ns);
-        let (records, lost_by_limit) = self.prehistory.take_all();
+        let (records, evicted_by_limit) = self.prehistory.take_all();
         match self.open_session(&request, records) {
             Ok(mut session) => {
-                if lost_by_limit > 0 {
-                    session.report_lost(lost_by_limit, LossLane::Base, boottime_ns());
+                if !evicted_by_limit.is_empty() {
+                    let ordinal = self.shared.next_ordinal();
+                    session.report_lost(evicted_by_limit, LossLane::Base, boottime_ns(), ordinal);
                 }
                 let path = session.path().to_owned();
                 if request.reply.send(Ok(path.clone())).is_ok() {
@@ -329,6 +320,7 @@ mod tests {
             warp_grid: WarpGridDetail::SummaryOnly,
             started_ns: boottime_ns(),
             started_unix_ms: None,
+            build_revision: None,
             reply,
         };
 

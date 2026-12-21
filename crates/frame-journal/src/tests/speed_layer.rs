@@ -168,7 +168,8 @@ fn enabled_speed_layer_writes_records_and_counts_them() {
     );
 }
 
-/// E20: слой не меняет записи основы. Одинаковые основные записи при слое вкл/выкл дают одинаковые строки (без `t`).
+/// E20: слой не меняет записи основы. Одинаковые основные записи при слое вкл/выкл дают одинаковые строки (без `t` и
+/// без сквозного номера `n`: номер общий для всех полос, поэтому записи слоя сдвигают его у соседних записей основы).
 #[test]
 fn speed_layer_does_not_change_base_records() {
     let base_lines_with = |layers: LayerSet, name: &str| -> Vec<Value> {
@@ -187,7 +188,9 @@ fn speed_layer_does_not_change_base_records() {
             .into_iter()
             .filter(|line| matches!(line["k"].as_str(), Some("action" | "power_sample")))
             .map(|mut line| {
-                line.as_object_mut().unwrap().remove("t");
+                let fields = line.as_object_mut().unwrap();
+                fields.remove("t");
+                fields.remove("n");
                 line
             })
             .collect()

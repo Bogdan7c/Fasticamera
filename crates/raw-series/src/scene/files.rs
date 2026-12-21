@@ -27,6 +27,11 @@ pub const AUDIO_INDEX_FILE_NAME: &str = "audio.jsonl";
 /// Байты звука подряд, как их отдал микрофон.
 pub const AUDIO_BYTES_FILE_NAME: &str = "audio.pcm";
 
+/// Хвост имени журнала сцены. Журнал лежит в каталоге сцены (E85) и называется `<номер сцены>.journal.jsonl`; имя
+/// ему даёт приложение, а у сцены, оборванной сбоем, связи с журналом в манифесте нет, и читатель находит его
+/// по этому правилу.
+pub const JOURNAL_FILE_SUFFIX: &str = ".journal.jsonl";
+
 /// Хвост имени заголовка сегмента: по нему читатель оборванной сцены находит сегменты.
 pub(crate) const SEGMENT_HEADER_SUFFIX: &str = ".segment.json";
 
@@ -58,9 +63,13 @@ pub(crate) fn camera_description_file_name(camera: &CameraName) -> String {
     format!("camera-{}{CAMERA_DESCRIPTION_SUFFIX}", camera.as_str())
 }
 
+/// Начало и хвост имени снимка части конфигурации: между ними — имя части.
+pub(crate) const CONFIG_FILE_PREFIX: &str = "config-";
+pub(crate) const CONFIG_FILE_SUFFIX: &str = ".json";
+
 /// Снимок части конфигурации, например `config-app-settings.json`.
 pub(crate) fn config_file_name(part: &ConfigPart) -> String {
-    format!("config-{part}.json")
+    format!("{CONFIG_FILE_PREFIX}{part}{CONFIG_FILE_SUFFIX}")
 }
 
 /// Имя без пути: файл лежит прямо в каталоге сцены. Имена из чужого манифеста не должны увести за его пределы.

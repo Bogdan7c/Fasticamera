@@ -74,6 +74,12 @@ impl LensEngineState {
         self.last_intent.map(|intent| intent.standby)
     }
 
+    /// Последнее намерение объектива, которое движок получил из ящика (`None` — экран ничего не присылал). Журнал
+    /// повторяет его в начале каждого файла (E136).
+    pub(super) fn last_received_intent(&self) -> Option<LensIntent> {
+        self.last_intent
+    }
+
     pub(super) fn new() -> Self {
         Self {
             intents: None,
@@ -114,6 +120,9 @@ impl CameraEngine {
         else {
             return;
         };
+        // Журнал: состояние нового файла повторяется ДО приёма нового значения, чтобы прежнее предшествовало ему.
+        self.journal_repeat_inputs_if_owed();
+        self.journal_lens_intent_received(self.lens.last_intent, intent);
         self.lens.seen = Some(generation);
         self.lens.last_intent = Some(intent);
         // Новое намерение вытесняет отложенное: применяется только самое свежее.

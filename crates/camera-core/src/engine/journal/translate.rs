@@ -3,11 +3,15 @@
 //! Функции чистые и тотальные: каждый вариант домена переведён явно (`match` без `_`), поэтому новый вариант
 //! домена не соберётся, пока его не назовут в журнале.
 
+use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::control::CaptureIntent;
+use camera_contract::ids::LensFacing;
 use camera_contract::three_a::{AeAfLock, AfState, FlickerProtectionSetting, MainsFrequency};
+use camera_contract::zoom::{LensIntent, StandbyDemand, ZoomGesture};
 use frame_journal::record::{
-    AdjustedParameter, AdjustmentCause, AeAdjustment, AfStateReading, CommandRefusal, FlickerProtectionMode,
-    FocusFailure, FocusOutcomeKind, LockState, StreamIntent, TransitionKind,
+    ActionRecord, AdjustedParameter, AdjustmentCause, AeAdjustment, AfStateReading, CameraFacing, CommandRefusal,
+    ExposureTrackingPauseRecord, FlickerProtectionMode, FocusFailure, FocusOutcomeKind, LensIntentGesture,
+    LensStandbyDemand, LockState, StreamIntent, TransitionKind,
 };
 
 use crate::command::InvalidStateReason;
@@ -36,6 +40,35 @@ pub(super) fn flicker_mode(setting: FlickerProtectionSetting) -> FlickerProtecti
         FlickerProtectionSetting::Off => FlickerProtectionMode::Off,
         FlickerProtectionSetting::Protect(MainsFrequency::Hz50) => FlickerProtectionMode::Mains50Hz,
         FlickerProtectionSetting::Protect(MainsFrequency::Hz60) => FlickerProtectionMode::Mains60Hz,
+    }
+}
+
+/// Намерение объектива в словаре журнала (E43): сторона, увеличение, жест и спрос экрана на тёплые камеры. Спрос — не
+/// выбор объектива, но он влияет на движок (кого греть), поэтому входит в намерение.
+pub(super) fn lens_intent(intent: LensIntent) -> ActionRecord {
+    ActionRecord::LensIntent {
+        facing: match intent.facing {
+            LensFacing::Back => CameraFacing::Back,
+            LensFacing::Front => CameraFacing::Front,
+            LensFacing::External => CameraFacing::External,
+        },
+        ratio: intent.ratio.value(),
+        gesture: match intent.gesture {
+            ZoomGesture::Discrete => LensIntentGesture::Discrete,
+            ZoomGesture::Continuous => LensIntentGesture::Continuous,
+        },
+        standby: Some(match intent.standby {
+            StandbyDemand::KeepNeighbourWarm => LensStandbyDemand::KeepNeighbourWarm,
+            StandbyDemand::NotNeeded => LensStandbyDemand::NotNeeded,
+        }),
+    }
+}
+
+/// Пауза слежения автоэкспозиции.
+pub(super) fn exposure_pause(pause: ExposureTrackingPause) -> ExposureTrackingPauseRecord {
+    match pause {
+        ExposureTrackingPause::Running => ExposureTrackingPauseRecord::Running,
+        ExposureTrackingPause::Paused => ExposureTrackingPauseRecord::Paused,
     }
 }
 

@@ -18,11 +18,10 @@ use camera_contract::geometry::{PixelRect, PixelSize};
 use camera_contract::ids::{CameraId, LensFacing};
 use camera_contract::lens_echo::LensResultEcho;
 use camera_contract::lens_shading::ValidAreaOnSensor;
-use camera_motion::{CameraGeometry, DeviceMotionProfile, FrameTiming, StreamEpoch, StreamKey, TargetToReference};
+use camera_motion::{DeviceMotionProfile, StreamEpoch, StreamKey, TargetToReference};
 use frame_journal::record::{StabConfigReason, StabControlOp, StabIngest, StabilizationCause};
 use isp_vulkan::video::VideoWarpGrid;
 use raw_frame_stream::RawFrameLease;
-use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::{GravityReading, GravitySample, GravitySubscription};
 use shell_contract::motion::{GyroSubscription, MotionRing, MotionSource};
 use video_contract::{HorizonBehavior, StabilizationMode, StabilizationSettings};
@@ -45,10 +44,13 @@ use super::pipelines::video_chain::VideoChainSpec;
 use crate::viewfinder::stabilizer_health::{SensorStartState, StabilizerHealthDiagnostics};
 use crate::viewfinder::{ActiveWarpGridSlot, ActiveWarpSnapshot, VideoHorizonFacts, VideoStabilizationAttachConfig};
 #[cfg(test)]
+use shell_contract::clock::BoottimeNanos;
+#[cfg(test)]
 use video_stabilization::OisCompensationMode;
 
 mod discards;
 mod geometry_source;
+mod gyro_pull;
 mod ingest_gates;
 mod ingest_stream;
 mod journal_hooks;
@@ -473,8 +475,10 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             };
         };
 
-        self.pull_gyro_into_stabilizer(&timing, &geometry);
+        let gyro_window = self.pull_gyro_into_stabilizer(&timing, &geometry);
         let gravity_sample = read_latest_gravity(self.gravity.as_ref());
+        // Кадр принят в работу: запись-вход о том, что стабилизатор получил от датчиков (при любых слоях журнала).
+        self.tape.note_sensor_delivery(key, gyro_window, gravity_sample);
         if self.needs_vertical_reference() && gravity_sample.is_none() {
             self.health.note_frame_without_vertical_reference();
         }
@@ -561,39 +565,6 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             orientation_frozen: self.stabilizer.is_orientation_frozen(),
             live_orientation_transitions: self.orientation_book.transitions(),
             live_orientation_deferred_while_recording: self.orientation_book.deferred_requests(),
-        }
-    }
-
-    fn pull_gyro_into_stabilizer(&mut self, timing: &FrameTiming, geometry: &CameraGeometry) {
-        let Some(ring) = self
-            .gyro
-            .as_ref()
-            .map(GyroSubscription::ring)
-            .or(self.shared_gyro_ring.as_ref())
-        else {
-            return;
-        };
-        let clock = geometry.clock_offset();
-        let start_ns = timing
-            .exposure_start()
-            .as_nanos()
-            .saturating_add(clock.as_nanos())
-            .saturating_sub(GYRO_LOOKBACK_MARGIN_NS);
-        let end_ns = timing
-            .row_mid_exposure_nanos(f64::from(timing.rows().saturating_sub(1)), clock)
-            .round() as i64;
-        let query_to = end_ns.saturating_add(GYRO_LOOKAHEAD_MARGIN_NS);
-        let query_from = self.last_gyro_ns.map_or(start_ns, |prev| prev.min(start_ns));
-        if query_to >= query_from {
-            // ОДНО чтение кольца на кадр: те же отсчёты идут и стабилизатору, и в журнал (иначе они увидели бы
-            // разное, а «высокая вода» стала бы неверной). Это ровно то, что делает `VideoStabilizer::ingest_gyro_ring`.
-            let delivered = ring.samples_between(
-                BoottimeNanos::from_nanos(query_from),
-                BoottimeNanos::from_nanos(query_to),
-            );
-            self.stabilizer.ingest_gyro_samples(&delivered);
-            self.tape.note_gyro_delivered(&delivered);
-            self.last_gyro_ns = Some(query_to);
         }
     }
 

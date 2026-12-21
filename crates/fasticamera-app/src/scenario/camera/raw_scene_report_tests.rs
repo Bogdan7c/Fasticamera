@@ -6,6 +6,7 @@ use super::super::raw_scene_findings::{SceneRead, read_scene};
 use super::super::raw_scene_plan::{SkipKind, SkippedItem, SkippedSection};
 use super::super::raw_scene_test_support::ScenesRoot;
 use super::*;
+use crate::input_journal::scene_check::{SceneInputsFindings, SnapshotVerdict};
 use crate::scene_recording::SceneClosingReport;
 use crate::video_budget_config::BudgetAcceptance;
 
@@ -47,12 +48,24 @@ fn report_with_closing(
     acceptance: BudgetAcceptance,
     closing: Option<SceneClosingReport>,
 ) -> RawSceneReport {
+    report_with_inputs(root, name, acceptance, closing, None)
+}
+
+/// То же, с проверкой входов сцены от читателя входов (или без неё).
+fn report_with_inputs(
+    root: &ScenesRoot,
+    name: &str,
+    acceptance: BudgetAcceptance,
+    closing: Option<SceneClosingReport>,
+    inputs: Option<Result<SceneInputsFindings, String>>,
+) -> RawSceneReport {
     let directory = root.path().join(name);
     let read = read_scene(&directory);
     build_report(ReportInput {
         plan: plan_with(acceptance),
         skipped: vec![SkippedItem::not_applicable(SkippedSection::ThreeAWindow, "нет окна")],
         facts: Some(facts()),
+        inputs,
         lookup: SceneLookup::Found {
             scene: super::super::raw_scene_watch::NewScene {
                 name: name.to_owned(),
@@ -247,6 +260,7 @@ fn no_new_directory_and_several_new_directories_leave_the_scene_unnamed() {
         plan: plan_with(BudgetAcceptance::MeasureOnly),
         skipped: Vec::new(),
         facts: None,
+        inputs: None,
         lookup: SceneLookup::NotFound,
         full_result: None,
         hub_locks: None,
@@ -267,6 +281,7 @@ fn no_new_directory_and_several_new_directories_leave_the_scene_unnamed() {
         plan: plan_with(BudgetAcceptance::MeasureOnly),
         skipped: Vec::new(),
         facts: Some(facts()),
+        inputs: None,
         lookup: SceneLookup::Ambiguous(vec!["a".to_owned(), "b".to_owned()]),
         full_result: None,
         hub_locks: None,
@@ -358,6 +373,7 @@ fn free_text_of_the_findings_is_bounded_so_the_row_still_fits() {
         plan: plan_with(BudgetAcceptance::Enforce),
         skipped: Vec::new(),
         facts: Some(facts()),
+        inputs: None,
         lookup: SceneLookup::Found {
             scene: super::super::raw_scene_watch::NewScene {
                 name: "bounded".to_owned(),
@@ -507,4 +523,89 @@ fn a_lost_recorder_is_a_warning_and_its_costs_stay_not_captured() {
         "{:?}",
         report.warnings
     );
+}
+
+fn inputs_with_problem(problem: &str) -> SceneInputsFindings {
+    SceneInputsFindings {
+        journal_schema: Some(3),
+        input_lines: 10,
+        inputs_by_kind: Default::default(),
+        missing_ordinals: 0,
+        repeated_at_file_start: Default::default(),
+        settings_snapshot: SnapshotVerdict::NothingToCompare,
+        versions_present: true,
+        stabilizer_deliveries_on_scene_frames: 0,
+        main_stream_frames: 16,
+        problems: vec![problem.to_owned()],
+    }
+}
+
+#[test]
+fn input_problems_fail_the_enforced_run_and_only_show_in_the_measured_one() {
+    let root = ScenesRoot::new("report-inputs");
+    write_clean_scene(&root, "inputs");
+    let problem = "в сквозных номерах журнала есть дыры";
+
+    let enforced = report_with_inputs(
+        &root,
+        "inputs",
+        BudgetAcceptance::Enforce,
+        None,
+        Some(Ok(inputs_with_problem(problem))),
+    );
+    let measured = report_with_inputs(
+        &root,
+        "inputs",
+        BudgetAcceptance::MeasureOnly,
+        None,
+        Some(Ok(inputs_with_problem(problem))),
+    );
+
+    assert!(
+        enforced
+            .violations
+            .iter()
+            .any(|violation| violation == &format!("входы сцены: {problem}")),
+        "{:?}",
+        enforced.violations
+    );
+    assert!(measured.violations.is_empty(), "{:?}", measured.violations);
+    let json = serde_json::to_value(&measured).expect("сериализуется");
+    assert_eq!(
+        json["inputs"]["problems"][0], problem,
+        "проблемы входов видны в отчёте и без приёмки"
+    );
+}
+
+#[test]
+fn a_closed_scene_the_inputs_reader_could_not_open_is_a_violation_when_enforced() {
+    let root = ScenesRoot::new("report-inputs-error");
+    write_clean_scene(&root, "inputs-error");
+
+    let report = report_with_inputs(
+        &root,
+        "inputs-error",
+        BudgetAcceptance::Enforce,
+        None,
+        Some(Err("сцена не открылась читателем входов: нет манифеста".to_owned())),
+    );
+
+    let measured = report_with_inputs(
+        &root,
+        "inputs-error",
+        BudgetAcceptance::MeasureOnly,
+        None,
+        Some(Err("сцена не открылась читателем входов: нет манифеста".to_owned())),
+    );
+
+    assert!(report.inputs.is_none());
+    assert!(
+        report
+            .violations
+            .iter()
+            .any(|violation| violation.contains("не открылась читателем входов")),
+        "{:?}",
+        report.violations
+    );
+    assert!(measured.violations.is_empty(), "{:?}", measured.violations);
 }

@@ -19,13 +19,13 @@
 //! «Нет значения» — отсутствие поля, а не ноль: 0 мкА и 0 мВ — настоящие значения, а `Long.MIN_VALUE` платформы
 //! (свойство не поддержано) в записи поля не оставляет.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::power::{ChargingState, PowerSource};
 
 /// Соглашение о знаке `CURRENT_NOW` (как у `shell_contract::power::DischargeSign`, но свой тип: crate журнала не знает
 /// оболочку). Слова — часть формата записи.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CurrentSignConvention {
     /// Как в документации Android: ток в батарею положительный, разряд — отрицательный.
@@ -35,7 +35,7 @@ pub enum CurrentSignConvention {
 }
 
 /// Показание тока и напряжения батареи (раз в секунду, пока журнал включён).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BatteryCurrentRecord {
     /// Ток батареи, мкА, со знаком производителя ([`CurrentSignConvention`]); нет поля — платформа ток не дала.
     #[serde(skip_serializing_if = "Option::is_none")]

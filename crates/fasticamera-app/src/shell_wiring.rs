@@ -273,6 +273,7 @@ pub fn ensure_installed(
             shared_gyro: Arc::clone(&shared_gyro),
             gyro_request: services.default_gyro_request(),
             look: &look.handle,
+            settings_store: &settings.store,
             camera: &camera,
             camera_parts: scene_camera_parts,
             control,

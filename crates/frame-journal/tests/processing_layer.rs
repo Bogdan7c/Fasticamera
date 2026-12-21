@@ -61,10 +61,12 @@ fn footer_of(lines: &[Value]) -> &Value {
     footer
 }
 
-/// Строка файла без метки `t`.
+/// Строка файла без метки `t` и сквозного номера `n`.
 fn without_stamp(line: &Value) -> Value {
     let mut body = line.clone();
-    body.as_object_mut().unwrap().remove("t").unwrap();
+    let fields = body.as_object_mut().unwrap();
+    fields.remove("t").unwrap();
+    fields.remove("n").unwrap();
     body
 }
 
@@ -210,12 +212,12 @@ fn every_kind_reaches_the_file_in_emission_order_with_exact_text_and_footer_coun
     let lines = read_lines(&path);
     assert_eq!(lines[0]["layers"], json!(["processing_zoom", "denoise"]));
     assert_eq!(lines[0]["config"]["processing_queue_capacity"], 256);
-    // Точный текст каждой строки: метка `t`, затем ровно то, что отдал продюсер.
+    // Точный текст каждой строки: метка `t`, сквозной номер `n`, затем ровно то, что отдал продюсер.
     let written: Vec<String> = text
         .lines()
         .filter(|line| line.starts_with("{\"t\":"))
         .filter(|line| !(line.contains("\"k\":\"footer\"") || line.contains("\"k\":\"header\"")))
-        .map(|line| format!("{{{}", line.split_once(',').unwrap().1))
+        .map(|line| format!("{{{}", line.splitn(3, ',').nth(2).unwrap()))
         .collect();
     assert_eq!(
         written, expected_text,

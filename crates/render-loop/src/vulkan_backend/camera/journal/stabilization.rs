@@ -27,33 +27,63 @@ impl StabilizerInstance {
     }
 }
 
-/// Курсор сырых отсчётов гироскопа в журнале: время последнего записанного отсчёта.
+/// Курсор сырых отсчётов гироскопа в журнале: время последнего записанного отсчёта и, отдельно, время последнего
+/// отсчёта, ДОСТАВЛЕННОГО стабилизатору.
 ///
 /// Поток `gyro_samples` ОБЩИЙ на журнал (в записи нет номера экземпляра): отсчёт пишется один раз, даже если
 /// стабилизатор пересоздали и новый экземпляр читает то же кольцо. Поэтому курсор принадлежит журналу потока рендера
 /// ([`RenderJournal::gyro_cursor`]), а не экземпляру стабилизатора; экземпляры лишь делят его.
-#[derive(Debug, Clone)]
-pub(in crate::vulkan_backend::camera) struct SharedGyroCursor(Arc<AtomicI64>);
+///
+/// Две отметки — два разных вопроса. «Записано» двигается только при включённом слое стабилизации (это курсор записи
+/// сырых отсчётов). «Доставлено» двигается при любом включённом журнале: по нему запись-вход `sensor_delivery`
+/// (E143) говорит, до какой метки прочитан гироскоп, даже когда слой выключен. При включённом слое с самого начала
+/// обе отметки равны.
+#[derive(Debug, Clone, Default)]
+pub(in crate::vulkan_backend::camera) struct SharedGyroCursor(Arc<GyroCursorMarks>);
 
-impl Default for SharedGyroCursor {
+/// Две атомарные отметки времени (нс); `NOTHING` — «ещё ничего».
+#[derive(Debug)]
+struct GyroCursorMarks {
+    written: AtomicI64,
+    delivered: AtomicI64,
+}
+
+impl Default for GyroCursorMarks {
     fn default() -> Self {
-        Self(Arc::new(AtomicI64::new(Self::NOTHING_WRITTEN)))
+        Self {
+            written: AtomicI64::new(SharedGyroCursor::NOTHING),
+            delivered: AtomicI64::new(SharedGyroCursor::NOTHING),
+        }
     }
 }
 
 impl SharedGyroCursor {
-    /// Значение «ничего не записано» (время отсчёта такого не бывает).
-    const NOTHING_WRITTEN: i64 = i64::MIN;
+    /// Значение «ничего нет» (время отсчёта такого не бывает).
+    const NOTHING: i64 = i64::MIN;
 
     /// Время последнего записанного отсчёта.
     pub(in crate::vulkan_backend::camera) fn last_written_ns(&self) -> Option<i64> {
-        let value = self.0.load(Ordering::Relaxed);
-        (value != Self::NOTHING_WRITTEN).then_some(value)
+        Self::mark(&self.0.written)
     }
 
     /// Запоминает время только что записанного отсчёта.
     pub(in crate::vulkan_backend::camera) fn note_written(&self, time_ns: i64) {
-        self.0.store(time_ns, Ordering::Relaxed);
+        self.0.written.store(time_ns, Ordering::Relaxed);
+    }
+
+    /// Время последнего отсчёта, доставленного стабилизатору (не убывает: новая метка старее прежней игнорируется).
+    pub(in crate::vulkan_backend::camera) fn last_delivered_ns(&self) -> Option<i64> {
+        Self::mark(&self.0.delivered)
+    }
+
+    /// Запоминает время последнего отсчёта пачки, только что доставленной стабилизатору.
+    pub(in crate::vulkan_backend::camera) fn note_delivered(&self, time_ns: i64) {
+        self.0.delivered.fetch_max(time_ns, Ordering::Relaxed);
+    }
+
+    fn mark(atomic: &AtomicI64) -> Option<i64> {
+        let value = atomic.load(Ordering::Relaxed);
+        (value != Self::NOTHING).then_some(value)
     }
 }
 

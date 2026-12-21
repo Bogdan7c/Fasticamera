@@ -221,8 +221,8 @@ fn every_kind_reaches_the_file_with_exact_text_in_emission_order_and_footer_coun
             records.iter().any(|record| value["k"] == record.kind_name())
         })
         .map(|line| {
-            // Снимаем метку `t`: `{"t":123,"k":...` → `{"k":...`.
-            let after_stamp = line.split_once(',').unwrap().1;
+            // Снимаем метку `t` и сквозной номер `n`: `{"t":123,"n":4,"k":...` → `{"k":...`.
+            let after_stamp = line.splitn(3, ',').nth(2).unwrap();
             format!("{{{after_stamp}")
         })
         .collect();

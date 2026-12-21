@@ -24,6 +24,8 @@ use render_loop::viewfinder::SuppressibleGpuWork;
 use super::detail::emit_details;
 use super::raw_scene::RawSceneRun;
 use super::raw_scene_plan::{RunMode, choose_run_mode};
+use super::video_budget_actions::ActionRules;
+use super::video_budget_before_record::BeforeRecordingActions;
 use super::video_budget_measurement::MeasurementSlot;
 use super::video_budget_obs::MeasureObs;
 use super::video_budget_record::{BudgetRecord, RecordSettings};
@@ -60,6 +62,19 @@ pub(super) fn setup_steps(plan: &VideoBudgetPlan) -> Vec<Box<dyn SmokeStep>> {
     steps
 }
 
+/// Шаг «действия до записи» (`actions_before_recording`): после подготовки, перед записью. Пусто, если план таких
+/// действий не просит. Общий у записи видео и записи RAW-сцены.
+pub(super) fn before_recording_steps(plan: &VideoBudgetPlan, rules: ActionRules) -> Vec<Box<dyn SmokeStep>> {
+    if plan.actions_before_recording.is_empty() {
+        return Vec::new();
+    }
+    vec![Box::new(BeforeRecordingActions::new(
+        &plan.actions_before_recording,
+        rules,
+        plan.before_recording_settle(),
+    ))]
+}
+
 /// Шаг после записи: выключение `Dual-Cam`, если его включали.
 pub(super) fn teardown_steps(plan: &VideoBudgetPlan) -> Vec<Box<dyn SmokeStep>> {
     if plan.dual_cam {
@@ -72,6 +87,7 @@ pub(super) fn teardown_steps(plan: &VideoBudgetPlan) -> Vec<Box<dyn SmokeStep>> 
 /// Очередь шагов по плану: подготовка, запись видео, завершение.
 fn build_steps(plan: &VideoBudgetPlan, slot: &MeasurementSlot) -> Vec<Box<dyn SmokeStep>> {
     let mut steps = setup_steps(plan);
+    steps.extend(before_recording_steps(plan, ActionRules::default()));
     steps.push(Box::new(BudgetRecord::new(RecordSettings::of(plan), slot.clone())));
     steps.extend(teardown_steps(plan));
     steps

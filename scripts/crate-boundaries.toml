@@ -26,6 +26,8 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "lan-share" = "platform_neutral"
 # План flight-recorder, сессия 01: чёрный ящик (словарь записей, приёмник, поток записи журнала). Лист графа.
 "frame-journal" = "platform_neutral"
+# План flight-recorder, сессия sim-05: читатель входов сцены для порта на ПК (E92, E141). Видит формат сцены и записи-входы журнала.
+"scene-inputs" = "platform_neutral"
 "still-contract" = "platform_neutral"
 "video-contract" = "platform_neutral"
 "video-stabilization" = "platform_neutral"
@@ -157,6 +159,20 @@ applies_to_crates = ["frame-journal"]
 forbid = []
 forbid_other_crates = true
 reason = "frame-journal — владелец журнала («чёрный ящик») и лист графа: все системы знают только его приёмник, а он не знает ни одной системы; причины и виды записей продюсеры переводят в словарь журнала у себя, план flight-recorder, сессия 01"
+
+[[rules]]
+id = "scene-inputs-reader-only"
+applies_to_crates = ["scene-inputs"]
+forbid = [
+  "camera-core", "isp-model", "scene-estimation", "ui-core", "ui-kit", "ui-draw", "camera-screen",
+  "raw-frame-stream", "raw-series-recorder", "lan-share", "still-contract", "video-contract", "video-stabilization",
+  "audio-engine", "look-contract", "look-presets", "settings-contract", "app-config", "scope-contract",
+  "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "camera-motion", "motion-calibration",
+  "stab-replay", "motion-vulkan", "denoise-model", "camera-ndk-sys", "camera-android", "android-shell", "gpu-vulkan",
+  "render-loop", "isp-vulkan", "lab-stages", "denoise-vulkan", "ui-render-vulkan", "photo-output", "video-output",
+  "fasticamera-app",
+]
+reason = "scene-inputs — читатель входов сцены для порта на ПК: видит только формат сцены (raw-series), записи-входы журнала (frame-journal) и словари camera-contract/shell-contract; ни Android, ни GPU, ни алгоритмов телефона, ни продукта, и разборщики решений журнала ему недоступны (правила по исходникам scene-inputs-no-*), план flight-recorder, сессия sim-05 (E92, E141)"
 
 [[rules]]
 id = "scope-contract-is-leaf"
@@ -493,3 +509,88 @@ forbid = [
   "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "video-stabilization", "fasticamera-app",
 ]
 reason = "video-output — чистый Rust муксер (.mov/.mp4 + задел fMP4 VA7) и координатор записи: видит только video-contract, shell-contract и audio-engine (без Android/MediaCodec, камеры, GPU и UI), план video сессия 01"
+
+[[source_rules]]
+id = "scene-inputs-no-parse-line"
+crate = "scene-inputs"
+pattern = "parse_line"
+allowed_files = []
+reason = "в читателе входов нет разборщиков записей решений журнала (`parse_line` слоёв стабилизации, 3A и других); сессия sim-05 (E92, E141)"
+
+[[source_rules]]
+id = "scene-inputs-no-journal-path"
+crate = "scene-inputs"
+pattern = "journal_path"
+allowed_files = []
+reason = "читатель входов не берёт путь к файлу журнала у читателя формата сцены: файл открывается внутри `SceneReader::journal_file` вместе с проверкой печати; сессия sim-05 (E92, E141)"
+
+[[source_rules]]
+id = "scene-inputs-no-scenememory"
+crate = "scene-inputs"
+pattern = "SceneMemory"
+allowed_files = []
+reason = "читатель входов не читает опись памяти алгоритмов сцены: память порт набирает сам (FR50); сессия sim-05 (E92, E141)"
+
+[[source_rules]]
+id = "scene-inputs-no-memoryreset"
+crate = "scene-inputs"
+pattern = "MemoryReset"
+allowed_files = []
+reason = "читатель входов не читает сбросы памяти алгоритмов из описи сцены: память порт набирает сам (FR50); сессия sim-05 (E92, E141)"
+
+[[source_rules]]
+id = "scene-inputs-no-memorykept"
+crate = "scene-inputs"
+pattern = "MemoryKept"
+allowed_files = []
+reason = "читатель входов не читает оставленную память из описи сцены: порт набирает память сам (FR50); сессия sim-05 (E92, E141)"
+
+[[source_rules]]
+id = "scene-inputs-no-closingcounters"
+crate = "scene-inputs"
+pattern = "ClosingCounters"
+allowed_files = []
+reason = "читатель входов не читает счётчики рекордера из итога сцены: это наблюдение телефона, а не вход; сессия sim-05 (E92, E141)"
+
+[[source_rules]]
+id = "scene-inputs-no-counters"
+crate = "scene-inputs"
+pattern = ".counters()"
+allowed_files = []
+reason = "читатель входов не читает счётчики рекордера из итога сцены: это наблюдение телефона, а не вход; сессия sim-05 (E92, E141)"
+
+[[source_rules]]
+id = "scene-inputs-no-memory"
+crate = "scene-inputs"
+pattern = ".memory()"
+allowed_files = []
+reason = "читатель входов не читает опись памяти алгоритмов сцены: память порт набирает сам (FR50); сессия sim-05 (E92, E141)"
+
+# Белый список файлов, где читатель входов вообще называет словарь записей журнала (`frame_journal::record`). Типы записей
+# решений (стабилизации, обработки, 3A, сводок шейдеров) этот словарь реэкспортирует плоско, поэтому запретить их по
+# именам нельзя — можно только ограничить места, где словарь вообще открыт, и проверять в этих файлах глазами.
+[[source_rules]]
+id = "scene-inputs-record-vocabulary-only-in-input-files"
+crate = "scene-inputs"
+pattern = "frame_journal::record"
+allowed_files = [
+  "src/input_view.rs", "src/placement.rs", "src/placement_tests.rs", "src/report.rs",
+  "tests/journal_scene.rs", "tests/support/journal.rs",
+]
+reason = "словарь записей журнала открыт только там, где читатель говорит о привязке входа к кадру, причине записи и видах входов (FrameAnchor, InputCause, InputKind и типы тел входов); в остальных файлах crate-а к нему не прикасаются, чтобы типы решений не пробрались незаметно; сессия sim-05 (E92, E141)"
+
+[[source_rules]]
+id = "scene-inputs-no-journal-summary"
+crate = "scene-inputs"
+pattern = "frame_journal::summary"
+allowed_files = []
+reason = "сводки шейдеров — решения конвейера, а не входы: читатель входов их не видит; сессия sim-05 (E92, E141)"
+
+# Служба журнала — сторона записи: читатель входов её не использует, она нужна только тестам, чтобы записать
+# журнал настоящими типами писателя.
+[[source_rules]]
+id = "scene-inputs-journal-service-only-in-test-support"
+crate = "scene-inputs"
+pattern = "JournalService"
+allowed_files = ["tests/support/journal.rs"]
+reason = "читатель входов не пишет журнал: служба журнала нужна только тестовой заготовке, которая записывает журнал настоящими типами писателя; сессия sim-05 (E92, E141)"

@@ -15,7 +15,7 @@ fn main() -> ExitCode {
             Ok(code) => ExitCode::from(code),
             Err(error) => {
                 eprintln!("журнал непригоден или ошибка запуска: {error}");
-                ExitCode::from(2)
+                ExitCode::from(error.exit_code())
             }
         },
         Err(error) => {

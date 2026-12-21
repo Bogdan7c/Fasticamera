@@ -296,3 +296,52 @@ fn a_pause_nobody_asked_for_fails_every_other_action_and_the_pause_action_before
         "до нажатия паузы рекордеру на паузе быть не положено"
     );
 }
+
+#[test]
+fn an_action_before_the_recording_runs_while_the_recorder_idles_and_is_proved_by_the_screen() {
+    let mut run = ActionRun::before_recording(BudgetAction::Zoom, ActionRules::default());
+    let mut observation = obs_with_recorder(VideoRecorderPhase::Idle);
+    observation.engine.catalog = catalog_with_two_x();
+
+    let mut cmds = Cmds::default();
+    assert_eq!(
+        run.poll(&observation, &mut cmds),
+        ActionPoll::Running,
+        "простой рекордера — норма до записи"
+    );
+    assert_eq!(
+        cmds.actions,
+        [ScreenAction::ZoomStopTapped {
+            stop: 1,
+            at: observation.ts
+        }]
+    );
+    observation.screen.state.zoom.ratio_milli = 2_000;
+    observation.screen.state.zoom.gliding = false;
+    assert!(matches!(run.poll(&observation, &mut cmds), ActionPoll::Done(_)));
+}
+
+#[test]
+fn a_recording_that_started_before_the_actions_were_done_fails_the_action_before_the_recording() {
+    for phase in [VideoRecorderPhase::Recording, VideoRecorderPhase::Paused] {
+        let mut run = ActionRun::before_recording(BudgetAction::Zoom, ActionRules::default());
+        let mut cmds = Cmds::default();
+
+        match run.poll(&obs_with_recorder(phase), &mut cmds) {
+            ActionPoll::Fail(reason) => assert!(reason.contains("запись началась раньше срока"), "{phase:?}: {reason}"),
+            other => panic!("{phase:?}: ожидался провал, а не {other:?}"),
+        }
+        assert!(cmds.actions.is_empty(), "{phase:?}: команд после провала нет");
+    }
+}
+
+#[test]
+fn the_same_idle_recorder_is_a_broken_recording_for_an_action_during_the_recording() {
+    // Охрана обратного смысла: простой — норма только ДО записи; внутри записи он по-прежнему обрыв.
+    let mut run = ActionRun::new(BudgetAction::Zoom);
+
+    match run.poll(&obs_with_recorder(VideoRecorderPhase::Idle), &mut Cmds::default()) {
+        ActionPoll::Fail(reason) => assert!(reason.contains("запись оборвалась"), "{reason}"),
+        other => panic!("ожидался провал, а не {other:?}"),
+    }
+}

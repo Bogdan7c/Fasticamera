@@ -158,3 +158,48 @@ fn a_plan_with_a_still_from_the_example_family_is_refused_for_a_scene_with_the_e
 
     assert!(error.to_string().contains("FR90"), "{error}");
 }
+
+#[test]
+fn actions_before_the_scene_run_after_the_setup_and_before_the_scene_is_recorded() {
+    let plan = VideoBudgetPlan {
+        actions_before_recording: vec![crate::video_budget_config::BudgetAction::Zoom],
+        ..VideoBudgetPlan::default()
+    };
+
+    assert_eq!(
+        names(&plan),
+        [
+            "enter_video_mode",
+            "plan_format",
+            "plan_stabilization",
+            "before_recording_actions",
+            "raw_scene_record"
+        ]
+    );
+}
+
+#[test]
+fn a_scene_takes_the_engine_slice_every_tick_only_when_the_plan_has_camera_control() {
+    use crate::video_budget_config::BudgetAction;
+
+    // Без действий 3A срез не снимается: сцена идёт, как прежде, без лишней работы на такте.
+    let lens_only = VideoBudgetPlan {
+        actions: vec![BudgetAction::LensPinch, BudgetAction::Zoom],
+        ..VideoBudgetPlan::default()
+    };
+    assert_eq!(scene_measure_capture(&lens_only), MeasureCapture::Skip);
+
+    // Действие 3A во время сцены: без среза движка его подтверждение не пришло бы никогда.
+    let control_during = VideoBudgetPlan {
+        actions: vec![BudgetAction::LensTap, BudgetAction::MeteringTap],
+        ..VideoBudgetPlan::default()
+    };
+    assert_eq!(scene_measure_capture(&control_during), MeasureCapture::EveryTick);
+
+    // Действие 3A только до записи: срез нужен уже на шаге до нажатия Record.
+    let control_before = VideoBudgetPlan {
+        actions_before_recording: vec![BudgetAction::WhiteManual],
+        ..VideoBudgetPlan::default()
+    };
+    assert_eq!(scene_measure_capture(&control_before), MeasureCapture::EveryTick);
+}

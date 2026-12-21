@@ -4,7 +4,7 @@
 счётчики, справку в ``anomalies``), и падает при поломке подсчёта.
 
 Строки событий взяты НАСТОЯЩИЕ: это точные строки, которые закрепляет Rust-тест ``every_event_has_exact_line`` в
-``crates/frame-journal/src/record/tests.rs`` (метка ``t`` там условная, 42). Тест ``rust_pinned_lines_are_the_ones_the_tool_reads``
+``crates/frame-journal/src/record/tests.rs`` (метка ``t`` там условная, 42, сквозной номер ``n`` — 7). Тест ``rust_pinned_lines_are_the_ones_the_tool_reads``
 достаёт их прямо из исходника Rust-теста, поэтому изменение формата события в Rust ломает этот набор, пока инструмент не догнали.
 Журнал вокруг них строит ``JournalBuilder`` (видео) или ``SceneJournalBuilder`` (сцена).
 """
@@ -35,7 +35,7 @@ def rust_pinned_lines() -> dict[str, str]:
     """Строки ``lan_share``, закреплённые Rust-тестом, по фазам (``off`` / ``serving`` / ``waiting_for_recording``)."""
     source = RUST_EVENT_LINES.read_text(encoding="utf-8")
     # Строки таблицы ``every_event_has_exact_line`` стоят каждая на своей строке исходника; лишние строки тестов разбора (с ``let``) не нужны.
-    lines = re.findall(r'^\s*r#"(\{"t":42,"k":"event","event":"lan_share".*?\})"#,$', source, flags=re.MULTILINE)
+    lines = re.findall(r'^\s*r#"(\{"t":42,"n":7,"k":"event","event":"lan_share".*?\})"#,$', source, flags=re.MULTILINE)
     return {json.loads(line)["phase"]: line for line in lines}
 
 

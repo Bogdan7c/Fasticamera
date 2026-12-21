@@ -232,3 +232,23 @@ fn embedded_file_is_not_applied_to_a_different_phone() {
         LensShadingCalibrationState::NotCalibrated(NotCalibratedReason::DeviceNotInProfile)
     );
 }
+
+#[test]
+fn the_profile_text_goes_into_the_scene_only_where_it_is_applied() {
+    let applied = super::embedded_lens_shading_profile_text(&oneplus()).expect("на этом телефоне профиль применяется");
+    let foreign = DeviceConfig {
+        make: Some("Google".to_owned()),
+        model: Some("Pixel 9".to_owned()),
+    };
+
+    assert_eq!(applied.name, super::LENS_SHADING_PROFILE_NAME);
+    assert!(
+        applied.json_text.contains("fasticamera.lens-shading-calibration/1"),
+        "в сцену идёт сам вшитый файл"
+    );
+    assert!(
+        super::embedded_lens_shading_profile_text(&foreign).is_none(),
+        "чужому телефону чужую калибровку в сцену не кладём"
+    );
+    assert!(super::embedded_lens_shading_profile_text(&DeviceConfig::default()).is_none());
+}

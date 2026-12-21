@@ -21,6 +21,8 @@ pub(crate) enum Command {
 
 pub(crate) struct BeginRequest {
     pub start: JournalStartDetails,
+    /// Ревизия сборки приложения (`header.app.revision`); нет — приложение собрано без неё.
+    pub build_revision: Option<String>,
     pub layers: LayerSet,
     /// Сетка зон сводок, зафиксированная на эту запись (идёт в заголовок).
     pub summary_grid: JournalSummaryGrid,

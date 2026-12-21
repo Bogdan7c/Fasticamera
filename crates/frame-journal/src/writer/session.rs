@@ -8,12 +8,14 @@ use std::time::Duration;
 
 use super::command::BeginRequest;
 use super::counters::RecordingCounters;
-use super::header::{Header, HeaderMode, SCHEMA_VERSION, SceneHeader};
+use super::header::{Header, HeaderApp, HeaderMode, SCHEMA_VERSION, SceneHeader};
 use super::line_sink::{AppendOutcome, FlushFailure, LineSink};
 use crate::config::JournalConfig;
 use crate::layer::JournalLayer;
+use crate::loss::LossTally;
+use crate::ordinal::JournalOrdinal;
 use crate::outcome::{IoStage, JournalFailure, RecordingSummary};
-use crate::record::{JournalOwnEvent, LossLane, QueuedRecord, StampedRecord, append_json_line};
+use crate::record::{LossLane, StampedRecord, append_json_line};
 use crate::recording::RecordingSubject;
 
 pub(crate) struct RecordingSession<W: Write> {
@@ -49,7 +51,7 @@ impl<W: Write> RecordingSession<W> {
         let header = Header {
             k: "header",
             schema: SCHEMA_VERSION,
-            app: &request.start.app,
+            app: HeaderApp::new(&request.start.app, request.build_revision.as_deref()),
             device: &request.start.device,
             mode,
             video,
@@ -110,14 +112,10 @@ impl<W: Write> RecordingSession<W> {
 
     /// Записывает потерю: считает `count` потерянных и (если файл жив) пишет событие `journal_records_lost`
     /// с пометкой полосы, в которой записи пропали.
-    pub(crate) fn report_lost(&mut self, count: u64, lane: LossLane, now_ns: u64) {
-        self.counters.note_lost(count);
-        let event = QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost { count, lane });
+    pub(crate) fn report_lost(&mut self, tally: LossTally, lane: LossLane, now_ns: u64, ordinal: JournalOrdinal) {
+        self.counters.note_lost(tally.count);
         // Событие о потере — тоже запись: сломанный файл его не примет, но потеря уже посчитана выше.
-        let stamped = StampedRecord {
-            timestamp_ns: now_ns,
-            record: event,
-        };
+        let stamped = StampedRecord::records_lost(tally, lane, now_ns, ordinal);
         if self.sink.append_record(&stamped) == AppendOutcome::Queued {
             self.counters.note_written(&stamped.record);
         }
@@ -191,6 +189,7 @@ mod tests {
 
     use super::*;
     use crate::layer::{LayerSet, WarpGridDetail};
+    use crate::record::LostRecordsDetail;
     use crate::record::{ActionRecord, BaseRecord};
     use crate::recording::{
         AppInfo, DeviceInfo, JournalStartDetails, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
@@ -229,6 +228,7 @@ mod tests {
     fn request() -> BeginRequest {
         let (reply, _answer) = mpsc::sync_channel(1);
         BeginRequest {
+            build_revision: None,
             start: JournalStartDetails::from(RecordingJournalStart {
                 app: AppInfo {
                     version: "1".to_owned(),
@@ -264,6 +264,7 @@ mod tests {
     fn record(timestamp_ns: u64) -> StampedRecord {
         StampedRecord {
             timestamp_ns,
+            ordinal: JournalOrdinal::from_raw(timestamp_ns),
             record: BaseRecord::Action(ActionRecord::PhotoInRecording).into(),
         }
     }
@@ -320,7 +321,15 @@ mod tests {
         )
         .unwrap();
         session.accept(&record(20));
-        session.report_lost(4, LossLane::Base, 30);
+        session.report_lost(
+            LossTally {
+                count: 4,
+                detail: LostRecordsDetail::none(),
+            },
+            LossLane::Base,
+            30,
+            JournalOrdinal::from_raw(30),
+        );
         let summary = session.finish(100);
 
         let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();

@@ -24,7 +24,7 @@
 use crate::{LookRecipe, PrimaryChannel, ToneBaseModel, WheelZone};
 
 /// Версия раскладки байтов; входит в хеш первым байтом.
-const FINGERPRINT_LAYOUT_VERSION: u8 = 2;
+pub const FINGERPRINT_LAYOUT_VERSION: u8 = 2;
 
 /// Начальное значение FNV-1a (64 бита).
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;

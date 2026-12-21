@@ -19,7 +19,7 @@ fn lane_record_has_a_pinned_upper_bound_and_the_base_queue_did_not_grow() {
         size_of::<ThreeARecord>()
     );
     assert!(
-        size_of::<StampedThreeA>() <= THREE_A_RECORD_SIZE_LIMIT + 8,
+        size_of::<StampedThreeA>() <= THREE_A_RECORD_SIZE_LIMIT + 16, // метка времени и сквозной номер `n`
         "StampedThreeA вырос до {} байт",
         size_of::<StampedThreeA>()
     );

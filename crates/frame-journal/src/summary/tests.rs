@@ -41,6 +41,7 @@ fn line_of(record: &ShaderSummaryRecord) -> String {
     append_json_line(
         &StampedRecord {
             timestamp_ns: 42,
+            ordinal: crate::ordinal::JournalOrdinal::from_raw(7),
             record: QueuedRecord::Summary(Box::new(record.pack_for_writer())),
         },
         &mut buffer,
@@ -95,7 +96,7 @@ fn shader_summary_line_is_frozen_and_field_major() {
     assert_eq!(
         text,
         concat!(
-            r#"{"t":42,"k":"shader_summary","seq":77,"sensor_ns":5000,"slot":2,"stage":"video_tail","#,
+            r#"{"t":42,"n":7,"k":"shader_summary","seq":77,"sensor_ns":5000,"slot":2,"stage":"video_tail","#,
             r#""variant":"ha_dual_lut","unit":"px","grid":[2,2],"extent":[1920,1080],"group":[64,8],"#,
             r#""zones":{"clipped_px":[1,2,3,4],"luma_q1023_sum":[10,20,30,40]}}"#,
             "\n"
@@ -181,11 +182,11 @@ fn the_largest_record_fills_the_whole_word_array() {
 #[test]
 fn base_queue_record_did_not_grow() {
     use std::mem::size_of;
-    // Размер до сессии 01a (замороженное число): запись очереди и её метка.
+    // Размер до сессии 01a (замороженное число): запись очереди; метка к ней — время (8 байт) и сквозной номер `n` (8).
     assert_eq!(size_of::<QueuedRecord>(), BASE_QUEUED_RECORD_SIZE, "QueuedRecord вырос");
     assert_eq!(
         size_of::<StampedRecord>(),
-        BASE_QUEUED_RECORD_SIZE + 8,
+        BASE_QUEUED_RECORD_SIZE + 16,
         "StampedRecord вырос"
     );
     // Запись полосы сводок — отдельная и крупная: она не должна попасть в основную очередь.

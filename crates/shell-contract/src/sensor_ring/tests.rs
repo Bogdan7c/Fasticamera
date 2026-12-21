@@ -258,3 +258,88 @@ fn eviction_counter_matches_the_number_lost_to_a_reader_that_never_read() {
     assert_eq!(batch.loss.map(|loss| loss.lost_samples), Some(ring.stats().evicted));
     assert_eq!(batch.samples.len() as u64 + ring.stats().evicted, ring.stats().stored);
 }
+
+#[test]
+fn window_read_returns_the_same_samples_as_the_interval_query_and_intact_start_while_nothing_is_evicted() {
+    let ring = ring_of(10);
+    for time in [10, 20, 30, 40] {
+        ring.push(sample(time));
+    }
+    let from = BoottimeNanos::from_nanos(20);
+    let to = BoottimeNanos::from_nanos(35);
+    let window = ring.read_window(from, to);
+    assert_eq!(times(&window.samples), vec![20, 30]);
+    assert_eq!(window.samples, ring.samples_between(from, to));
+    assert_eq!(window.start, WindowStart::Intact);
+}
+
+#[test]
+fn window_whose_start_was_evicted_is_marked_and_keeps_only_what_is_left() {
+    let ring = ring_of(3);
+    for time in [10, 20, 30, 40, 50] {
+        ring.push(sample(time));
+    }
+    // В кольце 30, 40, 50; вытеснены 10 и 20.
+    let window = ring.read_window(BoottimeNanos::from_nanos(15), BoottimeNanos::from_nanos(45));
+    assert_eq!(
+        times(&window.samples),
+        vec![30, 40],
+        "урезанное окно отдаёт то, что осталось"
+    );
+    assert_eq!(
+        window.start,
+        WindowStart::Evicted,
+        "окно начиналось на 15 нс: вытесненный 20 в него входил"
+    );
+}
+
+#[test]
+fn eviction_older_than_the_window_start_does_not_truncate_it() {
+    let ring = ring_of(3);
+    for time in [10, 20, 30, 40, 50] {
+        ring.push(sample(time));
+    }
+    // Вытеснены 10 и 20, но окно начинается позже последнего вытесненного: ему ничего не потеряно.
+    let window = ring.read_window(BoottimeNanos::from_nanos(21), BoottimeNanos::from_nanos(45));
+    assert_eq!(times(&window.samples), vec![30, 40]);
+    assert_eq!(window.start, WindowStart::Intact);
+    // Граница включительна: окно ровно с метки вытесненного отсчёта его потеряло.
+    let edge = ring.read_window(BoottimeNanos::from_nanos(20), BoottimeNanos::from_nanos(45));
+    assert_eq!(edge.start, WindowStart::Evicted);
+}
+
+#[test]
+fn rejected_samples_are_not_evictions_and_an_inverted_window_is_never_truncated() {
+    let ring = ring_of(3);
+    ring.push(sample(10));
+    ring.push(sample(5)); // не по порядку: отвергнут, ничего не вытеснено
+    ring.push(TestSample {
+        time: BoottimeNanos::from_nanos(20),
+        value: f32::NAN,
+    });
+    let intact = ring.read_window(BoottimeNanos::from_nanos(0), BoottimeNanos::from_nanos(100));
+    assert_eq!(times(&intact.samples), vec![10]);
+    assert_eq!(intact.start, WindowStart::Intact);
+
+    for time in [20, 30, 40, 50] {
+        ring.push(sample(time));
+    }
+    let inverted = ring.read_window(BoottimeNanos::from_nanos(50), BoottimeNanos::from_nanos(0));
+    assert!(inverted.samples.is_empty());
+    assert_eq!(inverted.start, WindowStart::Intact);
+}
+
+#[test]
+fn window_read_does_not_change_the_ring_or_its_readers() {
+    let ring = ring_of(3);
+    let mut reader = ring.reader_from_oldest();
+    for time in [10, 20, 30, 40] {
+        ring.push(sample(time));
+    }
+    let stats_before = ring.stats();
+    let _ = ring.read_window(BoottimeNanos::from_nanos(0), BoottimeNanos::from_nanos(100));
+    assert_eq!(ring.stats(), stats_before);
+    let batch = reader.read_available();
+    assert_eq!(times(&batch.samples), vec![20, 30, 40]);
+    assert_eq!(batch.loss.map(|loss| loss.lost_samples), Some(1));
+}

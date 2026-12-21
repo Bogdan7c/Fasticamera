@@ -30,6 +30,7 @@ raw-series = { path = "crates/raw-series" }
 raw-series-recorder = { path = "crates/raw-series-recorder" }
 lan-share = { path = "crates/lan-share" }
 frame-journal = { path = "crates/frame-journal" }
+scene-inputs = { path = "crates/scene-inputs" }
 isp-model = { path = "crates/isp-model" }
 isp-vulkan = { path = "crates/isp-vulkan" }
 lab-stages = { path = "crates/lab-stages" }

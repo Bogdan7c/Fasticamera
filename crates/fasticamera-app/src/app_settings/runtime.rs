@@ -41,6 +41,7 @@ use super::translate::{
     still_plan_settings_of, video_auto_low_light_fps_of, video_view_assist_of,
 };
 use crate::flight_recorder::{FlightRecorderLink, PostOutcome};
+use crate::input_journal::SettingsInputFeed;
 use crate::scene_platform::{RawSceneStreamPort, ReconcileOutcome};
 use crate::still_plan_settings::StillPlanSettingsSource;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
@@ -113,6 +114,7 @@ impl SettingsWiring {
             scene_sharing_on: false,
             stream_reconcile_pending: false,
             counters: SettingsCounters::default(),
+            journal_inputs: SettingsInputFeed::new(self.flight_recorder.sink().clone()),
         }
     }
 }
@@ -167,6 +169,8 @@ pub struct SettingsRuntime {
     /// Включена ли раздача сцен по сети (намерение человека): отладочная возможность, значок «Debug» её тоже показывает.
     scene_sharing_on: bool,
     counters: SettingsCounters,
+    /// Записи-входы настроек в журнал (`settings_state` в начале файла, `settings_change` на изменение; E135, E136).
+    journal_inputs: SettingsInputFeed,
 }
 
 impl SettingsRuntime {
@@ -227,6 +231,8 @@ impl SettingsRuntime {
     pub fn drive(&mut self, wish: CameraActivityWish) -> Vec<ScreenAction> {
         self.note_persistence_outcomes();
         let snapshot = self.store.snapshot();
+        // Снимок мог смениться мимо `apply_change` (раздача сцен, тумблер сцены экрана): журнал узнаёт и об этом.
+        self.journal_inputs.observe(&snapshot, &self.store.launch_pins());
         let mut actions = Vec::new();
         if self.screen_is_behind(&snapshot) {
             // Смена снимка — единственный повод заменить значения плана снимка: уже снятый кадр они не меняют
@@ -413,8 +419,12 @@ impl SettingsRuntime {
 
     /// `Effect::Settings`: меняет значение у владельца. Отказ возвращается экрану действием `SettingRejected`.
     pub fn apply_change(&mut self, change: SettingChange) -> Option<ScreenAction> {
+        // Журнал входов видит снимок «до» (повтор состояния стоит раньше изменения) и «после» (запись изменения).
+        let pins = self.store.launch_pins();
+        self.journal_inputs.observe(&self.store.snapshot(), &pins);
         match self.store.apply(change) {
-            ChangeOutcome::Applied(_) => {
+            ChangeOutcome::Applied(applied) => {
+                self.journal_inputs.observe(&applied, &pins);
                 self.counters.changes_applied += 1;
                 None
             }
