@@ -82,6 +82,7 @@ fn journal_link(
                 model: "e2e-phone".to_owned(),
             },
             build_revision: None,
+            simulator: None,
         },
     );
     let link = recorder.link().clone();

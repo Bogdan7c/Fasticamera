@@ -18,6 +18,7 @@ pub mod operator_prompt;
 pub mod performance_hint;
 pub mod refusal;
 pub mod sensors;
+pub mod silent_audio;
 pub mod sound;
 pub mod still_encoders;
 pub mod thermal_power;

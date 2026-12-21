@@ -28,6 +28,7 @@ pub mod event_link;
 pub mod input;
 pub mod run_journal;
 pub mod screen_profile;
+pub mod still;
 pub mod storage;
 pub mod stubs;
 pub mod text_input;

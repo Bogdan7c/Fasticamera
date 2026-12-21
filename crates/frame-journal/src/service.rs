@@ -18,7 +18,9 @@ use crate::directory::JournalDirectory;
 use crate::layer::{JournalDesired, WarpGridDetail};
 use crate::outcome::{BeginOutcome, ClearOutcome, EndOutcome, JournalFailure};
 use crate::record::{JournalOwnEvent, QueuedRecord};
-use crate::recording::{JournalStartDetails, RecordingJournalEnd, RecordingJournalStart, SceneJournalStart};
+use crate::recording::{
+    JournalStartDetails, RecordingJournalEnd, RecordingJournalStart, SceneJournalStart, SimulatorRun,
+};
 use crate::sink::{JournalSink, SinkLanes, SinkShared};
 use crate::summary::{JournalSummaryGrid, SummaryGridSide};
 use crate::writer::{BeginRequest, Command, EndRequest, QueueSlot, WriterHandle, WriterQueues, spawn_writer};
@@ -30,6 +32,8 @@ pub struct JournalService {
     shared: Arc<SinkShared>,
     /// Ревизия сборки приложения для заголовка журнала (`header.app.revision`); задаётся при создании службы.
     build_revision: Option<String>,
+    /// Прогон симулятора (`header.simulator`); на телефоне нет. Как и ревизия, задаётся при создании службы.
+    simulator: Option<SimulatorRun>,
     /// Получатель очереди: лежит здесь, пока поток записи не запущен.
     queue_slot: QueueSlot,
     state: Mutex<ServiceState>,
@@ -58,6 +62,7 @@ impl JournalService {
             directory,
             shared: Arc::new(SinkShared::new()),
             build_revision: None,
+            simulator: None,
             queue_slot: Arc::new(Mutex::new(None)),
             state: Mutex::new(ServiceState {
                 applied: JournalDesired::disabled(),
@@ -74,6 +79,14 @@ impl JournalService {
     #[must_use]
     pub fn with_build_revision(mut self, revision: impl Into<String>) -> Self {
         self.build_revision = Some(revision.into());
+        self
+    }
+
+    /// Помечает все файлы журнала этой службы прогоном симулятора (`header.simulator`). Не вызвана — поля в
+    /// заголовке нет и заголовок тот же, что на телефоне.
+    #[must_use]
+    pub fn with_simulator_run(mut self, run: SimulatorRun) -> Self {
+        self.simulator = Some(run);
         self
     }
 
@@ -123,6 +136,7 @@ impl JournalService {
         let request = BeginRequest {
             start,
             build_revision: self.build_revision.clone(),
+            simulator: self.simulator.clone(),
             layers: state.applied.layers,
             summary_grid: state.applied.summary_grid,
             warp_grid: state.applied.warp_grid,

@@ -114,8 +114,23 @@ pub trait HeifSurfaceEncoder: Send {
     fn abort(self: Box<Self>);
 }
 
+/// Есть ли у платформы кодер HEIF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeifAvailability {
+    /// Кодер есть: снимок в HEIF идёт через [`HeifEncoderService::open`].
+    Available,
+    /// Кодера нет (настольная сборка): вместо HEIF пишется JPEG с его именем и MIME.
+    Unavailable,
+}
+
 /// Фабрика кодеров HEIF.
 pub trait HeifEncoderService: Send + Sync {
+    /// Спрашивают перед КАЖДЫМ снимком, для которого выбран HEIF, и только перед ним: реализация без
+    /// кодера здесь же помечает замену формата. По умолчанию кодер есть (телефон).
+    fn availability(&self) -> HeifAvailability {
+        HeifAvailability::Available
+    }
+
     /// Открыть кодер, пишущий в черновик `target`.
     fn open(
         &self,

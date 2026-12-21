@@ -30,7 +30,7 @@ use camera_contract::three_a::{AfState, BurstId, ExposureBracket, FlickerProtect
 
 use crate::backend::{
     BackendEvent, BackendEventSink, BackendFactory, BackendFailure, CameraBackend, ConfigureFailure, DeviceErrorKind,
-    DeviceGeneration, OpenFailure, RequestFailure, SessionGeneration,
+    DeviceGeneration, FlashStillSupport, OpenFailure, RequestFailure, SessionGeneration,
 };
 use crate::backend_secondary::SecondarySupport;
 use crate::backend_standby::{StandbySlotId, StandbySupport};
@@ -174,6 +174,8 @@ struct FakeState {
     submitted_brackets: Vec<(BurstId, ExposureBracket)>,
     /// Сценарий отказов `submit_flash_still` (14d; пустая очередь — успех).
     flash_script: VecDeque<Result<(), RequestFailure>>,
+    /// Ответ на `flash_still_support` (держится, пока тест не сменит).
+    flash_support: FlashStillSupport,
     /// Принятые разовые запросы со вспышкой: из них строятся их результаты.
     submitted_flash_stills: Vec<(camera_contract::flash::FlashShotId, RequestControls)>,
     sink: Option<BackendEventSink>,
@@ -218,6 +220,7 @@ impl FakeBackendControl {
                 af_script: VecDeque::new(),
                 submitted_brackets: Vec::new(),
                 flash_script: VecDeque::new(),
+                flash_support: FlashStillSupport::Supported,
                 submitted_flash_stills: Vec::new(),
                 sink: None,
                 flicker_protection: None,
@@ -550,6 +553,10 @@ impl CameraBackend for FakeCameraBackend {
             None if state.session.is_none() => Err(RequestFailure::NoSession),
             None => Ok(()),
         }
+    }
+
+    fn flash_still_support(&mut self) -> FlashStillSupport {
+        self.control.lock().flash_support.clone()
     }
 
     fn submit_flash_still(

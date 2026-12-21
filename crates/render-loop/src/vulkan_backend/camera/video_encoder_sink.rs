@@ -38,8 +38,9 @@ pub(in crate::vulkan_backend) struct EncoderSurfacePolicy {
 pub(in crate::vulkan_backend) struct VulkanVideoEncoderSink {
     target: VideoEncoderSurfaceTarget,
     target_extent: VideoProbeTargetExtent,
-    /// На ПК-стенде (`Headless`) `NativeSurface` удерживается здесь и освобождается только после `detach`.
-    _held_surface: Option<NativeSurface>,
+    /// На ПК (`Headless`) `NativeSurface` удерживается здесь и освобождается только после `detach`; через неё
+    /// платформа узнаёт о кадрах записи. На телефоне окно забирает сама цель, здесь всегда `None`.
+    held_surface: Option<NativeSurface>,
 }
 
 impl VulkanVideoEncoderSink {
@@ -92,7 +93,7 @@ impl VulkanVideoEncoderSink {
                         width: info.extent.width,
                         height: info.extent.height,
                     },
-                    _held_surface: held_surface,
+                    held_surface,
                 }))
             }
             Err(VideoEncoderAttachError { error, surface }) => {
@@ -176,7 +177,16 @@ impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
         present_id: u32,
         sensor_timestamp_ns: i64,
     ) -> Result<(), VideoEncoderError> {
-        self.target.queue_present(acquired, present_id, sensor_timestamp_ns)
+        self.target.queue_present(acquired, present_id, sensor_timestamp_ns)?;
+        // ПК: настоящего кодера за поверхностью нет — о каждом поставленном кадре узнаёт владелец поверхности.
+        #[cfg(not(target_os = "android"))]
+        if let Some(surface) = &self.held_surface {
+            surface.frame_presented(shell_contract::surface::PresentedFrame {
+                present_id,
+                pts_ns: sensor_timestamp_ns,
+            });
+        }
+        Ok(())
     }
 
     fn mark_acquire_tainted(&mut self) {
@@ -234,10 +244,10 @@ impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
 
     fn detach(self: Box<Self>) -> Result<(), String> {
         let Self {
-            target, _held_surface, ..
+            target, held_surface, ..
         } = *self;
         let result = target.detach();
-        drop(_held_surface);
+        drop(held_surface);
         match result {
             Ok(surface) => {
                 let _ = surface;

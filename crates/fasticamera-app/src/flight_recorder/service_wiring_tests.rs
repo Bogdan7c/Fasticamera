@@ -5,10 +5,12 @@ use frame_journal::{BeginOutcome, ClearOutcome};
 use settings_contract::FlightRecorderSwitch;
 
 use super::control::{ControlOutcome, PostOutcome};
-use super::service_wiring::{FlightRecorder, FlightRecorderLink};
+use super::launch::FlightRecorderSection;
+use super::service_wiring::{FlightRecorder, FlightRecorderLink, RecorderIdentity};
 use super::test_support::{
-    IDLE_TIMEOUT, TempDirectory, is_closed, journal_files, read_journal, sample_start, start_recorder,
+    IDLE_TIMEOUT, TempDirectory, is_closed, journal_files, read_journal, sample_start, start_recorder, test_identity,
 };
+use crate::runtime_config::RuntimeConfig;
 
 fn settle(link: &FlightRecorderLink) {
     assert!(link.wait_until_idle(IDLE_TIMEOUT), "управляющий поток не освободился");
@@ -226,4 +228,45 @@ fn the_journal_file_of_a_recording_carries_the_header_the_app_gave() {
     assert_eq!(lines[0]["video"]["file_name"], "VID_77.mov");
     assert_eq!(lines[0]["device"]["model"], "test-phone");
     assert_eq!(lines.last().expect("итог")["k"], "footer");
+}
+
+#[test]
+fn the_simulator_run_of_the_identity_reaches_the_recording_header() {
+    let directory = TempDirectory::new("simulator-run");
+    let launch = FlightRecorderSection {
+        directory: Some(directory.path().to_string_lossy().into_owned()),
+        launch_override: Some("on".to_owned()),
+        ..FlightRecorderSection::default()
+    }
+    .validate()
+    .expect("секция верна");
+    let run = frame_journal::SimulatorRun {
+        source: "replay_scene".to_owned(),
+        scene: "scene-a".to_owned(),
+        details: vec!["2 ← scene-a".to_owned()],
+    };
+    let recorder = FlightRecorder::start(
+        &launch,
+        RecorderIdentity {
+            simulator: Some(run),
+            ..test_identity()
+        },
+    );
+    let link = recorder.link().clone();
+    // Переопределение запуска включает журнал, когда поток управления получит настройку отладки.
+    assert!(journal_active_after(&link, FlightRecorderSwitch::Off));
+    let recording = link.recording_journal();
+    let BeginOutcome::Started { path } = recording.begin(|_| sample_start("VID_sim.mp4")) else {
+        panic!("журнал включён: запись должна открыться");
+    };
+    recording.end().expect("журнал открывал этот рекордер");
+
+    assert_eq!(read_journal(&path)[0]["simulator"]["scene"], "scene-a");
+}
+
+#[test]
+fn the_identity_built_from_the_phone_config_has_no_simulator_run() {
+    let config = RuntimeConfig::from_json(r#"{"build_type":"debug","log_filter":"info"}"#).expect("конфиг верен");
+
+    assert_eq!(RecorderIdentity::from_config(&config).simulator, None);
 }

@@ -1,8 +1,10 @@
 //! Запуск настольной сборки без окна для тестов: временная папка данных, конфиг и профиль экрана из репозитория.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+
+use camera_source::CameraSource;
 
 use desktop_platform::app::control::DesktopControl;
 use desktop_platform::app::display::{DesktopSurfaceKind, HeadlessWindow};
@@ -71,21 +73,40 @@ pub fn gpu_turn() -> MutexGuard<'static, ()> {
     GPU_TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Запускает настольную сборку без окна над папкой данных `data`.
+/// Запускает настольную сборку без окна над папкой данных `data`, без источника кадров.
 pub fn launch_headless(data: &DataDir) -> DesktopApp {
-    launch_desktop_app(&DesktopLaunchOptions {
+    launch_headless_with(data, None)
+}
+
+/// Запускает настольную сборку без окна с источником кадров (подставным или проигрывателем сцены).
+pub fn launch_headless_with(data: &DataDir, source: Option<Arc<dyn CameraSource>>) -> DesktopApp {
+    launch_desktop_app(&headless_options(data, source)).expect("настольная сборка запускается")
+}
+
+/// С чем запускается настольная сборка тестов: без окна, конфиг и профиль экрана из репозитория.
+pub fn headless_options(data: &DataDir, source: Option<Arc<dyn CameraSource>>) -> DesktopLaunchOptions {
+    DesktopLaunchOptions {
         data_root: DataRoot::Explicit(data.path().to_path_buf()),
         config_path: repo_file("crates/desktop-platform/config/desktop.json"),
         screen_profile_path: repo_file("device-profiles/oneplus-cph2447/screen.json"),
         surface: DesktopSurfaceKind::Headless,
         refresh_rate: RefreshRate::from_millihertz(MONITOR_MILLIHERTZ).expect("частота монитора"),
-    })
-    .expect("настольная сборка запускается")
+        source,
+    }
 }
 
 /// Запускает и показывает экран без окна; `None` — GPU нет и пропуск разрешён осознанно.
 pub fn launch_and_show(data: &DataDir) -> Option<DesktopApp> {
-    let app = launch_headless(data);
+    show(launch_headless(data))
+}
+
+/// [`launch_and_show`] с источником кадров.
+pub fn launch_and_show_with(data: &DataDir, source: Arc<dyn CameraSource>) -> Option<DesktopApp> {
+    show(launch_headless_with(data, Some(source)))
+}
+
+/// Показывает экран запущенного приложения и ждёт первый снимок.
+fn show(app: DesktopApp) -> Option<DesktopApp> {
     app.control
         .show_screen(Box::new(HeadlessWindow))
         .expect("экран показан");

@@ -69,10 +69,13 @@ impl SnapshotView {
         let spawned = std::thread::Builder::new()
             .name("panel-snapshot".to_owned())
             .spawn(move || {
-                let result = host
-                    .control
-                    .snapshot(SNAPSHOT_TIMEOUT)
-                    .map_err(|error| error.to_string());
+                let result = match host.session() {
+                    Some(session) => session
+                        .control
+                        .snapshot(SNAPSHOT_TIMEOUT)
+                        .map_err(|error| error.to_string()),
+                    None => Err("идёт смена сцены".to_owned()),
+                };
                 // Панель могла закрыться: тогда результат никому не нужен.
                 let _panel_gone = sender.send(result);
                 context.request_repaint();

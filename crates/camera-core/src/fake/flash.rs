@@ -4,10 +4,15 @@ use camera_contract::flash::{FlashResult, FlashShotId};
 use camera_contract::three_a::RequestOrigin;
 
 use super::{FakeBackendControl, FakeEventDelivery};
-use crate::backend::{BackendEvent, RequestFailure};
+use crate::backend::{BackendEvent, FlashStillSupport, RequestFailure};
 use crate::request_controls::RequestControls;
 
 impl FakeBackendControl {
+    /// Что отвечать движку на вопрос «сможешь снять со вспышкой?» (пока не сменят).
+    pub fn set_flash_still_support(&self, support: FlashStillSupport) {
+        self.lock().flash_support = support;
+    }
+
     /// Следующий `submit_flash_still` вернёт этот итог (очередь; пустая — успех).
     pub fn push_flash_still_result(&self, result: Result<(), RequestFailure>) {
         self.lock().flash_script.push_back(result);

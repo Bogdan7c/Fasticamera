@@ -12,11 +12,16 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use look_contract::{ActiveLook, LookIntent, LookProblemKind, LookRecipe, LookSettings, PresetEntry, PresetError};
+use look_contract::{
+    ActiveLook, LookIntent, LookProblemKind, LookRecipe, LookSettings, PresetEntry, PresetError, PresetId, UserPresetId,
+};
 use look_presets::{
     CatalogEnvironment, LibraryChange, LibrarySnapshot, LoadOutcome, PresetLibrary, PresetPersistence,
     PresetStoreConfig, SaveOutcome, SaveRequestOutcome,
 };
+
+/// Метка сообщений `tracing` этого модуля.
+const LOG_TARGET: &str = "fasticamera::look";
 
 /// Шов к записи файла: просьба записать снимок и опрос итогов. Не блокирует на диске.
 pub trait LookPersistence: Send {
@@ -139,6 +144,10 @@ pub struct LookService {
     /// имена, правки). Владеет им сервис, потому что только он применяет намерения; наблюдатели фактов по нему дёшево
     /// узнают «ничего не менялось» без пересборки снимка (см. `look_facts`).
     revision: u64,
+    /// `Some` — идёт прогон с видом, заданным запуском ([`LookService::show_for_this_run`]): это библиотека, какой
+    /// она была до него. Из неё в файл берутся активный пресет и правки поверх (решение владельца: настройки
+    /// материала — на время), а пресеты — из видимой библиотеки: созданные человеком сохраняются как обычно.
+    kept_for_owner: Option<PresetLibrary>,
 }
 
 impl LookService {
@@ -150,6 +159,7 @@ impl LookService {
             startup,
             undelivered_startup_problem: startup.problem(),
             revision: 0,
+            kept_for_owner: None,
         }
     }
 
@@ -175,7 +185,14 @@ impl LookService {
     /// Применяет намерение. Ошибка библиотеки отдаётся как есть (имя занято, не найден…): состояние при этом
     /// не меняется. Просьба записать файл уходит здесь же, но диска не ждёт.
     pub fn apply(&mut self, intent: LookIntent) -> Result<LookApplied, PresetError> {
+        let deleted = match &intent {
+            LookIntent::DeletePreset(preset) => Some(*preset),
+            _ => None,
+        };
         let change = self.library.apply(intent)?;
+        if let Some(preset) = deleted {
+            self.delete_from_kept_view(preset);
+        }
         if change.needs_save() {
             // `needs_save` ⇔ изменилось сохраняемое состояние, из которого собираются все факты экрана.
             self.revision += 1;
@@ -185,12 +202,65 @@ impl LookService {
             .then(|| Arc::new(self.library.active_look().recipe.settings));
         let save_request = change
             .needs_save()
-            .then(|| self.persistence.request_save(self.library.snapshot()));
+            .then(|| self.persistence.request_save(self.snapshot_to_store()));
         Ok(LookApplied {
             change,
             look_for_render,
             save_request,
         })
+    }
+
+    /// Что писать в файл. Обычно — видимую библиотеку; при виде только на прогон активный пресет и правки поверх
+    /// остаются такими, какими человек видел их до прогона.
+    fn snapshot_to_store(&self) -> LibrarySnapshot {
+        let mut snapshot = self.library.snapshot();
+        let Some(kept) = &self.kept_for_owner else {
+            return snapshot;
+        };
+        let before_run = kept.snapshot();
+        snapshot.active = before_run.active;
+        let stored_preset = snapshot
+            .user_presets
+            .iter()
+            .find(|preset| PresetId::User(preset.id) == before_run.active);
+        snapshot.edits = match stored_preset {
+            // Свой пресет могли перезаписать во время прогона: прежний вид тогда ложится поверх него правками.
+            Some(preset) => {
+                let shown_before = kept.active_look().recipe;
+                (preset.recipe != shown_before).then_some(shown_before)
+            }
+            // Значения встроенного пресета не меняются.
+            None => before_run.edits,
+        };
+        snapshot
+    }
+
+    /// Удалённый во время прогона пресет не может остаться активным в файле: сохранённый вид переживает удаление
+    /// так же, как сама библиотека (уходит на стартовый встроенный).
+    fn delete_from_kept_view(&mut self, preset: UserPresetId) {
+        let Some(kept) = &mut self.kept_for_owner else {
+            return;
+        };
+        match kept.delete_preset(PresetId::User(preset)) {
+            // «Не найден» — пресет создан уже во время прогона: в сохранённом виде его и не было.
+            Ok(_) | Err(PresetError::NotFound(_)) => {}
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "удаление пресета из сохранённого вида не прошло");
+            }
+        }
+    }
+
+    /// Вид только на этот прогон: ложится поверх активного пресета, записи файла не просит. С этого момента и до
+    /// конца процесса в файл пишется прежний активный вид, что бы человек ни крутил и ни выбирал; пресеты, которые
+    /// он создал, переименовал или удалил, сохраняются как обычно.
+    pub fn show_for_this_run(&mut self, recipe: LookRecipe) -> Result<(), PresetError> {
+        self.kept_for_owner.get_or_insert_with(|| self.library.clone());
+        let base = self.library.set_tone_base(recipe.base)?;
+        let settings = self.library.set_look(recipe.settings)?;
+        if base.needs_save() || settings.needs_save() {
+            self.revision += 1;
+        }
+        Ok(())
     }
 
     /// Текущий вид: активный пресет, итоговые значения и признак правок поверх.
@@ -284,6 +354,11 @@ impl LookHandle {
     /// См. [`LookService::revision`].
     pub fn revision(&self) -> u64 {
         self.lock().revision()
+    }
+
+    /// См. [`LookService::show_for_this_run`].
+    pub fn show_for_this_run(&self, recipe: LookRecipe) -> Result<(), PresetError> {
+        self.lock().show_for_this_run(recipe)
     }
 
     /// См. [`LookService::active_look`].

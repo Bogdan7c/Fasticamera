@@ -132,6 +132,16 @@ pub enum RequestFailure {
     Backend(BackendFailure),
 }
 
+/// Может ли бэкенд прямо сейчас исполнить снимок со вспышкой ([`CameraBackend::flash_still_support`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlashStillSupport {
+    /// Может: идёт обычная последовательность (предвспышка, пауза, разовый запрос).
+    Supported,
+    /// Не может, и ждать нечего. `reason` — объяснение бэкенда для лога: итог снимка несёт только
+    /// [`camera_contract::flash::FlashStillFailure::RefusedByBackend`].
+    Refused { reason: String },
+}
+
 /// Код ошибки устройства из `ACameraDevice_ErrorStateCallback`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "code")]
@@ -311,6 +321,14 @@ pub trait CameraBackend {
         bracket: &ExposureBracket,
         burst: BurstId,
     ) -> Result<(), RequestFailure>;
+
+    /// Сможет ли бэкенд исполнить снимок со вспышкой на идущем потоке. Движок спрашивает при принятии команды,
+    /// ДО фонарика предвспышки: при отказе снимок получает итог сразу, а не после замеров впустую.
+    /// Метод ничего не отправляет и не меняет. Камера телефона исполняет всегда (умолчание); отказывает тот,
+    /// кому взять кадр со вспышкой неоткуда (проигрыватель записи).
+    fn flash_still_support(&mut self) -> FlashStillSupport {
+        FlashStillSupport::Supported
+    }
 
     /// Отправить ОДИН разовый запрос со вспышкой поверх повторяющегося (14d):
     /// `controls.flash` = [`FlashControl::Single`], экспозиция — `ExposurePlan::Sensor`.

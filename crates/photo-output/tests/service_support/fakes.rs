@@ -14,8 +14,8 @@ use photo_output::jpeg_exif::JpegExifError;
 use photo_output::service::{CameraCatalog, StillFileFormats, WallClock};
 use photo_output::tiff::TiffError;
 use shell_contract::still_media::{
-    EncodeError, HeifEncodeSettings, HeifEncoderService, HeifSurfaceEncoder, JpegCompressor, MediaStoreError,
-    MediaStoreService, PendingMedia, PendingMediaRequest, PublishedMedia,
+    EncodeError, HeifAvailability, HeifEncodeSettings, HeifEncoderService, HeifSurfaceEncoder, JpegCompressor,
+    MediaStoreError, MediaStoreService, PendingMedia, PendingMediaRequest, PublishedMedia,
 };
 use shell_contract::surface::{NativeSurface, PlatformWindow, SurfaceGeneration};
 
@@ -272,6 +272,7 @@ pub struct FakeHeif {
     fail_open: AtomicBool,
     withhold_surface: AtomicBool,
     fail_finish: AtomicBool,
+    no_codec: AtomicBool,
     /// Задержка `open`.
     pub open_latency: Latency,
     /// Задержка `finish`.
@@ -311,6 +312,11 @@ impl FakeHeif {
 }
 
 impl FakeHeif {
+    /// Платформа без кодера HEIF (настольная сборка).
+    pub fn remove_codec(&self) {
+        self.no_codec.store(true, Ordering::SeqCst);
+    }
+
     pub fn fail_open(&self) {
         self.fail_open.store(true, Ordering::SeqCst);
     }
@@ -334,6 +340,14 @@ impl FakeHeif {
 }
 
 impl HeifEncoderService for FakeHeif {
+    fn availability(&self) -> HeifAvailability {
+        if self.no_codec.load(Ordering::SeqCst) {
+            HeifAvailability::Unavailable
+        } else {
+            HeifAvailability::Available
+        }
+    }
+
     fn open(
         &self,
         target: &dyn PendingMedia,

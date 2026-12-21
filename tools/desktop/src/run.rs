@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::cli::{RunArgs, RunMode, absolutize_data_root};
+use crate::cli::{RunArgs, RunMode, SceneSelection, SimulatorArgs, absolutize_data_root};
 use crate::logging::LoggingSetupError;
 use crate::runtime::RuntimeError;
 
@@ -41,11 +41,24 @@ pub fn run_application(args: &RunArgs) -> Result<RunSummary, RunError> {
         std::env::current_dir().map_err(|error| RunError::Window(format!("текущая папка не определена: {error}")))?;
     let args = &RunArgs {
         data_root: absolutize_data_root(args.data_root.clone(), &current_dir),
+        simulator: absolutize_simulator(&args.simulator, &current_dir),
         ..args.clone()
     };
     match args.mode {
         RunMode::Headless => crate::headless::run_headless(args),
         RunMode::Window => crate::window::run_window_mode(args),
+    }
+}
+
+/// Пути камеры симулятора — от текущей папки: панель и смена сцены живут дольше неё.
+fn absolutize_simulator(args: &SimulatorArgs, current_dir: &std::path::Path) -> SimulatorArgs {
+    SimulatorArgs {
+        selection: args.selection.as_ref().map(|selection| match selection {
+            SceneSelection::Scene(path) => SceneSelection::Scene(current_dir.join(path)),
+            SceneSelection::DeviceFile(path) => SceneSelection::DeviceFile(current_dir.join(path)),
+        }),
+        scenes_root: args.scenes_root.as_ref().map(|path| current_dir.join(path)),
+        repeat: args.repeat,
     }
 }
 

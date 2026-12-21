@@ -34,6 +34,9 @@ pub enum AssemblyError {
     /// Конфиг хранилища настроек не годится (его проверяет и `RuntimeConfig::from_json`: сюда доходит только в обход).
     #[error("хранилище настроек: {0}")]
     AppConfig(#[from] app_config::ConfigError),
+    /// Вид, заданный запуском, библиотека пресетов не приняла.
+    #[error("вид запуска: {0}")]
+    LaunchLook(#[from] look_contract::PresetError),
 }
 
 /// Отказ платформы поставить оболочку: ошибка платформы как есть.

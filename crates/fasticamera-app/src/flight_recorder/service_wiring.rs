@@ -15,7 +15,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use frame_journal::{AppInfo, DeviceInfo, JournalDirectory, JournalService, JournalSink};
+use frame_journal::{AppInfo, DeviceInfo, JournalDirectory, JournalService, JournalSink, SimulatorRun};
 use render_loop::config::VideoPerformanceHint;
 use settings_contract::DebugSettings;
 use shell_contract::power::{BatterySampleSource, BatteryStateSource};
@@ -43,6 +43,9 @@ pub struct RecorderIdentity {
     /// Ревизия сборки (git): служба кладёт её в заголовок каждого файла журнала (`header.app.revision`, схема 3), чтобы
     /// по любому журналу было видно, каким кодом он снят. `None` — сборка без ревизии (на ПК; поле в заголовке не пишется).
     pub build_revision: Option<String>,
+    /// Прогон симулятора (`header.simulator`): настольная сборка задаёт его перед стартом журнала. `None` — камера
+    /// настоящая (так всегда на Android), заголовок прежний.
+    pub simulator: Option<SimulatorRun>,
 }
 
 impl RecorderIdentity {
@@ -62,6 +65,7 @@ impl RecorderIdentity {
                 model: config.device().model.clone().unwrap_or_else(|| "unknown".to_owned()),
             },
             build_revision: crate::build_info::BuildInfo::current().git_revision.map(str::to_owned),
+            simulator: None,
         }
     }
 }
@@ -302,6 +306,10 @@ impl FlightRecorder {
         // Ревизия — свойство процесса: задаётся службе один раз, а не каждому старту записи.
         let service = match &identity.build_revision {
             Some(revision) => service.with_build_revision(revision.clone()),
+            None => service,
+        };
+        let service = match &identity.simulator {
+            Some(run) => service.with_simulator_run(run.clone()),
             None => service,
         };
         let service = Arc::new(service);

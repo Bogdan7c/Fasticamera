@@ -14,9 +14,9 @@ use shell_contract::haptics::{HapticRecordingMode, HapticsService};
 use shell_contract::saf_storage::{SafDirectoryProbe, SafStorageService, SafVolumeExpectation};
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_recorder::{
-    ForegroundMicUsage, PacketJournaling, VideoAudioTrackSpec, VideoCodecKind, VideoOutputTarget, VideoPauseUpdate,
-    VideoRecorderColor, VideoRecorderFailure, VideoRecorderRuntimeState, VideoRecorderService, VideoRecorderSession,
-    VideoRecorderSpec,
+    ForegroundMicUsage, PacketJournaling, RecordingOutput, VideoAudioTrackSpec, VideoCodecKind, VideoOutputTarget,
+    VideoPauseUpdate, VideoRecorderColor, VideoRecorderFailure, VideoRecorderRuntimeState, VideoRecorderService,
+    VideoRecorderSession, VideoRecorderSpec,
 };
 use video_contract::{
     AudioChannelLayout, AudioDspSettings, AudioFormat, AudioLevelSnapshot, AudioPipelineMode, AudioRouteStatus,
@@ -636,6 +636,8 @@ impl ActiveVideoEncoder for ShellActiveEncoder {
             let summary = audio.stop_and_join();
             *self.shared_audio_summary.lock().unwrap_or_else(PoisonError::into_inner) = Some(summary);
         }
+        // Читаем до `finish`: он забирает сессию.
+        let output = self.session.output();
         let stats = self.session.finish(timeout).map_err(|err| match err {
             VideoRecorderFailure::UsbDisconnected { .. } => VideoEncoderPortError::UsbDisconnected,
             other => VideoEncoderPortError::FinalizeFailed {
@@ -648,7 +650,9 @@ impl ActiveVideoEncoder for ShellActiveEncoder {
             file_size_bytes: stats.file_size_bytes,
             encoded_video_frames: stats.encoded_video_frames,
             encoded_audio_frames: stats.encoded_audio_frames,
-            container_finalized: stats.reached_eos && stats.file_size_bytes > 0,
+            // Пустой файл — обрыв записи. Платформа без файла по своему устройству (приёмник без кодека на ПК)
+            // называет это сама, и пустота не выдаётся за сбой.
+            container_finalized: stats.reached_eos && (stats.file_size_bytes > 0 || output == RecordingOutput::NoFile),
             video_pts_forced_steps: 0,
         })
     }

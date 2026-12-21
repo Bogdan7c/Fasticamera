@@ -21,7 +21,7 @@ pub fn run_headless(args: &RunArgs) -> Result<RunSummary, RunError> {
         windowing: Arc::new(NoWindow),
     })?;
     let run_dir = runtime.host.run_dir.clone();
-    if let Err(error) = runtime.host.control.show_screen(Box::new(HeadlessWindow)) {
+    if let Err(error) = runtime.host.show_screen(Box::new(HeadlessWindow)) {
         // Экран не показан: сборка бесполезна, но уборка нужна (сокет, ссылка, приложение).
         let problems = runtime.stop();
         report_problems(&problems);
@@ -33,10 +33,10 @@ pub fn run_headless(args: &RunArgs) -> Result<RunSummary, RunError> {
     );
     eprintln!("Сокет агента: {}", runtime.socket_path().display());
     runtime.quit.wait();
-    let journal = runtime.host.journal.clone();
+    let host = Arc::clone(&runtime.host);
     let problems = runtime.stop();
     // Итог — после остановки: приложение пишет записи и уходя.
-    let journal_total = journal.snapshot().total();
+    let journal_total = host.journal_total();
     Ok(RunSummary {
         run_dir,
         journal_total,

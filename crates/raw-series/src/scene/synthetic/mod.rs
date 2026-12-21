@@ -11,7 +11,9 @@
 //!
 //! Всё детерминировано: один сценарий даёт один и тот же каталог байт в байт.
 
+mod appearance;
 mod content;
+mod plan;
 
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -21,24 +23,28 @@ use camera_contract::frame_passport::{FrameCaptureMeta, FrameSequence, MissingCa
 use camera_contract::three_a::RequestOrigin;
 use shell_contract::clock::BoottimeNanos;
 
+use self::appearance::gyro_model;
+pub use self::appearance::{
+    NumberStrip, SyntheticAppearance, SyntheticAxis, SyntheticCalibration, SyntheticColor, SyntheticMatrix,
+    SyntheticMotion, SyntheticPicture, SyntheticTint,
+};
 use self::content::{
     AUDIO_BLOCK_FRAMES, FRAME_RATE, accelerometer_at, accelerometer_uncalibrated_at, audio_block, audio_format,
-    capture_for, gravity_at, gyro_at, gyro_uncalibrated_at, rear_light_at, stream_source,
+    capture_for, gravity_at, gyro_uncalibrated_from, rear_light_at, stream_source,
 };
 pub use self::content::{SyntheticFrameLayout, camera_description_blob, raw_result_blob, sensor_descriptor};
+pub use self::plan::{SyntheticAct, SyntheticContent, SyntheticScenePlan};
 use super::audio_line::{AudioGap, AudioGapCause, AudioTimeSource};
 use super::audio_writer::AudioBlockHeader;
 use super::config_part::{ConfigPart, ProfileName};
 use super::error::SceneWriteError;
 use super::files::ScenePlace;
 use super::frame_line::CameraLossBefore;
-use super::manifest::{SceneEnding, SceneId, SceneLimits};
 use super::memory::{KeptReason, MemoryKept, MemoryOwner, MemoryReset, SceneFrameRef};
 use super::recording::{JournalAtClosing, SceneClosing, SceneFrameHeader, SceneFrameOutcome, SceneStart, SceneSummary};
 use super::segment::{FramesNotRecorded, SceneStream};
 use super::sensor::{SensorDescriptor, SensorKind, SensorSample, SensorSlug, SensorStreamId};
 use super::sensor_line::SensorLoss;
-use super::warm_up::WarmUpPlan;
 use super::writer::SceneWriter;
 use crate::manifest::{
     EnvironmentFacts, InterruptionCause, RecordingEnvironment, SeriesOrigin, SeriesStamp, ThermalFacts,
@@ -65,139 +71,6 @@ const RESET_OWNERS: [&str; 3] = ["denoise_history", "stabilizer_memory", "auto_e
 const KEPT_OWNER: &str = "white";
 /// На сколько кадры второй камеры позже кадров основной.
 const SECONDARY_LAG_NANOS: i64 = 3_000_000;
-
-/// Что происходит в сцене.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SyntheticAct {
-    /// Столько шагов подряд; на каждом шаге каждый открытый поток снимает по кадру.
-    Frames(u32),
-    /// Один шаг, на котором основная камера снимает кадр по разовому запросу.
-    OneShot(RequestOrigin),
-    /// Один шаг, на котором у кадра основной камеры нет ответа камеры.
-    FrameWithoutCapture,
-    /// Основная камера теряет столько кадров: в метках дыра, следующий кадр несёт пометку.
-    CameraLoss(std::num::NonZeroU32),
-    /// Основной поток переключается на другую камеру. `unrecorded_frames` — сколько кадров старой камеры лежало в
-    /// очереди рекордера и выброшено при смене (0 — очередь была пуста); они названы в заголовке нового сегмента.
-    SwitchCamera {
-        camera: &'static str,
-        cause: InterruptionCause,
-        unrecorded_frames: u32,
-    },
-    /// Открывается вторая камера.
-    OpenSecondary,
-    /// Запись стоит на паузе столько шагов кадра; камера работает дальше.
-    Pause { steps: u32 },
-    /// Кольцо гироскопа вытеснило показания за столько шагов кадра.
-    GyroLoss { steps: u32 },
-    /// Микрофон замолчал на один шаг звука.
-    AudioGap,
-    /// Разгон кончился на последнем записанном кадре основной камеры.
-    EndWarmUp,
-    /// Опись памяти: у владельцев `RESET_OWNERS` память сброшена на первом кадре основной камеры, `KEPT_OWNER`
-    /// оставлена.
-    RecordMemory,
-}
-
-/// Что кроме кадров, гироскопа, гравитации и звука кладёт синтетическая сцена. По умолчанию — ничего.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SyntheticContent {
-    /// Акселерометр, необработанные гироскоп и акселерометр и датчик света производителя.
-    pub extra_sensors: bool,
-    /// Полный ответ камеры («капля») у каждого кадра, у которого есть ответ камеры.
-    pub raw_results: bool,
-    /// Описания камер целиком («1», «2», «3»).
-    pub camera_descriptions: bool,
-    /// Часть конфигурации «белое».
-    pub white: bool,
-}
-
-impl SyntheticContent {
-    /// Всё, что умеет формат.
-    pub const ALL: Self = Self {
-        extra_sensors: true,
-        raw_results: true,
-        camera_descriptions: true,
-        white: true,
-    };
-}
-
-/// Сценарий синтетической сцены.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SyntheticScenePlan {
-    pub scene_id: SceneId,
-    pub layout: SyntheticFrameLayout,
-    pub limits: SceneLimits,
-    pub acts: Vec<SyntheticAct>,
-    /// Писать ли звук.
-    pub with_audio: bool,
-    pub content: SyntheticContent,
-    pub warm_up: WarmUpPlan,
-    pub ending: SceneEnding,
-    /// Сколько раз приёмник кадров камеры упёрся в предел пула (пишется в итог сцены; у обычной сцены — ноль).
-    pub reader_pool_exhaustions: u64,
-}
-
-impl SyntheticScenePlan {
-    /// Простая сцена: одна камера, `frames` кадров подряд, один сегмент.
-    pub fn plain(scene_id: SceneId, frames: u32) -> Self {
-        Self {
-            scene_id,
-            layout: SyntheticFrameLayout::SMALL,
-            limits: SceneLimits {
-                scene_bytes: u64::MAX,
-                segment_bytes: u64::MAX,
-            },
-            acts: vec![SyntheticAct::Frames(frames)],
-            with_audio: false,
-            content: SyntheticContent::default(),
-            warm_up: WarmUpPlan {
-                duration_nanos: 3_000_000_000,
-            },
-            ending: SceneEnding::Stopped,
-            reader_pool_exhaustions: 0,
-        }
-    }
-
-    /// Сцена, в которой есть всё, что умеет формат: разрез по размеру, смена объектива, вторая камера, пауза,
-    /// потеря камеры, вспышка, кадр без ответа камеры, дыры датчиков и звука.
-    pub fn everything(scene_id: SceneId) -> Self {
-        use camera_contract::flash::FlashShotId;
-        let layout = SyntheticFrameLayout::SMALL;
-        Self {
-            limits: SceneLimits {
-                scene_bytes: u64::MAX,
-                // Шесть кадров на файл: длинные отрезки ниже режутся по размеру.
-                segment_bytes: layout.frame_length() * 6,
-            },
-            acts: vec![
-                SyntheticAct::Frames(8),
-                SyntheticAct::RecordMemory,
-                SyntheticAct::EndWarmUp,
-                SyntheticAct::CameraLoss(std::num::NonZeroU32::MIN),
-                SyntheticAct::Frames(2),
-                SyntheticAct::OneShot(RequestOrigin::FlashStill { shot: FlashShotId(7) }),
-                SyntheticAct::FrameWithoutCapture,
-                SyntheticAct::SwitchCamera {
-                    camera: "3",
-                    cause: InterruptionCause::CameraSwitched,
-                    unrecorded_frames: 2,
-                },
-                SyntheticAct::Frames(3),
-                SyntheticAct::OpenSecondary,
-                SyntheticAct::Frames(4),
-                SyntheticAct::Pause { steps: 5 },
-                SyntheticAct::Frames(3),
-                SyntheticAct::GyroLoss { steps: 2 },
-                SyntheticAct::AudioGap,
-                SyntheticAct::Frames(2),
-            ],
-            with_audio: true,
-            content: SyntheticContent::ALL,
-            ..Self::plain(scene_id, 0)
-        }
-    }
-}
 
 /// Записанный кадр: то, что обязан вернуть читатель.
 #[derive(Debug, Clone, PartialEq)]
@@ -239,12 +112,42 @@ impl SyntheticTruth {
 
 /// Пишет сцену по сценарию в каталог `directory` (его создаёт писатель).
 pub fn write_synthetic_scene(directory: &Path, plan: &SyntheticScenePlan) -> Result<SyntheticTruth, SceneWriteError> {
+    write_synthetic_scene_with_inputs(directory, plan, &SyntheticInputs::default())
+}
+
+/// Входы сцены, которые задаёт сам тест: настоящие на вид описания камер и части конфигурации.
+///
+/// Встроенные описания синтетической сцены — случайные записи: разбор характеристик камеры их не принимает.
+/// Описания отсюда требуют `content.camera_descriptions == false`, иначе писатель откажет повтором камеры.
+#[derive(Debug, Clone, Default)]
+pub struct SyntheticInputs {
+    /// (камера, капля описания).
+    pub camera_descriptions: Vec<(&'static str, Vec<u8>)>,
+    /// (часть конфигурации, её текст).
+    pub configs: Vec<(ConfigPart, String)>,
+}
+
+/// Как [`write_synthetic_scene`], но с описаниями камер и частями конфигурации вызывающего.
+pub fn write_synthetic_scene_with_inputs(
+    directory: &Path,
+    plan: &SyntheticScenePlan,
+    inputs: &SyntheticInputs,
+) -> Result<SyntheticTruth, SceneWriteError> {
     let mut recording = SyntheticRecording::start(directory, plan)?;
+    for (camera, description) in &inputs.camera_descriptions {
+        recording.writer.store_camera_description(camera, description)?;
+    }
+    for (part, text) in &inputs.configs {
+        recording.writer.store_config(part.clone(), text)?;
+    }
     for act in &plan.acts {
         recording.perform(act)?;
     }
     recording.finish(directory, plan)
 }
+
+/// Показание датчика как функция времени.
+type SensorModel = Box<dyn Fn(i64) -> SensorSample>;
 
 /// Датчик, который ведёт генератор: номер в сцене, шаг, следующий момент и что уже записано.
 struct SyntheticSensor {
@@ -252,7 +155,7 @@ struct SyntheticSensor {
     descriptor: SensorDescriptor,
     step_nanos: i64,
     next_nanos: i64,
-    sample_at: fn(i64) -> SensorSample,
+    sample_at: SensorModel,
     written: Vec<SensorSample>,
 }
 
@@ -276,6 +179,9 @@ struct SyntheticRecording {
     pending_loss: CameraLossBefore,
     with_audio: bool,
     with_raw_results: bool,
+    appearance: SyntheticAppearance,
+    /// Камера каждого потока сейчас: от неё зависит картинка.
+    stream_cameras: [&'static str; 2],
     /// Датчики; гироскоп всегда первый, гравитация второй.
     sensors: Vec<SyntheticSensor>,
     next_audio_frame: u64,
@@ -302,13 +208,22 @@ impl SyntheticRecording {
                 writer.store_camera_description(camera, &camera_description_blob(camera))?;
             }
         }
-        writer.open_stream(SceneStream::Main, stream_source(plan.layout, "2"))?;
+        writer.open_stream(
+            SceneStream::Main,
+            stream_source(
+                plan.layout,
+                "2",
+                plan.appearance.active_array(plan.layout),
+                plan.appearance.color_calibration(),
+            ),
+        )?;
         if plan.with_audio {
             writer.open_audio(audio_format())?;
         }
         let first = FIRST_FRAME_NANOS - SENSOR_LEAD_NANOS;
         let mut sensors = Vec::new();
-        let mut open = |kind, rate_hz, step_nanos, sample_at: fn(i64) -> SensorSample| -> Result<(), SceneWriteError> {
+        let gyro = gyro_model(plan.appearance.motion);
+        let mut open = |kind, rate_hz, step_nanos, sample_at: SensorModel| -> Result<(), SceneWriteError> {
             let descriptor = sensor_descriptor(kind, Some(rate_hz));
             sensors.push(SyntheticSensor {
                 id: writer.open_sensor(descriptor.clone())?,
@@ -320,23 +235,28 @@ impl SyntheticRecording {
             });
             Ok(())
         };
-        open(SensorKind::Gyroscope, 400.0, GYRO_STEP_NANOS, gyro_at)?;
-        open(SensorKind::Gravity, 50.0, GRAVITY_STEP_NANOS, gravity_at)?;
+        open(SensorKind::Gyroscope, 400.0, GYRO_STEP_NANOS, Box::new(gyro))?;
+        open(SensorKind::Gravity, 50.0, GRAVITY_STEP_NANOS, Box::new(gravity_at))?;
         if plan.content.extra_sensors {
-            open(SensorKind::Accelerometer, 100.0, MOTION_STEP_NANOS, accelerometer_at)?;
+            open(
+                SensorKind::Accelerometer,
+                100.0,
+                MOTION_STEP_NANOS,
+                Box::new(accelerometer_at),
+            )?;
             open(
                 SensorKind::GyroscopeUncalibrated,
                 100.0,
                 MOTION_STEP_NANOS,
-                gyro_uncalibrated_at,
+                Box::new(move |time| gyro_uncalibrated_from(gyro(time))),
             )?;
             open(
                 SensorKind::AccelerometerUncalibrated,
                 100.0,
                 MOTION_STEP_NANOS,
-                accelerometer_uncalibrated_at,
+                Box::new(accelerometer_uncalibrated_at),
             )?;
-            open(SensorKind::Vendor, 10.0, LIGHT_STEP_NANOS, rear_light_at)?;
+            open(SensorKind::Vendor, 10.0, LIGHT_STEP_NANOS, Box::new(rear_light_at))?;
         }
         Ok(Self {
             writer,
@@ -347,6 +267,8 @@ impl SyntheticRecording {
             pending_loss: CameraLossBefore::NotJudged,
             with_audio: plan.with_audio,
             with_raw_results: plan.content.raw_results,
+            appearance: plan.appearance,
+            stream_cameras: ["2", "1"],
             sensors,
             next_audio_frame: 0,
             frames: Vec::new(),
@@ -377,8 +299,9 @@ impl SyntheticRecording {
                 unrecorded_frames,
             } => self.switch_camera(camera, cause, *unrecorded_frames)?,
             SyntheticAct::OpenSecondary => {
-                self.writer
-                    .open_stream(SceneStream::Secondary, stream_source(self.layout, "1"))?;
+                let active_array = self.appearance.active_array(self.layout);
+                let source = stream_source(self.layout, "1", active_array, self.appearance.color_calibration());
+                self.writer.open_stream(SceneStream::Secondary, source)?;
                 self.secondary_is_open = true;
             }
             SyntheticAct::Pause { steps } => {
@@ -476,7 +399,9 @@ impl SyntheticRecording {
         self.next_sequence[0] += u64::from(unrecorded_frames);
         self.now_nanos += step * i64::from(unrecorded_frames);
         self.pending_loss = CameraLossBefore::NotJudged;
-        let source = stream_source(self.layout, camera);
+        let active_array = self.appearance.active_array(self.layout);
+        let source = stream_source(self.layout, camera, active_array, self.appearance.color_calibration());
+        self.stream_cameras[SceneStream::Main as usize] = camera;
         match NonZeroU64::new(u64::from(unrecorded_frames)) {
             Some(count) => {
                 let last_unrecorded = first_unrecorded + count.get() - 1;
@@ -517,12 +442,13 @@ impl SyntheticRecording {
         let sequence = FrameSequence(*counter);
         *counter += 1;
         let sensor_timestamp = SensorTimestamp::from_nanos(time_nanos);
-        let capture = origin.map_or(
+        let mut capture = origin.map_or(
             FrameCaptureMeta::Missing {
                 reason: MissingCaptureMeta::PairingTimedOut,
             },
             |origin| capture_for(sequence, sensor_timestamp, origin),
         );
+        self.appearance.breathe_white(&mut capture, sequence);
         let header = SceneFrameHeader {
             frame: FrameHeader {
                 sequence,
@@ -531,7 +457,8 @@ impl SyntheticRecording {
             },
             camera_loss_before,
         };
-        let bytes = self.layout.frame_bytes(stream, sequence);
+        let camera = self.stream_cameras[stream as usize];
+        let bytes = self.appearance.frame_bytes(self.layout, stream, camera, sequence);
         // Капля ответа камеры есть у кадра, у которого есть сам ответ.
         let has_raw_result = self.with_raw_results && matches!(capture, FrameCaptureMeta::Paired(_));
         let outcome = if has_raw_result {

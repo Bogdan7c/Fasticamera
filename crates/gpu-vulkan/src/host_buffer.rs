@@ -15,7 +15,8 @@
 //!   потом читает ([`HostBuffer::read_bytes`]). Без fence чтение вернёт недописанные данные.
 //!
 //! Чтение и запись — копированием с проверкой границ (`InvalidArgument` при выходе за размер), сырых
-//! указателей наружу нет.
+//! указателей наружу нет. Единственный срез наружу — [`HostBuffer::mapped_bytes_mut`] у буфера, который
+//! шейдер только читает.
 
 use std::ptr::NonNull;
 
@@ -191,6 +192,33 @@ impl HostBuffer {
         // SAFETY: диапазон start..start+len проверен внутри отображения; источник — чужой срез, не пересекается.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.mapped.as_ptr().add(start), bytes.len()) };
         Ok(())
+    }
+
+    /// Отображённая память буфера целиком: писать прямо в неё, без промежуточной копии (ПК: кадр сцены читается с
+    /// диска сразу в память, которую читает шейдер; `sim-08`).
+    ///
+    /// Только для [`HostBufferUsage::ReadOnlyStorage`] (иначе `InvalidState`): такой буфер видеокарта лишь читает,
+    /// поэтому пока жив срез, в эту память не пишет никто, кроме его держателя. У буферов, в которые пишет шейдер,
+    /// ссылка `&mut [u8]` обещала бы Rust то, чего на самом деле нет.
+    ///
+    /// Контракт тот же, что у [`Self::write_bytes`]: GPU сейчас этот буфер не читает (fence-ы всех сабмитов,
+    /// бравших его, сигнальны), иначе картинка получится из двух кадров.
+    pub fn mapped_bytes_mut(&mut self) -> Result<&mut [u8], GpuError> {
+        if self.usage != HostBufferUsage::ReadOnlyStorage {
+            return Err(GpuError::InvalidState {
+                what: format!(
+                    "прямая запись возможна только в буфер ReadOnlyStorage, а это {:?}",
+                    self.usage
+                ),
+            });
+        }
+        let length = usize::try_from(self.size_bytes).map_err(|_| GpuError::InvalidState {
+            what: "размер HostBuffer не помещается в адресное пространство".to_owned(),
+        })?;
+        // SAFETY: отображение длиной не меньше `size_bytes` живо до `Drop`, а срез не переживёт `&mut self`;
+        // байты инициализированы (обнулены при создании); `&mut self` исключает другие обращения CPU; видеокарта
+        // в буфер этого вида не пишет.
+        Ok(unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), length) })
     }
 
     /// Читает `length` байт с `offset`. Выход за размер — `InvalidArgument`.
@@ -510,6 +538,20 @@ mod tests {
             assert_eq!(context.live_objects().count(LiveObjectKind::DeviceMemory), 1);
         }
         assert_eq!(context.live_objects(), baseline);
+    }
+
+    #[test]
+    fn direct_mapped_write_reaches_the_buffer_and_only_read_only_storage_allows_it() {
+        let Some(context) = gpu_context_or_skip() else { return };
+        let mut frame = HostBuffer::new(&context, 8, HostBufferUsage::ReadOnlyStorage).unwrap();
+        frame.mapped_bytes_mut().unwrap()[2..5].copy_from_slice(&[7, 8, 9]);
+        assert_eq!(frame.read_bytes(0, 8).unwrap(), vec![0, 0, 7, 8, 9, 0, 0, 0]);
+        assert_eq!(frame.mapped_bytes_mut().unwrap().len(), 8);
+        // Буфер, в который пишет шейдер, ссылку наружу не отдаёт и остаётся нетронутым.
+        let mut written_by_gpu = HostBuffer::new(&context, 8, HostBufferUsage::ReadWriteStorage).unwrap();
+        let refused = written_by_gpu.mapped_bytes_mut();
+        assert!(matches!(refused, Err(GpuError::InvalidState { .. })), "{refused:?}");
+        assert_eq!(written_by_gpu.read_bytes(0, 8).unwrap(), vec![0; 8]);
     }
 
     #[test]

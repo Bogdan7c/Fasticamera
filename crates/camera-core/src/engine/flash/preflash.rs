@@ -13,6 +13,7 @@ use camera_contract::flash::{FlashShotId, FlashStillFailure, PreflashMetering, P
 use super::super::{CameraEngine, LOG_TARGET};
 use super::plan::{FlashPlanInputs, plan_flash_frame};
 use super::{FlashRun, Preflash, PreflashExposure, Stage};
+use crate::backend::FlashStillSupport;
 use crate::request_controls::ExposurePlan;
 use crate::three_a_exposure_limits::{ShutterCapPolicy, longest_usable_shutter, manual_sensor_ranges};
 use crate::three_a_own::{Anchor, SplitLimits, split};
@@ -96,6 +97,11 @@ impl CameraEngine {
             .as_ref()
             .map(|device| device.camera.clone())
             .ok_or(FlashStillFailure::NotStreaming)?;
+        // Бэкенд спрашивается ДО всего остального: при отказе ни фонарика, ни замеров, ни срока.
+        if let FlashStillSupport::Refused { reason } = self.backend.flash_still_support() {
+            tracing::warn!(target: LOG_TARGET, ?shot, %reason, "бэкенд не может снять со вспышкой");
+            return Err(FlashStillFailure::RefusedByBackend);
+        }
         // Текущий повторяющийся запрос нашего AE: из него берётся произведение, которое ограничит предвспышку.
         let applied_product = match self.session.as_ref().and_then(|session| session.repeating) {
             Some(request) => match request.controls.exposure {

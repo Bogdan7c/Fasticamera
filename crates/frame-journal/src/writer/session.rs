@@ -52,6 +52,7 @@ impl<W: Write> RecordingSession<W> {
             k: "header",
             schema: SCHEMA_VERSION,
             app: HeaderApp::new(&request.start.app, request.build_revision.as_deref()),
+            simulator: request.simulator.as_ref(),
             device: &request.start.device,
             mode,
             video,
@@ -229,6 +230,7 @@ mod tests {
         let (reply, _answer) = mpsc::sync_channel(1);
         BeginRequest {
             build_revision: None,
+            simulator: None,
             start: JournalStartDetails::from(RecordingJournalStart {
                 app: AppInfo {
                     version: "1".to_owned(),

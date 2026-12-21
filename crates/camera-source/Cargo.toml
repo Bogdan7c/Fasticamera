@@ -1,0 +1,17 @@
+[package]
+name = "camera-source"
+description = "Шов источника кадров настольной сборки: откуда идут кадры, датчики и звук, что источник умеет и чего не исполнил. О записи и о GPU не знает (план flight-recorder, сессия sim-08, E94)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+camera-core.workspace = true
+raw-frame-stream.workspace = true
+shell-contract.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -29,6 +29,7 @@ mod journal_wire;
 pub mod lifecycle;
 pub mod live_orientation;
 mod mov_audio_align;
+mod mov_failure;
 pub mod mov_session;
 mod mov_video_journal;
 pub mod muxer_choice;

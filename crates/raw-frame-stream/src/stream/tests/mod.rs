@@ -24,3 +24,4 @@ mod standby;
 mod standby_jitter;
 mod support;
 mod video_pool_demand;
+mod viewfinder_room;

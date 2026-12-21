@@ -25,6 +25,8 @@ use crate::run::{RunError, RunSummary};
 use app::WindowApp;
 use commands::WindowCommandQueue;
 use panel::{PANEL_INITIAL_SIZE, PANEL_WINDOW_TITLE, Panel, PanelLink};
+/// Поверхность окна нужна и проверке записи при экране в окне (`tests/recorder_window.rs`).
+pub use surface::{SurfaceWindowError, WaylandSurfaceWindow};
 
 /// Имя приложения панели для eframe (ключ его хранилища настроек окна).
 const PANEL_APP_NAME: &str = "fasticamera-desktop-panel";

@@ -28,6 +28,10 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "frame-journal" = "platform_neutral"
 # План flight-recorder, сессия sim-05: читатель входов сцены для порта на ПК (E92, E141). Видит формат сцены и записи-входы журнала.
 "scene-inputs" = "platform_neutral"
+# План flight-recorder, сессия sim-08: шов источника кадров настольной сборки (E94) и его первая реализация — проигрыватель сцены (E52).
+"camera-source" = "platform_neutral"
+# Роль ПК, а не нейтральная: описание камеры из сцены разбирает нейтральный модуль camera-android::characteristics.
+"replay-camera" = "desktop_platform"
 "still-contract" = "platform_neutral"
 "video-contract" = "platform_neutral"
 "video-stabilization" = "platform_neutral"
@@ -175,6 +179,33 @@ forbid = [
   "fasticamera-app",
 ]
 reason = "scene-inputs — читатель входов сцены для порта на ПК: видит только формат сцены (raw-series), записи-входы журнала (frame-journal) и словари camera-contract/shell-contract; ни Android, ни GPU, ни алгоритмов телефона, ни продукта, и разборщики решений журнала ему недоступны (правила по исходникам scene-inputs-no-*), план flight-recorder, сессия sim-05 (E92, E141)"
+
+[[rules]]
+id = "camera-source-knows-no-recording"
+applies_to_crates = ["camera-source"]
+forbid = [
+  "raw-series", "raw-series-recorder", "scene-inputs", "replay-camera", "lan-share", "isp-model", "scene-estimation",
+  "ui-core", "ui-kit", "ui-draw", "camera-screen", "still-contract", "video-contract", "video-stabilization",
+  "look-contract", "look-presets", "settings-contract", "app-config", "photo-output", "video-output",
+]
+reason = "шов источника кадров не знает, что кадры записаны: за ним встанет и живая камера ПК; план flight-recorder, сессия sim-08 (FR84, E94)"
+
+[[rules]]
+id = "replay-camera-knows-no-render"
+applies_to_crates = ["replay-camera"]
+forbid = [
+  "raw-series-recorder", "lan-share", "isp-model", "scene-estimation", "ui-core", "ui-kit", "ui-draw", "camera-screen",
+  "still-contract", "video-contract", "video-stabilization", "look-contract", "look-presets", "settings-contract",
+  "app-config", "photo-output", "video-output", "denoise-model", "camera-motion", "gpu-vulkan", "render-loop",
+  "isp-vulkan", "denoise-vulkan", "motion-vulkan", "ui-render-vulkan", "fasticamera-app", "desktop-platform",
+]
+reason = "камера симулятора знает контракт камеры, поток кадров и формат сцены; о рендере, ISP и интерфейсе не знает, план flight-recorder, сессия sim-08 (E52)"
+
+[[rules]]
+id = "simulator-only-for-desktop"
+applies_to = ["android_platform", "gpu", "output", "composition_root"]
+forbid = ["camera-source", "replay-camera"]
+reason = "продукт о симуляторе не знает: проигрыватель и шов источника подключает только настольная сборка, план flight-recorder, сессия sim-08 (E52)"
 
 [[rules]]
 id = "scope-contract-is-leaf"
@@ -343,6 +374,12 @@ id = "desktop-platform-only-for-tools"
 applies_to = ["platform_neutral", "android_platform", "gpu", "output", "composition_root"]
 forbid = ["desktop-platform"]
 reason = "платформенная часть ПК (E155) — пара к android-shell для настольной сборки: её подключает только инструмент tools/desktop вне рабочего набора, ни один crate продукта на неё не зависит, план flight-recorder, сессия sim-07"
+
+[[rules]]
+id = "desktop-platform-knows-only-the-source-seam"
+applies_to_crates = ["desktop-platform"]
+forbid = ["replay-camera"]
+reason = "настольная сборка получает готовый `dyn CameraSource` из camera-source и не знает, что за ним: проигрыватель создаёт инструмент tools/desktop; формат сцены закрыт правилами по исходникам desktop-platform-no-*, план flight-recorder, сессия sim-08 (E52, E94)"
 
 [[rules]]
 id = "no-window-libraries-in-workspace"
@@ -611,3 +648,24 @@ crate = "scene-inputs"
 pattern = "JournalService"
 allowed_files = ["tests/support/journal.rs"]
 reason = "читатель входов не пишет журнал: служба журнала нужна только тестовой заготовке, которая записывает журнал настоящими типами писателя; сессия sim-05 (E92, E141)"
+
+[[source_rules]]
+id = "desktop-platform-no-scene-format"
+crate = "desktop-platform"
+pattern = 'raw_series::'
+allowed_files = []
+reason = "настольная сборка не знает, что кадры записаны: формат сцены и проигрыватель до неё не доходят даже через re-export, план flight-recorder, сессия sim-08 (E94)"
+
+[[source_rules]]
+id = "desktop-platform-no-scene-inputs"
+crate = "desktop-platform"
+pattern = 'scene_inputs'
+allowed_files = []
+reason = "настольная сборка не знает, что кадры записаны: формат сцены и проигрыватель до неё не доходят даже через re-export, план flight-recorder, сессия sim-08 (E94)"
+
+[[source_rules]]
+id = "desktop-platform-no-replay-camera"
+crate = "desktop-platform"
+pattern = 'replay_camera'
+allowed_files = []
+reason = "настольная сборка не знает, что кадры записаны: формат сцены и проигрыватель до неё не доходят даже через re-export, план flight-recorder, сессия sim-08 (E94)"

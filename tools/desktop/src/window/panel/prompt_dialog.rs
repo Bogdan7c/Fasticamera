@@ -106,7 +106,7 @@ impl PromptDialog {
 
     /// Выравнивает редактируемый запрос с доской: новый запрос — новое окно, запрос закрыт агентом — окно убрано.
     fn sync_with_board(&mut self, backend: &PanelBackend) {
-        match backend.host.prompts.open_prompt() {
+        match backend.host.session().and_then(|session| session.prompts.open_prompt()) {
             Some(open) if self.editing.as_ref().is_none_or(|editing| editing.prompt.id != open.id) => {
                 self.last_error = None;
                 self.editing = Some(Editing::new(open));
@@ -121,10 +121,14 @@ impl PromptDialog {
         let Some(shown) = self.editing.as_ref().map(|editing| editing.prompt.id) else {
             return;
         };
-        match backend.host.prompts.take_open_prompt() {
+        let Some(session) = backend.host.session() else {
+            self.editing = None;
+            return;
+        };
+        match session.prompts.take_open_prompt() {
             Some(taken) if taken.id == shown => {
                 self.editing = None;
-                if let Err(error) = backend.host.control.answer_text(taken.id, answer) {
+                if let Err(error) = session.control.answer_text(taken.id, answer) {
                     tracing::error!(%error, "ответ на запрос ввода текста не принят");
                     self.last_error = Some(error.to_string());
                     // Окно закрылось, а ответ не принят: возвращаем запрос на экран, чтобы человек видел причину.

@@ -46,6 +46,27 @@ def _duration_seconds(journal: Journal) -> float | None:
     return None if ended is None else (ended - started) / 1e9
 
 
+def _simulator_run(header: dict) -> dict | None:
+    """``header.simulator``: прогон симулятора на ПК (кадры из записи, а не с камеры). У журналов телефона блока нет."""
+    run = header.get("simulator")
+    if not isinstance(run, dict):
+        return None
+    details = run.get("details")
+    return {
+        "source": str_field(run, "source") or "?",
+        "scene": str_field(run, "scene") or "?",
+        "details": [line for line in details if isinstance(line, str)] if isinstance(details, list) else [],
+    }
+
+
+def _simulator_lines(run: dict | None) -> list[str]:
+    """Строка сводки о прогоне симулятора; у журнала телефона строк нет."""
+    if run is None:
+        return []
+    details = f": {'; '.join(run['details'])}" if run["details"] else ""
+    return [f"прогон симулятора: {run['source']}, сцена {run['scene']}{details}"]
+
+
 def _brief_header(header: dict) -> dict:
     video = header.get("video") if isinstance(header.get("video"), dict) else {}
     app = header.get("app") if isinstance(header.get("app"), dict) else {}
@@ -58,6 +79,7 @@ def _brief_header(header: dict) -> dict:
         "app": f"{app.get('version', '?')} ({app.get('build_type', '?')})",
         "revision": str_field(app, "revision"),  # ревизия сборки (схема 3, E138); у старых журналов поля нет
         "device": device.get("model", "?"),
+        "simulator": _simulator_run(header),
         "mode": header.get("mode", "?"),
         "video_file": video.get("file_name", "?"),
         "container": video.get("container", "?"),
@@ -251,6 +273,7 @@ def render_summary_text(summary: dict) -> str:
         _recording_line(summary),
         f"Приложение {header['app']}{revision_text}, {header['device']}, {_schema_text(summary)}, "
         f"начало {header['started_at'] or 'н/д'}",
+        *_simulator_lines(header["simulator"]),
         f"Длительность: {'н/д' if duration is None else f'{duration:.2f} с'}; "
         f"{'завершён штатно' if summary['complete'] else 'ОБОРВАН'}; записей {summary['records']}"
         f" (предыстория {summary['prehistory_records']})",

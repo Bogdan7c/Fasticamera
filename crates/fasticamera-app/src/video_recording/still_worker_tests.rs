@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use render_loop::viewfinder::{ABANDONED_WITHOUT_ANSWER, VideoStillCaptureResult, VideoStillPixels};
 use shell_contract::still_media::{
-    EncodeError, HeifEncodeSettings, HeifEncoderService, HeifSurfaceEncoder, MediaStoreError, PendingMedia,
-    PublishedMedia,
+    EncodeError, HeifAvailability, HeifEncodeSettings, HeifEncoderService, HeifSurfaceEncoder, MediaStoreError,
+    PendingMedia, PublishedMedia,
 };
 
 use camera_contract::geometry::PixelSize;
@@ -159,6 +159,41 @@ impl HeifEncoderService for UnusedHeif {
     ) -> Result<Box<dyn HeifSurfaceEncoder>, EncodeError> {
         Err(EncodeError::NotAttached)
     }
+}
+
+/// Платформа без кодера HEIF (настольная сборка).
+struct MissingHeif;
+
+impl HeifEncoderService for MissingHeif {
+    fn availability(&self) -> HeifAvailability {
+        HeifAvailability::Unavailable
+    }
+
+    fn open(
+        &self,
+        _target: &dyn PendingMedia,
+        _settings: &HeifEncodeSettings,
+    ) -> Result<Box<dyn HeifSurfaceEncoder>, EncodeError> {
+        Err(EncodeError::NotAttached)
+    }
+}
+
+#[test]
+fn a_heif_video_still_without_a_codec_is_published_as_jpeg() {
+    let (mut services, published) = services();
+    services.heif = Arc::new(MissingHeif);
+    let render = ScriptedRender::render(RenderBehavior::Serve);
+    let outcome = start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Heif, 2, 1, 0, TEST_WAITS)
+        .expect("запрос принят")
+        .recv_timeout(Duration::from_secs(2))
+        .expect("рабочий поток ответил")
+        .expect("фото сохранено");
+
+    assert_eq!(outcome.kind, VideoStillKind::Jpeg);
+    assert!(outcome.uri.ends_with("_VID.jpg"), "{}", outcome.uri);
+    let published = published.lock().expect("замок");
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].1, vec![10; 8], "в файл ушло сжатое компрессором JPEG");
 }
 
 fn services() -> (VideoStillPlatformServices, PublishedLog) {

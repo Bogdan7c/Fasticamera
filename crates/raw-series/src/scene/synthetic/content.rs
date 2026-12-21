@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use camera_contract::capabilities::{LensShading, Rational, SensorLevels, VendorProcessingFlags};
+use camera_contract::capabilities::{ColorCalibrationSet, LensShading, Rational, SensorLevels, VendorProcessingFlags};
 use camera_contract::capture_result::{CaptureResultMeta, FrameNumber, SensorTimestamp};
 use camera_contract::control::ExposureBias;
 use camera_contract::exposure_stamp::{ExposureStamp, FrameExposureStamp};
@@ -33,7 +33,7 @@ use crate::scene::sensor::{SensorDescriptor, SensorKind, SensorReporting, Sensor
 
 /// Чёрный и белый уровни RAW10.
 const BLACK_LEVEL: u32 = 64;
-const WHITE_LEVEL: u32 = 1023;
+pub(super) const WHITE_LEVEL: u32 = 1023;
 /// Звуковых кадров в блоке: 20 мс, как отдаёт телефон. Частота ниже телефонной, чтобы сцена весила мало.
 pub(super) const AUDIO_BLOCK_FRAMES: u32 = AUDIO_SAMPLE_RATE_HZ / 50;
 const AUDIO_SAMPLE_RATE_HZ: u32 = 8_000;
@@ -100,22 +100,27 @@ impl SyntheticFrameLayout {
             let level = if inside { 900 } else { BLACK_LEVEL + gradient };
             level.min(WHITE_LEVEL)
         };
-        let mut bytes = Vec::with_capacity(self.frame_length() as usize);
-        for row in 0..self.height {
-            for group in (0..self.width).step_by(4) {
-                let pixels = [0, 1, 2, 3].map(|within| value_at(group + within, row));
-                // RAW10: четыре байта старших восьми бит, пятый — младшие пары бит всех четырёх пикселей.
-                bytes.extend(pixels.map(|pixel| (pixel >> 2) as u8));
-                let low_bits = pixels
-                    .iter()
-                    .enumerate()
-                    .fold(0, |bits, (within, pixel)| bits | (pixel & 0b11) << (2 * within));
-                bytes.push(low_bits as u8);
-            }
-            bytes.extend((0..self.row_padding_bytes).map(|_| 0xEE));
-        }
-        bytes
+        pack_raw10(self, value_at)
     }
+}
+
+/// Упаковывает мозаику `value_at(столбец, строка)` в буфер RAW10 с дополнением строк.
+pub(super) fn pack_raw10(layout: SyntheticFrameLayout, value_at: impl Fn(u32, u32) -> u32) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(layout.frame_length() as usize);
+    for row in 0..layout.height {
+        for group in (0..layout.width).step_by(4) {
+            let pixels = [0, 1, 2, 3].map(|within| value_at(group + within, row));
+            // RAW10: четыре байта старших восьми бит, пятый — младшие пары бит всех четырёх пикселей.
+            bytes.extend(pixels.map(|pixel| (pixel >> 2) as u8));
+            let low_bits = pixels
+                .iter()
+                .enumerate()
+                .fold(0, |bits, (within, pixel)| bits | (pixel & 0b11) << (2 * within));
+            bytes.push(low_bits as u8);
+        }
+        bytes.extend((0..layout.row_padding_bytes).map(|_| 0xEE));
+    }
+    bytes
 }
 
 /// Поток камеры `camera`: настоящий паспорт без калибровки виньетирования.
@@ -123,7 +128,12 @@ impl SyntheticFrameLayout {
     clippy::expect_used,
     reason = "литералы генератора: пустое имя камеры или частота вне пределов — ошибка самого генератора"
 )]
-pub(super) fn stream_source(layout: SyntheticFrameLayout, camera: &str) -> StreamSource {
+pub(super) fn stream_source(
+    layout: SyntheticFrameLayout,
+    camera: &str,
+    active_array: PixelSize,
+    color_calibration: Vec<ColorCalibrationSet>,
+) -> StreamSource {
     let size = PixelSize::new(layout.width, layout.height);
     let passport = StreamPassport {
         camera: CameraId::new(camera).expect("имя камеры непустое"),
@@ -131,7 +141,7 @@ pub(super) fn stream_source(layout: SyntheticFrameLayout, camera: &str) -> Strea
         buffer_size: size,
         readout: ReadoutAspect::FourByThree,
         valid_area: PixelRect { left: 0, top: 0, size },
-        sensor_area: ValidAreaOnSensor::whole_active_array(size),
+        sensor_area: ValidAreaOnSensor::whole_active_array(active_array),
         mosaic: MosaicPattern {
             kind: MosaicKind::Bayer,
             layout: CfaLayout::Rggb,
@@ -147,7 +157,7 @@ pub(super) fn stream_source(layout: SyntheticFrameLayout, camera: &str) -> Strea
         sensor_orientation: SensorOrientation::Degrees90,
         frame_rate: TargetFrameRate::new(FRAME_RATE.frames_per_second).expect("частота в пределах"),
         frame_rate_mechanism: FrameRateMechanism::HalDefault,
-        color_calibration: Vec::new(),
+        color_calibration,
     };
     StreamSource {
         passport: Arc::new(passport),
@@ -241,7 +251,7 @@ fn values(numbers: &[f32]) -> SensorValues {
 }
 
 /// Показание из трёх чисел.
-fn triple(time_nanos: i64, x: f32, y: f32, z: f32) -> SensorSample {
+pub(super) fn triple(time_nanos: i64, x: f32, y: f32, z: f32) -> SensorSample {
     SensorSample {
         time: BoottimeNanos::from_nanos(time_nanos),
         values: SensorValues::triple(x, y, z),
@@ -274,9 +284,9 @@ pub(super) fn accelerometer_at(time_nanos: i64) -> SensorSample {
 }
 
 /// Необработанный гироскоп: те же качания плюс постоянное смещение нуля, затем сама оценка смещения.
-pub(super) fn gyro_uncalibrated_at(time_nanos: i64) -> SensorSample {
+pub(super) fn gyro_uncalibrated_from(calibrated: SensorSample) -> SensorSample {
+    let time_nanos = calibrated.time.as_nanos();
     let bias = [0.003, -0.0015, 0.0007];
-    let calibrated = gyro_at(time_nanos);
     let [x, y, z] = [0, 1, 2].map(|axis| calibrated.values.as_slice()[axis] + bias[axis]);
     uncalibrated(time_nanos, [x, y, z], bias)
 }

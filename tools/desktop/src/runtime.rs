@@ -4,25 +4,34 @@
 //! остановка у них одни, поэтому живут здесь один раз (без дублирования).
 
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use desktop_platform::app::display::DesktopSurfaceKind;
-use desktop_platform::app::launch::{DesktopLaunchError, DesktopLaunchOptions};
+use desktop_platform::app::launch::DesktopLaunchOptions;
 use desktop_platform::vsync::RefreshRate;
 
 use crate::agent_socket::client::SOCKET_FILE_NAME;
 use crate::agent_socket::executor::{CommandExecutor, QuitSignal, WindowControl};
 use crate::agent_socket::latest_link::{LatestLink, LatestLinkError, LinkRetirement};
 use crate::agent_socket::server::{AgentServer, ServerError};
-use crate::cli::RunArgs;
-use crate::host::AppHost;
+use crate::cli::{RunArgs, SceneSelection};
+use crate::host::{AppHost, HostConfig, HostError};
+use crate::simulator::settings::{SettingsError, ToolConfig};
+use replay_camera::device::{PlanError, VirtualDevicePlan};
 
 /// Почему общая часть не запустилась.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     /// Приложение не собралось.
     #[error("запуск приложения: {0}")]
-    Launch(#[from] DesktopLaunchError),
+    Launch(#[from] HostError),
+    /// Конфиг инструмента не читается.
+    #[error(transparent)]
+    ToolConfig(#[from] SettingsError),
+    /// Файл виртуального устройства не читается.
+    #[error(transparent)]
+    Plan(#[from] PlanError),
     /// Сокет агента не создан.
     #[error("сокет агента: {0}")]
     Server(#[from] ServerError),
@@ -68,13 +77,34 @@ pub struct ToolRuntime {
 impl ToolRuntime {
     /// Запускает приложение, сокет и ссылку. Любой сбой откатывает уже сделанное.
     pub fn start(settings: RuntimeSettings) -> Result<Self, RuntimeError> {
-        let host = AppHost::launch(&DesktopLaunchOptions {
-            data_root: settings.args.data_root,
-            config_path: settings.args.config_path,
-            screen_profile_path: settings.args.screen_profile_path,
-            surface: settings.surface,
-            refresh_rate: settings.refresh_rate,
-        })?;
+        let args = settings.args;
+        let plan = match &args.simulator.selection {
+            None => None,
+            Some(SceneSelection::Scene(directory)) => Some(VirtualDevicePlan::single(directory)),
+            Some(SceneSelection::DeviceFile(file)) => Some(VirtualDevicePlan::load(file)?),
+        };
+        let scenes_root = match args.simulator.scenes_root {
+            Some(root) => root,
+            None => {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                ToolConfig::load(&args.tool_config_path)?.scenes_root(home.as_deref())?
+            }
+        };
+        let host = AppHost::launch(
+            HostConfig {
+                launch: DesktopLaunchOptions {
+                    data_root: args.data_root,
+                    config_path: args.config_path,
+                    screen_profile_path: args.screen_profile_path,
+                    surface: settings.surface,
+                    refresh_rate: settings.refresh_rate,
+                    source: None,
+                },
+                scenes_root,
+                repeat: args.simulator.repeat,
+            },
+            plan,
+        )?;
         let quit = QuitSignal::new();
         let executor = Arc::new(CommandExecutor::new(
             Arc::clone(&host),
@@ -88,7 +118,8 @@ impl ToolRuntime {
                 return Err(error.into());
             }
         };
-        let latest = match LatestLink::publish(&host.runs_root, &host.run_dir) {
+        let runs_root = host.run_dir.parent().map(PathBuf::from).unwrap_or_default();
+        let latest = match LatestLink::publish(&runs_root, &host.run_dir) {
             Ok(latest) => latest,
             Err(error) => {
                 server.stop();

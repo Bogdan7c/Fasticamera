@@ -351,6 +351,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-source"
+version = "0.1.0"
+dependencies = [
+ "camera-core",
+ "raw-frame-stream",
+ "shell-contract",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cc"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -548,17 +558,25 @@ name = "desktop-platform"
 version = "0.1.0"
 dependencies = [
  "android-shell",
+ "app-config",
  "camera-android",
+ "camera-contract",
  "camera-core",
+ "camera-source",
  "fasticamera-app",
  "gpu-vulkan",
+ "jpeg-encoder",
+ "look-contract",
  "raw-frame-stream",
+ "raw-series-recorder",
  "render-loop",
  "serde",
  "serde_json",
+ "settings-contract",
  "shell-contract",
  "thiserror 2.0.21",
  "tracing",
+ "video-output",
 ]
 
 [[package]]
@@ -861,6 +879,9 @@ dependencies = [
 name = "fasticamera-desktop"
 version = "0.1.0"
 dependencies = [
+ "camera-android",
+ "camera-contract",
+ "camera-source",
  "desktop-platform",
  "eframe",
  "egui",
@@ -868,12 +889,20 @@ dependencies = [
  "gpu-vulkan",
  "log",
  "png",
+ "raw-frame-stream",
+ "raw-series",
  "raw-window-handle",
+ "render-loop",
+ "replay-camera",
+ "serde",
  "serde_json",
  "shell-contract",
  "thiserror 2.0.21",
  "tracing",
+ "video-contract",
+ "video-stabilization",
  "winit",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1338,6 +1367,12 @@ dependencies = [
  "getrandom",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "js-sys"
@@ -2360,6 +2395,27 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "replay-camera"
+version = "0.1.0"
+dependencies = [
+ "android-shell",
+ "camera-android",
+ "camera-contract",
+ "camera-core",
+ "camera-source",
+ "frame-journal",
+ "libc",
+ "raw-frame-stream",
+ "raw-series",
+ "scene-inputs",
+ "serde",
+ "serde_json",
+ "shell-contract",
+ "thiserror 2.0.21",
+ "tracing",
+]
 
 [[package]]
 name = "rustc-hash"

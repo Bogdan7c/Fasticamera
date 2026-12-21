@@ -279,3 +279,43 @@ fn jpeg_is_still_saved_without_app1_when_the_exif_block_cannot_be_built() {
     );
     assert_eq!(rig.handle.stats().exif_build_failures, 1);
 }
+
+#[test]
+fn heif_without_a_codec_is_saved_as_a_jpeg_under_a_jpeg_name_and_mime() {
+    let rig = Rig::start();
+    rig.heif.remove_codec();
+    rig.admit(1);
+
+    let offer = rig.secure(1, PrimaryFormat::Heif, RawOutput::Skip);
+    // Рендеру предложена память под JPEG, а не поверхность кодера, которого нет.
+    assert!(
+        matches!(
+            offer,
+            PrimaryTargetOffer::Ready {
+                target: PrimaryTarget::Readback,
+                ..
+            }
+        ),
+        "{offer:?}"
+    );
+    rig.send(DevelopEvent::PrimaryReadback {
+        id: StillId(1),
+        image: readback_for(3),
+    });
+
+    assert_eq!(
+        rig.wait_final(1),
+        StillPhase::Saved {
+            id: StillId(1),
+            files: SavedStill {
+                primary: format!("content://fake/{}.JPG", FixedClock::STEM),
+                raw: None,
+            },
+        }
+    );
+    let jpg = rig.store.log.by_extension("JPG").unwrap();
+    assert_eq!(jpg.request.mime_type, "image/jpeg");
+    assert!(jpg.bytes.starts_with(&[0xFF, 0xD8]), "в файле JPEG, а не HEIF");
+    assert!(rig.store.log.by_extension("HEIC").is_none());
+    assert!(rig.heif.opens().is_empty());
+}

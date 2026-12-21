@@ -69,7 +69,7 @@ use crate::white_sources::product_white_sources;
 
 pub use assembled::{AssembledApp, RouterThreadLost};
 pub use error::{AssemblyError, ShellInstallFailure};
-pub use launch::AppLaunch;
+pub use launch::{AppLaunch, LaunchLook};
 pub use platform_parts::{
     CameraPlatform, CameraPlatformParts, CameraPlatformRequest, DisplayPlatform, DualCameraSupport,
     GpuDiagnosticsParts, InstalledShell, PerformanceHintSupport, PlatformParts, PowerJournalSources, SceneCameraPorts,
@@ -92,6 +92,7 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
         launch_config_text,
         app_directory,
         flight_recorder,
+        look: launch_look,
     } = launch;
     let PlatformParts {
         shell: shell_platform,
@@ -100,7 +101,7 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
         performance_hints,
         scenario_output,
     } = platform;
-    let UserState { settings, look } = open_user_state(launch_config, app_directory, &flight_recorder)?;
+    let UserState { settings, look } = open_user_state(launch_config, app_directory, &flight_recorder, launch_look)?;
     // Дальше по сборке живёт конфиг С НАЛОЖЕННЫМИ настройками: рендер, камера и снимок читают его, а не исходный,
     // поэтому стартуют сразу с выбором человека.
     let config = &settings.config;
@@ -275,6 +276,7 @@ fn open_user_state(
     launch_config: &RuntimeConfig,
     app_directory: &AppDirectory,
     flight_recorder: &FlightRecorderLink,
+    launch_look: LaunchLook,
 ) -> Result<UserState, AssemblyError> {
     // Настройки пользователя открываются ПЕРВЫМИ (сессия 16): память белой → `settings.json` (с разовым переносом
     // выбора белого) → стартовые значения получателей.
@@ -298,6 +300,10 @@ fn open_user_state(
         settings.snapshot.settings.look.startup,
         config.look_presets(),
     );
+    // Вид запуска ложится ПОСЛЕ пресета при запуске (иначе тот сбросил бы его) и в файл не пишется.
+    if let LaunchLook::ThisRunOnly(recipe) = launch_look {
+        look.handle.show_for_this_run(recipe)?;
+    }
     Ok(UserState {
         settings,
         look: look.handle,

@@ -22,15 +22,43 @@ raw-frame-stream.workspace = true
 # Камера ПК «нет» (FR115): фабрика бэкенда с отказом, диагностика бэкенда и проба процессора — типы контракта.
 camera-core.workspace = true
 camera-android.workspace = true
+# Шов источника кадров (sim-08): бэкенд камеры, память кадров, датчики, настройки материала и доска пометок.
+camera-source.workspace = true
+# Настройки и белое материала кладутся в свои файлы прогона теми же писателями и разборщиками, что у приложения.
+app-config.workspace = true
+settings-contract.workspace = true
+camera-contract.workspace = true
+look-contract.workspace = true
+# Приёмник записи (sim-08): шкала времени файла — по правилу продукта, свободное место диска — готовым портом.
+video-output.workspace = true
+raw-series-recorder.workspace = true
+# Сжатие JPEG снимка вместо `Bitmap.compress` телефона (sim-08): чистый Rust без зависимостей, без C.
+jpeg-encoder = "0.7.1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Тесты приёмника записи идут через настоящий порт записи продукта: его трейт и типы запроса.
+video-contract.workspace = true
+# Тест приёмника в собранном приложении (`recorder_app.rs`): те же подставные части, что у сквозных тестов
+# `fasticamera-app` (камера движка, кадры GPU, службы оболочки).
+# Подставная камера движка и часы `CLOCK_BOOTTIME` (ими же живут тесты живого источника).
+camera-core = { workspace = true, features = ["fake-backend"] }
+frame-journal.workspace = true
+shell-contract = { workspace = true, features = ["fake-power-source", "fake-scene-sensors"] }
+gpu-vulkan = { workspace = true, features = ["test-support"] }
+isp-vulkan.workspace = true
 # Мышь проверяется настоящими распознавателями жестов экрана (щипок, перетаскивание): тест не верит своему
 # пересказу распознавателя.
 ui-core.workspace = true
+# Декодер только для тестов снимка: цвета, размер и ICC сжатого JPEG проверяются чужой реализацией.
+zune-jpeg = "0.5"
+# Снимок проверяется настоящей службой записи (`photo-output`) с кадром-образцом из её тестов.
+photo-output.workspace = true
+still-contract.workspace = true
+camera-contract = { workspace = true, features = ["fixtures"] }
 
 [lints]
 workspace = true

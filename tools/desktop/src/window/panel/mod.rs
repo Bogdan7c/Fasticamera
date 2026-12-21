@@ -1,13 +1,17 @@
 //! Панель инструмента: второе окно настольной сборки (egui на том же цикле событий, FR113).
 //!
 //! Панель не рисует и не тормозит экран телефона: он рисуется потоком рендера прямо в своё окно. Содержание панели
-//! пока скромное — наполнение приходит в `sim-15` (лупа, виды, замеры), — но она живая и настоящая:
+//! камера симулятора (лупа, виды и замеры придут в `sim-15`):
+//! * список сцен и подмены камер ([`scene_picker`]), воспроизведение ([`playback_bar`]), пометки ([`notices_view`]);
 //! * заголовок, папка прогона и сокет агента, счётчики журнала заглушек, подсказка по клавишам;
 //! * кнопка «Снимок экрана» — тот же снимок, что у агента, уменьшенной картинкой в панели (путь картинки
 //!   сравнения, E67): снимок берётся на отдельном потоке, цикл событий не блокируется;
 //! * окно ввода текста (имя пресета, числа настроек): Enter — готово, Esc — отмена (FR116).
 
+mod notices_view;
+mod playback_bar;
 mod prompt_dialog;
+mod scene_picker;
 mod snapshot_view;
 
 use std::path::PathBuf;
@@ -18,12 +22,13 @@ use desktop_platform::run_journal::JournalSnapshot;
 
 use crate::host::AppHost;
 use prompt_dialog::PromptDialog;
+use scene_picker::ScenePicker;
 use snapshot_view::SnapshotView;
 
 /// Заголовок окна панели.
 pub const PANEL_WINDOW_TITLE: &str = "Fasticamera — панель";
 /// Начальный размер окна панели, логические пиксели (ширина, высота): колонка для картинки снимка 270 px.
-pub const PANEL_INITIAL_SIZE: [f32; 2] = [420.0, 760.0];
+pub const PANEL_INITIAL_SIZE: [f32; 2] = [460.0, 900.0];
 /// Как часто панель обновляется сама, без событий: счётчики журнала и запросы ввода приходят от приложения
 /// асинхронно, и без таймера панель показывала бы устаревшее до первого движения мыши.
 const PANEL_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
@@ -75,6 +80,8 @@ pub struct Panel {
     link: PanelLink,
     snapshot: SnapshotView,
     prompt: PromptDialog,
+    scenes: ScenePicker,
+    playback_error: Option<String>,
 }
 
 impl Panel {
@@ -84,24 +91,36 @@ impl Panel {
             link,
             snapshot: SnapshotView::default(),
             prompt: PromptDialog::default(),
+            scenes: ScenePicker::default(),
+            playback_error: None,
         }
     }
 
     fn show_running(&mut self, ui: &mut egui::Ui, backend: &Arc<PanelBackend>) {
-        ui.label("Папка прогона:");
-        ui.add(
-            egui::Label::new(backend.host.run_dir.display().to_string())
-                .wrap()
-                .selectable(true),
-        );
+        let session = backend.host.session();
+        if let Some(session) = &session {
+            playback_bar::show(ui, &backend.host, session, &mut self.playback_error);
+            ui.separator();
+        }
+        self.scenes.show(ui, &backend.host, session.as_deref());
+        ui.separator();
+        if let Some(session) = &session {
+            notices_view::show(ui, &session.hooks.notices.snapshot());
+            ui.separator();
+            ui.label("Папка прогона:");
+            ui.add(
+                egui::Label::new(session.run_dir.display().to_string())
+                    .wrap()
+                    .selectable(true),
+            );
+            show_journal(ui, &session.journal.snapshot());
+        }
         ui.label("Сокет агента:");
         ui.add(
             egui::Label::new(backend.socket_path.display().to_string())
                 .wrap()
                 .selectable(true),
         );
-        ui.separator();
-        show_journal(ui, &backend.host.journal.snapshot());
         ui.separator();
         self.snapshot.show(ui, backend);
         ui.separator();

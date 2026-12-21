@@ -14,7 +14,7 @@ use frame_journal::record::MuxerTrack;
 use video_output::{QuickTimeMovMuxer, SeekableFdWriter};
 
 use super::audio_pipeline::MovAudioChunk;
-use super::mov_session::MuxLoopFailure;
+use super::mov_failure::MuxLoopFailure;
 use crate::flight_recorder::mux_packets::PacketArrival;
 use crate::flight_recorder::{MuxPacketJournal, WrittenPacket, forced_step_us};
 

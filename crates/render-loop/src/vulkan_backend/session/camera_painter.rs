@@ -160,7 +160,7 @@ impl super::AttachedDisplay {
                     Ok(spec) => spec,
                     Err(outcome) => return outcome,
                 };
-                let (presentation, held_surface) = mode.wrap_window(request.surface);
+                let (presentation, held_surface) = mode.wrap_encoder_surface(request.surface);
                 // Цель строится на служебном потоке (swapchain 4K — сотни миллисекунд): поток рендера в это время
                 // показывает видоискатель. Готовый приёмник устанавливает `poll_encoder_attach` на пробуждении.
                 let context = self.context.clone();

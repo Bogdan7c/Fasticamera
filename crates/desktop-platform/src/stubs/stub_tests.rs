@@ -1,9 +1,11 @@
 //! Тесты заглушек: что получает приложение, какие события приходят в очередь, что остаётся в журнале.
 
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use shell_contract::audio_capture::{AudioCaptureError, AudioCaptureService, AudioCaptureSpec};
+use camera_source::NoticeBoard;
+
+use shell_contract::audio_capture::{AudioCaptureService, AudioCaptureSpec};
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::commands::{
     CommandOutcome, FrameRate, FrameRateOutcome, PlatformCommand, ScreenWake, ShellCommands,
@@ -15,34 +17,24 @@ use shell_contract::haptics::{HapticOutcome, HapticPattern, HapticRecordingMode,
 use shell_contract::motion::{GyroRequest, MotionSource, SensorRate};
 use shell_contract::operator_prompt::{OperatorPrompt, OperatorPromptKind, OperatorPromptService};
 use shell_contract::performance_hint::{HintThreadId, PerformanceHintError, PerformanceHintService};
-use shell_contract::permission::{AudioPermission, CameraPermission};
+use shell_contract::permission::CameraPermission;
 use shell_contract::power::{BatterySampleSource, BatteryStateError, BatteryStateSource, CurrentNowUnit, PowerSource};
 use shell_contract::power::{PowerSamplingPeriod, PowerSamplingRequest};
 use shell_contract::raw_sensor::{RawSensorKind, RawSensorRequest, RawSensorStartError, SceneSensorSource};
-use shell_contract::still_media::{
-    EncodeError, HeifEncodeSettings, HeifEncoderService, JpegCompressor, MediaStoreService, PendingMediaRequest,
-    ShutterSoundService,
-};
+use shell_contract::still_media::ShutterSoundService;
 use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, ThermalSourceError};
 use shell_contract::touch::{PointerId, SurfacePoint, TouchPhase, TouchSample};
-use shell_contract::video_recorder::{
-    ForegroundMicUsage, VideoOutputTarget, VideoRecorderFailure, VideoRecorderService, VideoRecorderSpec,
-};
 
 use super::commands::{DesktopShellCommands, FRAME_RATE_UNSUPPORTED_STATUS, PermissionPolicy, PermissionPolicyHandle};
 use super::diagnostics::DesktopDiagnostics;
 use super::haptics::DesktopHaptics;
-use super::media_store::DesktopMediaStore;
 use super::operator_prompt::DesktopOperatorPrompts;
 use super::performance_hint::DesktopPerformanceHints;
 use super::refusal::{CommandRefusals, PlatformFailureCounter};
 use super::sensors::{DesktopMotion, DesktopSceneSensors};
+use super::silent_audio::{SILENCE_NOTICE_KEY, SilentAudioCapture};
 use super::sound::DesktopShutterSound;
-use super::still_encoders::{
-    DesktopHeifEncoder, DesktopJpegCompressor, HEIF_UNAVAILABLE_REASON, JPEG_UNAVAILABLE_REASON,
-};
 use super::thermal_power::{DesktopPowerSources, DesktopThermal};
-use super::video_recorder::{DesktopAudioCapture, DesktopVideoRecorder, VIDEO_UNAVAILABLE_REASON};
 use crate::event_link::EventLink;
 use crate::run_journal::{JOURNAL_FILE_NAME, RunJournal, StubService};
 use crate::test_support::{ManualClock, TempDir, read_json_lines};
@@ -284,103 +276,36 @@ fn operator_prompt_text_reaches_the_journal() {
 }
 
 #[test]
-fn still_encoders_fail_with_reason_and_record() {
+fn a_source_without_sound_gives_paced_silence_and_says_so() {
     let rig = rig();
-    let photos = TempDir::new("encoders-photos");
-    let store = DesktopMediaStore::new(photos.path().to_owned(), rig.journal.clone());
-    let pending = store
-        .create_pending(&PendingMediaRequest {
-            display_name: "IMG.HEIC".to_owned(),
-            mime_type: "image/heic".to_owned(),
-            relative_path: String::new(),
-            date_taken_millis: 0,
-        })
-        .expect("черновик");
-    let settings = HeifEncodeSettings {
-        width: 4000,
-        height: 3000,
-        rotation_degrees: 0,
-        quality: 90,
-        exif_tiff: None,
-    };
+    let notices = NoticeBoard::default();
+    let audio = SilentAudioCapture::new(rig.journal.clone(), notices.clone());
+    let spec = AudioCaptureSpec::default();
 
-    let heif = DesktopHeifEncoder::new(rig.journal.clone());
-    let jpeg = DesktopJpegCompressor::new(rig.journal.clone());
+    let started = Instant::now();
+    let mut stream = audio.open_stream(&spec).expect("поток тишины");
+    let mut bytes = vec![0xFF; 7];
+    let first = stream.read_chunk(&mut bytes).expect("первый блок");
+    let second = stream.read_chunk(&mut bytes).expect("второй блок");
 
+    // Два блока по 20 мс нельзя получить раньше, чем они «записаны».
     assert!(
-        matches!(heif.open(pending.as_ref(), &settings).err(), Some(EncodeError::Platform(reason)) if reason == HEIF_UNAVAILABLE_REASON)
+        started.elapsed() >= Duration::from_millis(40),
+        "{:?}",
+        started.elapsed()
     );
+    let frames = spec.sample_rate_hz / 50;
+    assert_eq!(first.frames_read, frames);
+    let expected = frames as usize * usize::from(spec.channel_count) * stream.encoding().bytes_per_sample();
+    assert_eq!((first.bytes_read, bytes.len()), (expected, expected));
+    assert!(bytes.iter().all(|&byte| byte == 0), "тишина");
+    assert_eq!(second.timestamp_boottime_ns - first.timestamp_boottime_ns, 20_000_000);
     assert!(
-        matches!(jpeg.compress(&[0; 16], 2, 2, 90), Err(EncodeError::Platform(reason)) if reason == JPEG_UNAVAILABLE_REASON)
-    );
-    assert_eq!(rig.journal.count(StubService::HeifEncoder), 1);
-    assert_eq!(rig.journal.count(StubService::JpegCompressor), 1);
-}
-
-#[test]
-fn video_recorder_says_unavailable_instead_of_staying_silent() {
-    let rig = rig();
-    let recorder = DesktopVideoRecorder::new(rig.refusals.clone());
-    let spec = VideoRecorderSpec {
-        target: VideoOutputTarget::FilePath {
-            path: "/x.mp4".to_owned(),
-        },
-        width: 3840,
-        height: 2160,
-        fps: 60,
-        bitrate_bps: 1,
-        i_frame_interval_s: 1,
-        orientation_hint_degrees: 0,
-        codec: shell_contract::video_recorder::VideoCodecKind::Hevc,
-        color: shell_contract::video_recorder::VideoRecorderColor::default(),
-        audio: shell_contract::video_recorder::VideoAudioTrackSpec::Disabled,
-        packet_journal: Default::default(),
-        packet_journal_backend: Default::default(),
-    };
-
-    let opened = recorder.open(&spec);
-    assert!(
-        matches!(opened.err(), Some(VideoRecorderFailure::EncoderStartFailed { reason }) if reason == VIDEO_UNAVAILABLE_REASON)
-    );
-    assert!(matches!(
-        recorder.available_space_bytes(&spec.target),
-        Err(VideoRecorderFailure::Platform { .. })
-    ));
-    assert!(!recorder.has_audio_permission());
-    assert_eq!(recorder.request_audio_permission(), CommandOutcome::Queued);
-    assert_eq!(
-        recorder.start_foreground_service(ForegroundMicUsage::CameraOnly),
-        CommandOutcome::Queued
-    );
-    assert_eq!(recorder.stop_foreground_service(), CommandOutcome::Queued);
-
-    let events = rig.drain_events();
-    assert!(
-        events
+        notices
+            .snapshot()
             .iter()
-            .any(|event| matches!(event, ShellEvent::AudioPermission(AudioPermission::Denied)))
+            .any(|notice| notice.key.as_str() == SILENCE_NOTICE_KEY)
     );
-    expect_failure_event(&events, PlatformCommand::StartVideoForegroundService);
-    expect_failure_event(&events, PlatformCommand::StopVideoForegroundService);
-    assert_eq!(rig.journal.count(StubService::VideoRecorder), 4);
-    assert!(
-        rig.journal_lines()
-            .iter()
-            .any(|line| line["call"] == "open" && line["detail"] == "3840x2160 @ 60 кадров/с")
-    );
-}
-
-#[test]
-fn audio_capture_refuses_to_open_a_stream() {
-    let rig = rig();
-    let audio = DesktopAudioCapture::new(rig.journal.clone());
-
-    assert!(matches!(
-        audio.open_stream(&AudioCaptureSpec::default()).err(),
-        Some(AudioCaptureError::OpenFailed { .. })
-    ));
-    assert_eq!(audio.query_coexistence(), Default::default());
-    assert_eq!(rig.journal.count(StubService::AudioCapture), 2);
 }
 
 #[test]

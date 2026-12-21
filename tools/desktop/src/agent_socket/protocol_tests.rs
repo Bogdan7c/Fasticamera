@@ -148,3 +148,18 @@ fn replies_render_as_documented_json() {
     assert!(!Reply::failure("x").is_ok());
     assert!(Reply::Done.is_ok());
 }
+
+#[test]
+fn scene_commands_keep_the_rest_of_the_line_as_the_name() {
+    assert_eq!(parse_transport_line("scene list"), Ok(TransportCommand::SceneList));
+    assert_eq!(
+        parse_transport_line("scene open /x/my scene"),
+        Ok(TransportCommand::SceneOpen("/x/my scene".to_owned()))
+    );
+    assert_eq!(parse_transport_line("scene open"), Err(TransportParseError::Scene));
+    assert_eq!(parse_transport_line("scene drop x"), Err(TransportParseError::Scene));
+    assert_eq!(
+        Reply::Report(serde_json::json!({ "lap": 2 })).to_json_line(),
+        r#"{"ok":true,"report":{"lap":2}}"#
+    );
+}

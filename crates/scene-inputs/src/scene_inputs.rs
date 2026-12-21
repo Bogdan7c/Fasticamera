@@ -6,13 +6,12 @@
 
 use std::path::Path;
 
-use raw_series::FrameIndex;
 use raw_series::scene::{
-    AudioLines, CameraDescriptionText, ConfigPart, ConfigText, FrameQuery, SceneAudio, SceneFrame, SceneReadError,
-    SceneReader, SceneSensor, SceneStream, SceneTimeline, SceneWarning, SensorKind, SensorLines, SensorSample,
-    SensorStreamId, SensorWindow, StreamTimeline,
+    AudioLines, CameraDescriptionText, ConfigPart, ConfigText, FrameQuery, SceneAudio, SceneCompletion, SceneFrame,
+    SceneReadError, SceneReader, SceneSensor, SceneStream, SceneTimeline, SceneWarning, SensorKind, SensorLines,
+    SensorSample, SensorStreamId, SensorWindow, StreamTimeline,
 };
-use raw_series::{GyroPolicy, GyroSlice};
+use raw_series::{EnvironmentFacts, FrameIndex, GyroPolicy, GyroSlice, RecordingEnvironment};
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::GravitySample;
 use thiserror::Error;
@@ -53,6 +52,21 @@ impl SceneInputs {
     /// Короткие факты о сцене.
     pub fn brief(&self) -> &SceneBrief {
         &self.brief
+    }
+
+    /// Что за телефон и сборка записали сцену (профили и настройки порт выбирает по этому).
+    pub fn environment(&self) -> &RecordingEnvironment {
+        &self.reader.facts().environment
+    }
+
+    /// Окружение в начале записи: нагрев и свободное место.
+    pub fn start_facts(&self) -> &EnvironmentFacts {
+        &self.reader.facts().start_facts
+    }
+
+    /// Чем кончилась запись: порту это говорит, что дыра в конце — от рекордера, а не от камеры.
+    pub fn completion(&self) -> &SceneCompletion {
+        self.reader.completion()
     }
 
     /// Что журнал сказал о входах.

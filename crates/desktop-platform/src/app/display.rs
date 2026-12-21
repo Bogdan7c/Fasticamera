@@ -6,6 +6,9 @@
 //!
 //! Снимок экрана (E154) берётся у бэкенда: при открытии показа платформа кладёт его порт в общий слот, откуда
 //! его читает управление настольной сборкой ([`super::control::DesktopControl::snapshot`]).
+//!
+//! Там же контекст видеокарты уходит в [`GpuContextSlot`]: по нему источник кадров получает буферы
+//! ([`super::frame_memory`]). Камера стартует после открытия показа, поэтому к первому кадру слот заполнен.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -22,6 +25,7 @@ use render_loop::vulkan_backend::{ScreenSnapshotPort, VulkanBackendConfig, Vulka
 use shell_contract::surface::PlatformWindow;
 
 use super::camera::absent_camera_importer_factory;
+use super::frame_memory::{FrameRegistry, GpuContextSlot, packed_raw_importer_factory};
 
 /// Почему разовых проверок видеокарты и стенда насыщения в настольной сборке нет: у них свои стенды на ПК.
 const GPU_DIAGNOSTICS_ABSENT: &str = "диагностика GPU и стенд насыщения не подключены к настольной сборке";
@@ -52,27 +56,38 @@ impl SnapshotPortSlot {
     }
 }
 
+/// Чем рендер читает кадры камеры.
+#[derive(Clone)]
+pub enum DesktopFrameImport {
+    /// Камеры нет — кадров не будет.
+    NoCamera,
+    /// Кадры источника лежат в буферах видеокарты из этого реестра.
+    Frames(FrameRegistry),
+}
+
 /// Показ платформы ПК.
 pub struct DesktopDisplayPlatform {
     surface_kind: DesktopSurfaceKind,
     snapshots: SnapshotPortSlot,
-    /// Причина, по которой видеокарта не поднялась (`None` — поднялась или ещё не просили).
-    gpu_failure: Arc<Mutex<Option<String>>>,
+    /// Сюда уходит контекст открытого показа или причина, по которой видеокарта не поднялась.
+    gpu: GpuContextSlot,
+    frames: DesktopFrameImport,
 }
 
 impl DesktopDisplayPlatform {
-    /// Показ на поверхности `surface_kind`; порт снимка уйдёт в `snapshots`.
-    pub fn new(surface_kind: DesktopSurfaceKind, snapshots: SnapshotPortSlot) -> Self {
+    /// Показ на поверхности `surface_kind`; порт снимка уйдёт в `snapshots`, контекст видеокарты — в `gpu`.
+    pub fn new(
+        surface_kind: DesktopSurfaceKind,
+        snapshots: SnapshotPortSlot,
+        gpu: GpuContextSlot,
+        frames: DesktopFrameImport,
+    ) -> Self {
         Self {
             surface_kind,
             snapshots,
-            gpu_failure: Arc::default(),
+            gpu,
+            frames,
         }
-    }
-
-    /// Ручка «почему видеокарта не поднялась» — для запуска и тестов.
-    pub fn gpu_failure_slot(&self) -> Arc<Mutex<Option<String>>> {
-        Arc::clone(&self.gpu_failure)
     }
 }
 
@@ -83,7 +98,10 @@ impl DisplayPlatform for DesktopDisplayPlatform {
         frames: ViewfinderFrames,
         white: WhiteLinks,
     ) -> Result<VulkanDisplayBackend, GpuInitError> {
-        let importer = absent_camera_importer_factory();
+        let importer = match &self.frames {
+            DesktopFrameImport::NoCamera => absent_camera_importer_factory(),
+            DesktopFrameImport::Frames(registry) => packed_raw_importer_factory(registry.clone()),
+        };
         let opened = match self.surface_kind {
             DesktopSurfaceKind::WaylandWindow => {
                 VulkanDisplayBackend::new_wayland_camera_preview(config, frames, importer, white)
@@ -93,11 +111,12 @@ impl DisplayPlatform for DesktopDisplayPlatform {
             }
         };
         match &opened {
-            Ok(backend) => self.snapshots.publish(backend.screen_snapshot_port()),
-            // Отказ видеокарты — деградация, а не ошибка сборки (как на телефоне); причина остаётся видна.
-            Err(error) => {
-                *self.gpu_failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+            Ok(backend) => {
+                self.snapshots.publish(backend.screen_snapshot_port());
+                self.gpu.publish(backend.context().clone());
             }
+            // Отказ видеокарты — деградация, а не ошибка сборки (как на телефоне); причина остаётся видна.
+            Err(error) => self.gpu.fail(error.to_string()),
         }
         opened
     }

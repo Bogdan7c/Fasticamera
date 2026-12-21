@@ -4,7 +4,9 @@ use serde::Serialize;
 
 use crate::config::JournalConfig;
 use crate::record::ThermalLevel;
-use crate::recording::{AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, SettingsSnapshot, VideoInfo};
+use crate::recording::{
+    AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, SettingsSnapshot, SimulatorRun, VideoInfo,
+};
 use crate::summary::JournalSummaryGrid;
 
 /// Версия схемы файла. Менять нельзя без решения владельца плана.
@@ -61,6 +63,9 @@ pub(crate) struct Header<'a> {
     pub k: &'static str,
     pub schema: u32,
     pub app: HeaderApp<'a>,
+    /// Прогон симулятора; на телефоне ключа нет (схема не меняется).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simulator: Option<&'a SimulatorRun>,
     pub device: &'a DeviceInfo,
     pub mode: HeaderMode,
     /// Описание видеофайла; только у записи видео (место и порядок ключа у видео прежние).

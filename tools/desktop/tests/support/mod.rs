@@ -9,6 +9,10 @@
     reason = "помощники подключаются разными файлами проверок по частям; в проверках падение — способ сообщить о провале"
 )]
 
+pub mod nested_kwin;
+pub mod picture;
+pub mod scene_app;
+pub mod scenes;
 pub mod video_tap;
 
 use std::path::{Path, PathBuf};
@@ -19,7 +23,7 @@ use desktop_platform::app::display::HeadlessWindow;
 use desktop_platform::storage::DataRoot;
 use fasticamera_desktop::agent_socket::client::send_command;
 use fasticamera_desktop::agent_socket::executor::NoWindow;
-use fasticamera_desktop::cli::{RepoDefaults, RunArgs, RunMode};
+use fasticamera_desktop::cli::{RepoDefaults, RunArgs, RunMode, SimulatorArgs};
 use fasticamera_desktop::png_io::{DecodedPng, read_png};
 use fasticamera_desktop::runtime::{RuntimeSettings, ToolRuntime};
 use fasticamera_desktop::test_dirs::ScratchDir;
@@ -81,6 +85,12 @@ impl InProcessApp {
         self.scratch.path()
     }
 
+    /// Общие части текущего запуска приложения.
+    pub fn session(&self) -> std::sync::Arc<fasticamera_desktop::host::Session> {
+        let runtime = self.runtime.as_ref().expect("приложение запущено");
+        runtime.host.session().expect("приложение не в смене сцены")
+    }
+
     /// Сигнал выхода приложения.
     pub fn quit_requested(&self) -> bool {
         self.runtime.as_ref().is_some_and(|runtime| runtime.quit.is_requested())
@@ -121,13 +131,30 @@ impl Drop for InProcessApp {
 /// (иначе это провал с причиной).
 pub fn start_headless_app(label: &str) -> Option<InProcessApp> {
     let scratch = ScratchDir::new(label).expect("временная папка");
+    start_headless_with(scratch, SimulatorArgs::default())
+}
+
+/// То же с камерой симулятора; `scratch` — папка данных (в ней проверка заранее кладёт сцены).
+pub fn start_headless_with(scratch: ScratchDir, simulator: SimulatorArgs) -> Option<InProcessApp> {
+    let config_path = RepoDefaults::from_build_location().config_path;
+    start_headless_configured(scratch, simulator, config_path)
+}
+
+/// То же со своим конфигом запуска (например, с включённым «чёрным ящиком»).
+pub fn start_headless_configured(
+    scratch: ScratchDir,
+    simulator: SimulatorArgs,
+    config_path: PathBuf,
+) -> Option<InProcessApp> {
     let defaults = RepoDefaults::from_build_location();
     let runtime = ToolRuntime::start(RuntimeSettings {
         args: RunArgs {
             mode: RunMode::Headless,
             data_root: DataRoot::Explicit(scratch.path().to_path_buf()),
-            config_path: defaults.config_path,
+            config_path,
             screen_profile_path: defaults.screen_profile_path,
+            tool_config_path: defaults.tool_config_path,
+            simulator,
         },
         surface: desktop_platform::app::display::DesktopSurfaceKind::Headless,
         refresh_rate: desktop_platform::vsync::RefreshRate::from_millihertz(TEST_REFRESH_MILLIHERTZ)
@@ -137,7 +164,6 @@ pub fn start_headless_app(label: &str) -> Option<InProcessApp> {
     .expect("приложение запускается");
     runtime
         .host
-        .control
         .show_screen(Box::new(HeadlessWindow))
         .expect("экран показан");
     let app = InProcessApp {

@@ -16,12 +16,18 @@
 //! text-cancel                   отмена окна ввода
 //! permission granted|denied     разрешение камеры для следующего запроса
 //! journal                       счётчики обращений к заглушкам
+//! notices                       пометки источника кадров
+//! playback                      где воспроизведение материала
+//! restart                       играть материал сначала
+//! repeat on|off                 повторять ли материал в конце
+//! scenario ИМЯ                  сценарий приложения: ответ — итог и стадии
 //! wait MS                       пауза
 //! quit                          закончить сеанс агента
 //! ```
 
 use std::time::Duration;
 
+use camera_source::EndOfMaterial;
 use shell_contract::orientation::DeviceOrientation;
 use shell_contract::touch::SurfacePoint;
 
@@ -78,6 +84,16 @@ pub enum AgentCommand {
     Permission(PermissionPolicy),
     /// Счётчики журнала заглушек.
     Journal,
+    /// Пометки источника.
+    Notices,
+    /// Где воспроизведение.
+    Playback,
+    /// Играть материал сначала.
+    Restart,
+    /// Что делать в конце материала.
+    Repeat(EndOfMaterial),
+    /// Наблюдающий сценарий приложения по имени.
+    Scenario(String),
     /// Пауза.
     Wait(Duration),
     /// Конец сеанса.
@@ -191,6 +207,21 @@ impl AgentCommand {
                 }
             }
             "journal" => no_args("journal", &args).map(|()| Self::Journal),
+            "notices" => no_args("notices", &args).map(|()| Self::Notices),
+            "playback" => no_args("playback", &args).map(|()| Self::Playback),
+            "restart" => no_args("restart", &args).map(|()| Self::Restart),
+            "repeat" => {
+                let [mode] = exact::<1>("repeat", "repeat on|off", &args)?;
+                match mode {
+                    "on" => Ok(Self::Repeat(EndOfMaterial::Repeat)),
+                    "off" => Ok(Self::Repeat(EndOfMaterial::HoldLastFrame)),
+                    other => Err(argument("repeat", other, "ждём on или off")),
+                }
+            }
+            "scenario" => {
+                let [name] = exact::<1>("scenario", "scenario ИМЯ", &args)?;
+                Ok(Self::Scenario(name.to_owned()))
+            }
             "wait" => {
                 let [duration] = exact::<1>("wait", "wait MS", &args)?;
                 Ok(Self::Wait(millis("wait", duration)?))

@@ -4,6 +4,8 @@
 //! добавляет к ним вещи, которых у приложения нет:
 //! * `snapshot ПУТЬ.png` — снимок в указанный файл (путь — остаток строки как есть, он отрезается ДО разбора
 //!   команды: приложение о файлах ничего не знает); без пути снимок кладётся в папку прогона;
+//! * `scene list` / `scene open ИМЯ|ПУТЬ` — сцены камеры симулятора: список и открытие (приложение
+//!   перезапускается, ответ приходит, когда оно готово);
 //! * `window-size Ш В` — окно экрана телефона просят принять размер не больше Ш×В физических пикселей; окно
 //!   подгоняет его под пропорции телефона и отвечает тем, что вышло (только в режиме окна);
 //! * `background` / `foreground` — приложение уходит в фон (экран убирается с поверхности окна, как при
@@ -18,6 +20,7 @@
 //! {"ok":true,"journal":{"total":0,"write_failures":0,"services":{"haptics":0,…}}}
 //! {"ok":true,"window":{"width":441,"height":984}}      (ответ на window-size: размер окна после подгонки)
 //! {"ok":true,"screen":"background","changed":true}    (ответ на background/foreground: где экран теперь)
+//! {"ok":true,"report":…}                             (сцены, пометки, воспроизведение, сценарий)
 //! {"ok":false,"error":"…"}
 //! ```
 
@@ -29,6 +32,8 @@ use serde_json::{Value, json};
 
 /// Слово команды снимка.
 const SNAPSHOT_WORD: &str = "snapshot";
+/// Слово команд сцен.
+const SCENE_WORD: &str = "scene";
 /// Слово команды размера окна.
 const WINDOW_SIZE_WORD: &str = "window-size";
 /// Наибольшая сторона окна, которую принимает команда: защита от опечатки «window-size 99999999 1».
@@ -99,6 +104,10 @@ pub enum TransportCommand {
     WindowSize(WindowSizeRequest),
     /// Уход экрана в фон или возврат.
     Screen(ScreenSide),
+    /// Список сцен.
+    SceneList,
+    /// Открыть сцену по имени или пути.
+    SceneOpen(String),
 }
 
 /// Строка не разобрана.
@@ -107,6 +116,9 @@ pub enum TransportParseError {
     /// Ошибка разбора команды приложения.
     #[error(transparent)]
     Command(#[from] CommandParseError),
+    /// Команда `scene` задана неверно.
+    #[error("scene ждёт: scene list | scene open ИМЯ|ПУТЬ")]
+    Scene,
     /// Размер окна задан неверно.
     #[error("window-size ждёт два целых числа от 1 до {MAX_WINDOW_SIDE_PX}: window-size ШИРИНА ВЫСОТА")]
     WindowSize,
@@ -132,6 +144,9 @@ pub fn parse_transport_line(line: &str) -> Result<TransportCommand, TransportPar
     if trimmed.split_whitespace().next() == Some(WINDOW_SIZE_WORD) {
         return parse_window_size(trimmed).map(TransportCommand::WindowSize);
     }
+    if trimmed.split_whitespace().next() == Some(SCENE_WORD) {
+        return parse_scene(trimmed);
+    }
     // Слова фона — без аргументов: «background 5» не молчаливо принимается, а уходит в разбор агента и отвергается.
     match trimmed {
         BACKGROUND_WORD => return Ok(TransportCommand::Screen(ScreenSide::Background)),
@@ -142,6 +157,17 @@ pub fn parse_transport_line(line: &str) -> Result<TransportCommand, TransportPar
         command: AgentCommand::parse(trimmed)?,
         snapshot_path: None,
     })
+}
+
+/// `scene list` или `scene open ОСТАТОК` (остаток строки — имя или путь как есть, с пробелами).
+fn parse_scene(line: &str) -> Result<TransportCommand, TransportParseError> {
+    let rest = line.strip_prefix(SCENE_WORD).map(str::trim).unwrap_or_default();
+    let (action, argument) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    match (action, argument.trim()) {
+        ("list", "") => Ok(TransportCommand::SceneList),
+        ("open", name) if !name.is_empty() => Ok(TransportCommand::SceneOpen(name.to_owned())),
+        _ => Err(TransportParseError::Scene),
+    }
 }
 
 fn parse_window_size(line: &str) -> Result<WindowSizeRequest, TransportParseError> {
@@ -181,6 +207,8 @@ pub enum Reply {
     Window(WindowSizeRequest),
     /// Экран ушёл в фон или вернулся (или уже был там).
     Screen(ScreenOutcome),
+    /// Отчёт: сцены, пометки, воспроизведение, сценарий.
+    Report(Value),
     /// Не выполнено, с причиной.
     Failure(String),
 }
@@ -252,6 +280,7 @@ impl Reply {
                 "screen": outcome.side.word(),
                 "changed": outcome.transition == ScreenTransition::Changed,
             }),
+            Self::Report(report) => json!({ "ok": true, "report": report }),
             Self::Failure(reason) => json!({ "ok": false, "error": reason }),
         };
         value.to_string()

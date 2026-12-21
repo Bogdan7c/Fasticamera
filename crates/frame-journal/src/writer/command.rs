@@ -5,7 +5,7 @@ use std::sync::mpsc::SyncSender;
 
 use crate::layer::{LayerSet, WarpGridDetail};
 use crate::outcome::{JournalFailure, RecordingSummary};
-use crate::recording::JournalStartDetails;
+use crate::recording::{JournalStartDetails, SimulatorRun};
 use crate::summary::JournalSummaryGrid;
 
 /// Команда потоку записи. Перед выполнением любой команды поток вычерпывает очередь записей: всё, что
@@ -23,6 +23,8 @@ pub(crate) struct BeginRequest {
     pub start: JournalStartDetails,
     /// Ревизия сборки приложения (`header.app.revision`); нет — приложение собрано без неё.
     pub build_revision: Option<String>,
+    /// Прогон симулятора (`header.simulator`); нет — обычный запуск.
+    pub simulator: Option<SimulatorRun>,
     pub layers: LayerSet,
     /// Сетка зон сводок, зафиксированная на эту запись (идёт в заголовок).
     pub summary_grid: JournalSummaryGrid,

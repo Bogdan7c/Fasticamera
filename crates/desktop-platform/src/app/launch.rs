@@ -1,6 +1,9 @@
 //! Запуск настольной сборки: то, что на телефоне делает вход JNI `initialize` + Activity, — папки, конфиг,
 //! журнал, части платформы ПК — и сборка ТОЙ ЖЕ функцией `assemble_app`, что на телефоне (E147, E155).
 //!
+//! С источником кадров (`sim-08`) приложение получает его камеру, датчики, нагрев и звук, устройство и настройки
+//! материала ([`super::source_settings`]). Что это за источник, запуск не знает: только [`CameraSource`].
+//!
 //! Запуск не ставит одиночек процесса (подписчик логов, перехватчик паник): это решает тот, кто владеет
 //! процессом (инструмент `tools/desktop`). Поэтому в одном тестовом процессе можно собрать несколько приложений.
 
@@ -9,33 +12,42 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use fasticamera::app_assembly::{AppLaunch, AssembledApp, PerformanceHintSupport, PlatformParts, assemble_app};
+use camera_source::{CameraSource, Notice, NoticeBoard, PlaybackTransport, SourceServices};
+use fasticamera::app_assembly::{AppLaunch, PerformanceHintSupport, PlatformParts, assemble_app};
 use fasticamera::app_directory::AppDirectory;
-use fasticamera::event_router::LogcatScenarioOutput;
-use fasticamera::flight_recorder::{FlightRecorder, RecorderIdentity};
+use fasticamera::flight_recorder::{FlightRecorder, RecorderIdentity, SimulatorRun};
 use shell_contract::event_queue::{ShellQueueConfig, shell_event_channel};
 
-use super::camera::DesktopCameraPlatform;
-use super::config::{DesktopConfigError, load_desktop_config};
+use super::agent_hooks::AgentHooks;
+use super::camera::{DesktopCameraFeed, DesktopCameraPlatform};
+use super::config::{ConfigOverrides, DesktopConfigError, SourceExposure, load_desktop_config};
 use super::control::{ControlParts, DesktopControl};
-use super::display::{DesktopDisplayPlatform, DesktopSurfaceKind, SnapshotPortSlot};
+use super::display::{DesktopDisplayPlatform, DesktopFrameImport, DesktopSurfaceKind, SnapshotPortSlot};
+use super::frame_memory::{FrameRegistry, GpuContextSlot, GpuFrameMemory};
 use super::prompts::PromptBoard;
+use super::scenarios::{DesktopScenarioOutput, ScenarioRecord, ScenarioRunner, SharedApp};
 use super::shell::DesktopShellPlatform;
+use super::source_events::DesktopSourceEvents;
+use super::source_settings::{SourceProfile, SourceSettingsError, prepare_source_profile};
 use super::system_clock::SystemMonotonicClock;
 use crate::clock::MonotonicClock;
 use crate::event_link::EventLink;
-use crate::run_journal::{JournalError, RunJournal};
+use crate::run_journal::{JournalError, RunJournal, StubOutcome, StubService};
 use crate::screen_profile::{PhoneScreenProfile, ScreenProfileError};
 use crate::storage::{DataRoot, DesktopDirectories, StorageError};
 use crate::stubs::commands::{PermissionPolicy, PermissionPolicyHandle};
 use crate::stubs::diagnostics::DesktopDiagnostics;
 use crate::stubs::performance_hint::DesktopPerformanceHints;
 use crate::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
+use crate::stubs::video_recorder::{DesktopVideoRecorder, RecordingLog};
 use crate::text_input::text_input_channel;
 use crate::vsync::{DesktopVsync, RefreshRate, VsyncConfig, VsyncMode};
 
+/// Ревизия настольной сборки для заголовка «чёрного ящика» (`build.rs`).
+pub const BUILD_REVISION: &str = env!("FASTICAMERA_DESKTOP_REVISION");
+
 /// С чем запускается настольная сборка.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DesktopLaunchOptions {
     /// Где лежат данные настольной сборки (E158).
     pub data_root: DataRoot,
@@ -47,6 +59,22 @@ pub struct DesktopLaunchOptions {
     pub surface: DesktopSurfaceKind,
     /// Частота монитора (для такта экрана).
     pub refresh_rate: RefreshRate,
+    /// Источник кадров; `None` — камеры нет.
+    pub source: Option<Arc<dyn CameraSource>>,
+}
+
+impl std::fmt::Debug for DesktopLaunchOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DesktopLaunchOptions")
+            .field("data_root", &self.data_root)
+            .field("config_path", &self.config_path)
+            .field("screen_profile_path", &self.screen_profile_path)
+            .field("surface", &self.surface)
+            .field("refresh_rate", &self.refresh_rate)
+            .field("source", &self.source.as_ref().map(|source| source.describe()))
+            .finish()
+    }
 }
 
 /// Почему запуск не удался.
@@ -72,6 +100,9 @@ pub enum DesktopLaunchError {
         /// Причина.
         reason: String,
     },
+    /// Настройки материала не записались в свои файлы.
+    #[error(transparent)]
+    SourceSettings(#[from] SourceSettingsError),
     /// Очередь событий не создалась.
     #[error("очередь событий оболочки: {0}")]
     EventQueue(String),
@@ -103,9 +134,15 @@ pub struct DesktopApp {
     pub run_dir: PathBuf,
     /// Журнал прогона.
     pub journal: RunJournal,
-    /// Причина, по которой видеокарта не поднялась (`None` — поднялась или показ ещё не открыт).
-    gpu_failure: Arc<Mutex<Option<String>>>,
-    app: Option<AssembledApp>,
+    /// Видеокарта показа.
+    gpu: GpuContextSlot,
+    /// Приложение; сценарии агента берут его отсюда.
+    app: SharedApp,
+    scenarios: ScenarioRunner,
+    source: Option<Arc<dyn CameraSource>>,
+    /// Доска пометок источника (без источника — своя: туда пишут службы ПК).
+    notices: NoticeBoard,
+    recordings: RecordingLog,
     /// Владелец жизни «чёрного ящика»: без него журнал перестанет писать.
     _flight_recorder: FlightRecorder,
 }
@@ -113,14 +150,48 @@ pub struct DesktopApp {
 impl DesktopApp {
     /// Почему видеокарта не поднялась.
     pub fn gpu_failure(&self) -> Option<String> {
-        self.gpu_failure.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.gpu.failure()
+    }
+
+    /// Источник кадров этого запуска.
+    pub fn source(&self) -> Option<&Arc<dyn CameraSource>> {
+        self.source.as_ref()
+    }
+
+    /// Доска пометок: чего источник и службы ПК не исполнили.
+    pub fn notices(&self) -> NoticeBoard {
+        self.notices.clone()
+    }
+
+    /// Управление воспроизведением; `None` — источника нет или он живой.
+    pub fn transport(&self) -> Option<Arc<dyn PlaybackTransport>> {
+        self.source.as_ref().and_then(|source| source.transport())
+    }
+
+    /// Отчёты приёмника записи.
+    pub fn recordings(&self) -> RecordingLog {
+        self.recordings.clone()
+    }
+
+    /// Всё, что нужно сеансу агента сверх мыши и снимка.
+    pub fn agent_hooks(&self) -> AgentHooks {
+        AgentHooks {
+            notices: self.notices.clone(),
+            transport: self.transport(),
+            scenarios: self.scenarios.clone(),
+        }
     }
 
     /// Останавливает приложение, как закрытие Activity: очередь событий закрывается, маршрутизатор дочитывает её
     /// и отпускает рендер, камеру и экран. Экран убирать до этого (`DesktopControl::withdraw_screen`).
-    pub fn shut_down(mut self, timeout: Duration) -> Result<(), DesktopShutdownError> {
+    pub fn shut_down(self, timeout: Duration) -> Result<(), DesktopShutdownError> {
+        for notice in self.notices.snapshot() {
+            record_notice(&self.journal, "notice_at_exit", &notice);
+        }
         self.control.close_events();
-        let Some(app) = self.app.take() else { return Ok(()) };
+        let Some(app) = self.app.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+            return Ok(());
+        };
         // Ожидание на своём потоке: зависший маршрутизатор не должен повесить вызывающего навсегда.
         let (done_sender, done_receiver) = mpsc::channel();
         let waiter = std::thread::spawn(move || {
@@ -140,20 +211,48 @@ impl DesktopApp {
     }
 }
 
-/// Собирает и запускает настольную сборку. Экрана ещё нет: его показывает окно (`DesktopControl::show_screen`).
+/// Собирает и запускает настольную сборку в новой папке прогона. Экрана ещё нет: его показывает окно
+/// (`DesktopControl::show_screen`).
 pub fn launch_desktop_app(options: &DesktopLaunchOptions) -> Result<DesktopApp, DesktopLaunchError> {
+    let run_dir = DesktopDirectories::prepare(&options.data_root)?.create_run_dir()?;
+    launch_desktop_app_in(options, run_dir)
+}
+
+/// [`launch_desktop_app`] в готовой папке прогона `run_dir`: она нужна тому, кто создаёт источник кадров ДО запуска
+/// и кладёт туда его журнал. Папку заводит [`DesktopDirectories::create_run_dir`] над тем же `data_root`.
+pub fn launch_desktop_app_in(
+    options: &DesktopLaunchOptions,
+    run_dir: PathBuf,
+) -> Result<DesktopApp, DesktopLaunchError> {
     let directories = DesktopDirectories::prepare(&options.data_root)?;
-    let run_dir = directories.create_run_dir()?;
     let clock: Arc<dyn MonotonicClock> = Arc::new(SystemMonotonicClock::default());
     let journal = RunJournal::open(&run_dir, Arc::clone(&clock))?;
-    let config = load_desktop_config(&options.config_path, &directories.journals_dir)?;
-    let profile = PhoneScreenProfile::load(&options.screen_profile_path)?;
+    let source = options.source.clone();
+    let notices = source.as_ref().map(|source| source.notices()).unwrap_or_default();
+    let mut profile = source_profile(options, &directories, source.as_deref(), &journal)?;
+    // Перематываемый источник — запись: её экспозиция уже в кадрах.
+    if source.as_ref().is_some_and(|source| source.transport().is_some()) {
+        profile.overrides.exposure = SourceExposure::Recorded;
+    }
+    for notice in &profile.notices {
+        record_notice(&journal, "notice", notice);
+        notices.raise(notice.clone());
+    }
+    let config = load_desktop_config(&options.config_path, &directories.journals_dir, &profile.overrides)?;
+    let screen = PhoneScreenProfile::load(&options.screen_profile_path)?;
     let app_directory = app_directory(&directories.app_dir)?;
     // «Чёрный ящик» создаётся так же, как на телефоне при `initialize`: по секции конфига, с подписью устройства.
-    let flight_recorder = FlightRecorder::start(
-        config.runtime.flight_recorder(),
-        RecorderIdentity::from_config(&config.runtime),
-    );
+    let mut identity = RecorderIdentity::from_config(&config.runtime);
+    identity.build_revision.get_or_insert_with(|| BUILD_REVISION.to_owned());
+    identity.simulator = source.as_ref().map(|source| {
+        let description = source.describe();
+        SimulatorRun {
+            source: description.kind.to_owned(),
+            scene: description.title,
+            details: description.details,
+        }
+    });
+    let flight_recorder = FlightRecorder::start(config.runtime.flight_recorder(), identity);
     let (events_sender, events_receiver) = shell_event_channel(ShellQueueConfig::default())
         .map_err(|error| DesktopLaunchError::EventQueue(error.to_string()))?;
     // Единственный отправитель очереди живёт в связи: её отзыв при остановке закрывает очередь для всех.
@@ -169,9 +268,15 @@ pub fn launch_desktop_app(options: &DesktopLaunchOptions) -> Result<DesktopApp, 
         Arc::clone(&clock),
     ));
     let (text_input, text_tool) = text_input_channel(journal.clone(), events.clone());
+    let services = source.as_ref().map(|source| source.services()).unwrap_or_default();
+    let video_recorder = Arc::new(video_recorder(&refusals, &notices, &services, &directories));
+    let recordings = video_recorder.recording_log();
+    let gpu = GpuContextSlot::default();
+    let (camera_feed, frame_import) = camera_of(source.clone(), &gpu);
     let snapshots = SnapshotPortSlot::default();
-    let display = DesktopDisplayPlatform::new(options.surface, snapshots.clone());
-    let gpu_failure = display.gpu_failure_slot();
+    let display = DesktopDisplayPlatform::new(options.surface, snapshots.clone(), gpu.clone(), frame_import);
+    let scenario_record = Arc::new(ScenarioRecord::default());
+    let thermal = services.thermal.clone();
     let parts = PlatformParts {
         shell: Box::new(DesktopShellPlatform {
             events: events_receiver,
@@ -181,12 +286,15 @@ pub fn launch_desktop_app(options: &DesktopLaunchOptions) -> Result<DesktopApp, 
             text_input: Arc::new(text_input),
             diagnostics: Arc::new(DesktopDiagnostics::new(events.clone(), failures)),
             photos_dir: directories.photos_dir.clone(),
+            video_recorder,
+            source_services: services,
+            notices: notices.clone(),
         }),
         display: Box::new(display),
-        camera: Box::new(DesktopCameraPlatform::new(journal.clone())),
+        camera: Box::new(DesktopCameraPlatform::new(journal.clone(), camera_feed)),
         performance_hints: PerformanceHintSupport::Platform(Arc::new(DesktopPerformanceHints::new(journal.clone()))),
-        // Строки сценариев — в журнал процесса (на ПК подписчик пишет в stderr), как на телефоне в logcat.
-        scenario_output: Box::new(LogcatScenarioOutput::default()),
+        // Строки сценариев — в журнал процесса (на ПК подписчик пишет в stderr) и агенту.
+        scenario_output: Box::new(DesktopScenarioOutput::new(Arc::clone(&scenario_record))),
     };
     let app = assemble_app(
         AppLaunch {
@@ -194,29 +302,118 @@ pub fn launch_desktop_app(options: &DesktopLaunchOptions) -> Result<DesktopApp, 
             launch_config_text: Some(&config.text),
             app_directory: &app_directory,
             flight_recorder: flight_recorder.link().clone(),
+            look: profile.look,
         },
         parts,
     )
     .map_err(|error| DesktopLaunchError::Assembly(error.to_string()))?;
+    // События материала — после сборки: теперь их есть кому принять.
+    if let Some(source) = &source {
+        source.start_events(Arc::new(DesktopSourceEvents::new(
+            events.clone(),
+            thermal,
+            journal.clone(),
+        )));
+    }
     let control = Arc::new(DesktopControl::new(ControlParts {
         events,
-        profile,
+        profile: screen,
         clock,
         permission,
         snapshots,
         text_answers: text_tool.answers,
         vsync: vsync.feed(),
     }));
+    let app: SharedApp = Arc::new(Mutex::new(Some(app)));
     Ok(DesktopApp {
         control,
         prompts: PromptBoard::new(text_tool.prompts),
         directories,
         run_dir,
         journal,
-        gpu_failure,
-        app: Some(app),
+        gpu,
+        scenarios: ScenarioRunner::new(Arc::clone(&app), scenario_record),
+        app,
+        source,
+        notices,
+        recordings,
         _flight_recorder: flight_recorder,
     })
+}
+
+/// Устройство и настройки материала: что переопределить в запуске. Заодно журнал прогона узнаёт, что за источник.
+fn source_profile(
+    options: &DesktopLaunchOptions,
+    directories: &DesktopDirectories,
+    source: Option<&dyn CameraSource>,
+    journal: &RunJournal,
+) -> Result<SourceProfile, DesktopLaunchError> {
+    let Some(source) = source else {
+        return Ok(SourceProfile::default());
+    };
+    let description = source.describe();
+    journal.record(
+        StubService::Source,
+        "describe",
+        &format!(
+            "{} {}: {}",
+            description.kind,
+            description.title,
+            description.details.join("; ")
+        ),
+        StubOutcome::Done,
+    );
+    // Настройки ПК читаются по конфигу БЕЗ переопределений: с ними сравнивается материал.
+    let pc = load_desktop_config(
+        &options.config_path,
+        &directories.journals_dir,
+        &ConfigOverrides::default(),
+    )?;
+    Ok(prepare_source_profile(
+        &pc.runtime,
+        &directories.app_dir,
+        source.device(),
+        source.settings().as_ref(),
+    )?)
+}
+
+/// Камера и чтение её кадров: от источника или «камеры нет».
+fn camera_of(source: Option<Arc<dyn CameraSource>>, gpu: &GpuContextSlot) -> (DesktopCameraFeed, DesktopFrameImport) {
+    let Some(source) = source else {
+        return (DesktopCameraFeed::Absent, DesktopFrameImport::NoCamera);
+    };
+    let registry = FrameRegistry::default();
+    let memory = Arc::new(GpuFrameMemory::new(gpu.clone(), registry.clone()));
+    (
+        DesktopCameraFeed::Source { source, memory },
+        DesktopFrameImport::Frames(registry),
+    )
+}
+
+/// Приёмник записи: пометки — на доску источника, микрофон — только если звук даёт источник.
+fn video_recorder(
+    refusals: &CommandRefusals,
+    notices: &NoticeBoard,
+    services: &SourceServices,
+    directories: &DesktopDirectories,
+) -> DesktopVideoRecorder {
+    let recorder = DesktopVideoRecorder::new(refusals.clone())
+        .with_notices(notices.clone())
+        .with_storage_directory(directories.app_dir.clone());
+    match services.audio {
+        Some(_) => recorder.with_microphone(),
+        None => recorder,
+    }
+}
+
+/// Пометка строкой журнала прогона.
+fn record_notice(journal: &RunJournal, call: &str, notice: &Notice) {
+    journal.record(
+        StubService::Source,
+        call,
+        &format!("[{}] {}: {}", notice.kind.name(), notice.key.as_str(), notice.text),
+        StubOutcome::Done,
+    );
 }
 
 /// Окно — такт от композитора с запасным метрономом; без экрана — только метроном (E152).

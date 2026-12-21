@@ -143,10 +143,10 @@ impl<'a> WindowApp<'a> {
     fn stop_runtime(&mut self, runtime: ToolRuntime) {
         self.panel_link.disconnect();
         let run_dir = runtime.host.run_dir.clone();
-        let journal = runtime.host.journal.clone();
+        let host = Arc::clone(&runtime.host);
         let stop_problems = runtime.stop();
         // Итог — после остановки: приложение пишет записи и уходя (экран снова может гаснуть и т. п.).
-        let journal_total = journal.snapshot().total();
+        let journal_total = host.journal_total();
         self.summary = Some(RunSummary {
             run_dir,
             journal_total,
@@ -163,6 +163,8 @@ impl<'a> WindowApp<'a> {
             }
             return;
         };
+        // Сменили сцену — новое приложение ждёт, пока окно покажет ему экран.
+        running.camera.sync_with_host();
         for request in pending {
             request.run(&mut running.camera);
         }

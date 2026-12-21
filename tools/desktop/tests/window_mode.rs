@@ -33,18 +33,14 @@ use desktop_platform::storage::DataRoot;
 use fasticamera_desktop::agent_socket::client::{resolve_socket, send_command};
 use fasticamera_desktop::png_io::{DecodedPng, read_png};
 use fasticamera_desktop::test_dirs::ScratchDir;
+use support::nested_kwin::{NestedKwin, SKIP_WINDOW_ENV, tail_of};
+use support::scenes::write_scene;
 use support::video_tap::{VIDEO_LABEL, assert_video_controls_absent, assert_video_mode_reached};
 use support::{
     FIRST_FRAME_DEADLINE, GPU_FAILURE_MARK, SKIP_GPU_ENV, gpu_skip_allowed, gpu_turn, max_channel_difference,
     poll_until, snapshot_at_rest, start_headless_app,
 };
 
-/// Переменная осознанного пропуска оконных проверок (нет вложенного KWin).
-const SKIP_WINDOW_ENV: &str = "FASTICAMERA_SKIP_WINDOW_TESTS";
-/// Размер экрана вложенного KWin: как монитор владельца.
-const NESTED_OUTPUT_SIZE: (u32, u32) = (1920, 1080);
-/// Сколько ждём сокет Wayland вложенного KWin.
-const KWIN_READY_DEADLINE: Duration = Duration::from_secs(30);
 /// Сколько ждём штатного выхода инструмента после `quit`.
 const EXIT_DEADLINE: Duration = Duration::from_secs(60);
 /// Допуск различия каналов «окно против без окна»: оба кадра рисует один рендер в одном формате, но порядок
@@ -56,75 +52,6 @@ const PHONE_ASPECT: f64 = 1080.0 / 2412.0;
 /// Допуск пропорций окна после подгонки: округление до пикселя.
 const ASPECT_TOLERANCE: f64 = 0.01;
 const PHONE_SIZE: (u32, u32) = (1080, 2412);
-
-/// Вложенный композитор. Убирается по PID (`Child::kill` + `wait`), без `pkill -f`.
-struct NestedKwin {
-    child: Child,
-    socket_name: String,
-    runtime_dir: PathBuf,
-}
-
-impl NestedKwin {
-    fn start(log_path: &Path, label: &str) -> Result<Self, String> {
-        let runtime_dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR не задан")?);
-        let socket_name = format!("fcd-kwin-{label}-{}", std::process::id());
-        let log = File::create(log_path).map_err(|error| format!("журнал KWin {}: {error}", log_path.display()))?;
-        let log_for_stderr = log.try_clone().map_err(|error| format!("журнал KWin: {error}"))?;
-        // `kwin_wayland` берётся из PATH: там лежит обёртка, которая изолирует `--virtual` от рабочей сессии
-        // (своя шина D-Bus и временные каталоги). Без неё запуск зацепил бы сочетания клавиш настоящего KWin.
-        let child = Command::new("kwin_wayland")
-            .args(["--virtual", "--socket", &socket_name])
-            .args(["--width", &NESTED_OUTPUT_SIZE.0.to_string()])
-            .args(["--height", &NESTED_OUTPUT_SIZE.1.to_string()])
-            .stdin(Stdio::null())
-            .stdout(log)
-            .stderr(log_for_stderr)
-            .spawn()
-            .map_err(|error| format!("kwin_wayland не запускается: {error} (нет в PATH?)"))?;
-        let kwin = Self {
-            child,
-            socket_name,
-            runtime_dir,
-        };
-        let ready = poll_until(KWIN_READY_DEADLINE, Duration::from_millis(100), || {
-            kwin.socket_path().exists().then_some(())
-        });
-        if ready.is_none() {
-            return Err(format!(
-                "вложенный KWin не создал сокет {} за {KWIN_READY_DEADLINE:?}: {}",
-                kwin.socket_path().display(),
-                tail_of(log_path)
-            ));
-        }
-        Ok(kwin)
-    }
-
-    fn socket_path(&self) -> PathBuf {
-        self.runtime_dir.join(&self.socket_name)
-    }
-}
-
-impl Drop for NestedKwin {
-    fn drop(&mut self) {
-        // По PID: убиваем ровно тот процесс, который запустили.
-        if let Err(error) = self.child.kill() {
-            eprintln!("вложенный KWin не убит (уже вышел?): {error}");
-        }
-        if let Err(error) = self.child.wait() {
-            eprintln!("вложенный KWin не дождались: {error}");
-        }
-        for leftover in [
-            self.socket_path(),
-            self.runtime_dir.join(format!("{}.lock", self.socket_name)),
-        ] {
-            match std::fs::remove_file(&leftover) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => eprintln!("остаток KWin {} не удалён: {error}", leftover.display()),
-            }
-        }
-    }
-}
 
 /// Инструмент в режиме окна внутри вложенного KWin.
 struct WindowSession {
@@ -138,6 +65,11 @@ struct WindowSession {
 impl WindowSession {
     /// Запускает вложенный KWin и инструмент в режиме окна. `None` — осознанный пропуск (причина напечатана).
     fn start(label: &str) -> Option<Self> {
+        Self::start_with(label, |_data| Vec::new())
+    }
+
+    /// То же с дополнительными аргументами: `prepare` получает временную папку и кладёт в неё нужное.
+    fn start_with(label: &str, prepare: impl FnOnce(&Path) -> Vec<String>) -> Option<Self> {
         if std::env::var(SKIP_WINDOW_ENV).as_deref() == Ok("1") {
             eprintln!("ПРОПУСК: оконные проверки отключены ({SKIP_WINDOW_ENV}=1): нужен вложенный kwin_wayland");
             return None;
@@ -152,6 +84,7 @@ impl WindowSession {
         let tool = Command::new(env!("CARGO_BIN_EXE_fasticamera-desktop"))
             .arg("--data-dir")
             .arg(data.path().join("data"))
+            .args(prepare(data.path()))
             // Только вложенный композитор: ни DISPLAY (X11), ни сокет рабочего стола инструмент не увидит.
             .env("WAYLAND_DISPLAY", &kwin.socket_name)
             .env_remove("DISPLAY")
@@ -288,13 +221,6 @@ impl Drop for WindowSession {
             }
         }
     }
-}
-
-/// Последние строки журнала для сообщения об ошибке.
-fn tail_of(path: &Path) -> String {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|error| format!("(журнал не прочитан: {error})"));
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(25)..].join("\n")
 }
 
 /// Снимок режима без окна свежего запуска.
@@ -451,4 +377,39 @@ fn background_removes_the_screen_and_foreground_brings_back_a_live_one() {
         "инструмент вышел с {status}: {}",
         tail_of(&session.tool_log)
     );
+}
+
+/// Выбор сцены в режиме окна перезапускает приложение: окно и процесс живут, новое приложение получает экран.
+#[test]
+fn opening_another_scene_restarts_the_application_inside_the_same_window() {
+    let _turn = gpu_turn();
+    let Some(mut session) = WindowSession::start_with("scene", |scratch| {
+        let scenes = scratch.join("scenes");
+        write_scene(&scenes.join("first"), "first", 300);
+        write_scene(&scenes.join("second"), "second", 200);
+        vec![
+            "--scenes-root".to_owned(),
+            scenes.display().to_string(),
+            "--scene".to_owned(),
+            scenes.join("first").display().to_string(),
+        ]
+    }) else {
+        return;
+    };
+    assert_eq!(session.command("playback")["report"]["frames_total"], 300);
+
+    let opened = session.command("scene open second");
+    assert_eq!(opened["ok"], true, "{opened}; журнал: {}", tail_of(&session.tool_log));
+
+    // Экран нового приложения показывает окно само; сцена идёт, снимок получается.
+    let playing = poll_until(FIRST_FRAME_DEADLINE, Duration::from_millis(200), || {
+        let report = session.command("playback")["report"].clone();
+        (report["state"] == "playing" && session.snapshot_reply("second.png")["ok"] == true).then_some(report)
+    })
+    .unwrap_or_else(|| panic!("вторая сцена не заиграла: {}", tail_of(&session.tool_log)));
+    assert_eq!(playing["frames_total"], 200, "{playing}");
+    assert!(session.is_running());
+
+    let status = session.quit_and_wait();
+    assert!(status.success(), "{status}: {}", tail_of(&session.tool_log));
 }

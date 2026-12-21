@@ -6,21 +6,25 @@
 //! файловый склад снимков в папке настольной сборки (E158).
 //!
 //! Чего на ПК нет, то честно отвечает «нет» и пишет строку в журнал прогона (E54, E156): вибрация, звук затвора,
-//! галерея, кодеры снимка и записи, датчики. Запись видео — заглушка с отказом (не `None`): так каждое
-//! обращение к ней видно в журнале, а экран показывает отказ рекордера, а не молчит.
+//! галерея, кодер HEIF. Запись видео принимает приёмник без кодека (`sim-08`). Движение, нагрев и звук микрофона
+//! даёт источник кадров ([`camera_source::SourceServices`]); чего у него нет, заменяет прежняя заглушка.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use android_shell::config::ShellConfig;
 use android_shell::still_orphan_sweep::OrphanSweepReport;
+use camera_source::{NoticeBoard, SourceServices};
 use fasticamera::app_assembly::{
     InstalledShell, PowerJournalSources, SceneShellPorts, ShellInstallFailure, ShellPlatform, StillShellPorts,
 };
 use fasticamera::scenario::observing::{PlatformFacts, ShellServices, ThermalListenerReport};
 use fasticamera::still_runtime::OrphanSweepSource;
 use fasticamera::video_recording::VideoStillPlatformServices;
+use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::event_queue::ShellEventReceiver;
+use shell_contract::motion::MotionSource;
+use shell_contract::thermal::ThermalSource;
 
 use crate::run_journal::RunJournal;
 use crate::stubs::commands::{DesktopShellCommands, PermissionPolicyHandle};
@@ -30,15 +34,16 @@ use crate::stubs::media_store::{DesktopMediaStore, sweep_orphan_drafts_recorded}
 use crate::stubs::operator_prompt::DesktopOperatorPrompts;
 use crate::stubs::refusal::CommandRefusals;
 use crate::stubs::sensors::{DesktopMotion, DesktopSceneSensors};
+use crate::stubs::silent_audio::SilentAudioCapture;
 use crate::stubs::sound::DesktopShutterSound;
 use crate::stubs::still_encoders::{DesktopHeifEncoder, DesktopJpegCompressor};
 use crate::stubs::thermal_power::{DesktopPowerSources, DesktopThermal};
-use crate::stubs::video_recorder::{DesktopAudioCapture, DesktopVideoRecorder};
+use crate::stubs::video_recorder::DesktopVideoRecorder;
 use crate::text_input::DesktopTextInput;
 use crate::vsync::DesktopVsync;
 
-/// Почему у ПК нет слушателя нагрева: датчиков нагрева телефона на ПК нет (своего нагрева у симулятора нет).
-const NO_THERMAL_LISTENER: &str = "на ПК нет датчика нагрева телефона";
+/// Почему слушателя нагрева нет: нагрев телефона может дать только источник кадров.
+const NO_THERMAL_LISTENER: &str = "на ПК нет датчика нагрева телефона, а источник кадров его не даёт";
 
 /// Всё, из чего оболочка собирается при установке. Создаёт запуск: общие журнал, очередь и политика разрешений.
 pub struct DesktopShellPlatform {
@@ -56,6 +61,12 @@ pub struct DesktopShellPlatform {
     pub diagnostics: Arc<DesktopDiagnostics>,
     /// Папка снимков настольной сборки.
     pub photos_dir: PathBuf,
+    /// Приёмник записи (его отчёты читает запуск).
+    pub video_recorder: Arc<DesktopVideoRecorder>,
+    /// Датчики и звук источника кадров; пусто — источника нет.
+    pub source_services: SourceServices,
+    /// Доска пометок: на неё службы пишут, чего не исполнили.
+    pub notices: NoticeBoard,
 }
 
 impl ShellPlatform for DesktopShellPlatform {
@@ -72,30 +83,54 @@ impl ShellPlatform for DesktopShellPlatform {
             text_input,
             diagnostics,
             photos_dir,
+            video_recorder,
+            source_services,
+            notices,
         } = *self;
         let journal = refusals.journal().clone();
         // Черновики прошлого запуска убираются при установке, как Kotlin убирает сирот MediaStore на старте.
         let orphan_sweep = Arc::new(DesktopOrphanSweep::run(&photos_dir, &journal));
         let power = Arc::new(DesktopPowerSources::new(journal.clone()));
         let still_store = Arc::new(DesktopMediaStore::new(photos_dir.clone(), journal.clone()));
-        let heif = Arc::new(DesktopHeifEncoder::new(journal.clone()));
+        let heif = Arc::new(DesktopHeifEncoder::new(journal.clone()).with_notices(notices.clone()));
         let jpeg = Arc::new(DesktopJpegCompressor::new(journal.clone()));
         let shutter_sound = Arc::new(DesktopShutterSound::new(refusals.clone()));
+        let SourceServices { motion, thermal, audio } = source_services;
+        let facts = Arc::new(DesktopFacts {
+            thermal: match &thermal {
+                Some(_) => ThermalListenerReport::Registered,
+                None => ThermalListenerReport::Failed {
+                    reason: NO_THERMAL_LISTENER.to_owned(),
+                },
+            },
+        });
+        let motion: Arc<dyn MotionSource> = match motion {
+            Some(motion) => motion,
+            None => Arc::new(DesktopMotion::new(journal.clone())),
+        };
+        let thermal: Arc<dyn ThermalSource> = match thermal {
+            Some(thermal) => thermal,
+            None => Arc::new(DesktopThermal::new(journal.clone())),
+        };
+        let audio: Arc<dyn AudioCaptureService> = match audio {
+            Some(audio) => audio,
+            None => Arc::new(SilentAudioCapture::new(journal.clone(), notices)),
+        };
         Ok(InstalledShell {
             events,
             services: ShellServices {
                 commands: Arc::new(DesktopShellCommands::new(refusals.clone(), permission)),
                 haptics: Arc::new(DesktopHaptics::new(journal.clone())),
                 operator_prompt: Arc::new(DesktopOperatorPrompts::new(journal.clone())),
-                motion: Arc::new(DesktopMotion::new(journal.clone())),
-                thermal: Arc::new(DesktopThermal::new(journal.clone())),
+                motion,
+                thermal,
                 diagnostics,
                 vsync,
-                facts: Arc::new(DesktopFacts),
+                facts,
                 power: power.clone(),
                 video_probe: None,
-                video_recorder: Some(Arc::new(DesktopVideoRecorder::new(refusals.clone()))),
-                audio_capture: Some(Arc::new(DesktopAudioCapture::new(journal.clone()))),
+                video_recorder: Some(video_recorder),
+                audio_capture: Some(audio),
                 shutter_sound: Some(shutter_sound.clone()),
                 // Фото во время записи — свой экземпляр склада, как на телефоне (E150).
                 video_still: Some(VideoStillPlatformServices {
@@ -127,14 +162,14 @@ impl ShellPlatform for DesktopShellPlatform {
     }
 }
 
-/// Факты платформы ПК: вибромотора нет, слушателя нагрева телефона нет.
-struct DesktopFacts;
+/// Факты платформы ПК: вибромотора нет; слушатель нагрева есть, только если нагрев даёт источник.
+struct DesktopFacts {
+    thermal: ThermalListenerReport,
+}
 
 impl PlatformFacts for DesktopFacts {
     fn thermal_listener(&self) -> ThermalListenerReport {
-        ThermalListenerReport::Failed {
-            reason: NO_THERMAL_LISTENER.to_owned(),
-        }
+        self.thermal.clone()
     }
 
     fn has_vibrator(&self) -> bool {

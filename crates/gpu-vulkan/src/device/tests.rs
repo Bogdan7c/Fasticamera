@@ -239,6 +239,16 @@ fn profiles_declare_contract_extensions() {
             .required
             .contains(&ext::headless_surface::NAME)
     );
+    // Окно Wayland на ПК — это экран; поверхности кодера и HEIF остаются безэкранными, расширение нужно и ему.
+    #[cfg(not(target_os = "android"))]
+    {
+        let wayland = DeviceProfile::WaylandPresentation.instance_extensions();
+        assert!(wayland.required.contains(&khr::wayland_surface::NAME));
+        assert!(wayland.required.contains(&ext::headless_surface::NAME));
+    }
+    // Телефону безэкранная поверхность не нужна и не запрашивается.
+    assert!(!android_instance.required.contains(&ext::headless_surface::NAME));
+    assert!(!android_instance.optional.contains(&ext::headless_surface::NAME));
 }
 
 #[test]

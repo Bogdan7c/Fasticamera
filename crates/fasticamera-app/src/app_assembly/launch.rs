@@ -4,6 +4,8 @@
 //! из глобала. Тогда второе приложение в том же процессе (тест, симулятор) получило бы чужой конфиг и чужой журнал.
 //! Теперь всё это приходит аргументом: на Android его достаёт из среды процесса вход JNI, на ПК — тест или симулятор.
 
+use look_contract::LookRecipe;
+
 use crate::app_directory::AppDirectory;
 use crate::flight_recorder::FlightRecorderLink;
 use crate::runtime_config::RuntimeConfig;
@@ -20,4 +22,18 @@ pub struct AppLaunch<'launch> {
     /// Журнал «чёрный ящик» этого приложения. Нет журнала — ссылка `FlightRecorderLink::unavailable` с причиной:
     /// приложение работает без журнала, как и раньше.
     pub flight_recorder: FlightRecorderLink,
+    /// Какой вид картинки действует с первого кадра.
+    pub look: LaunchLook,
+}
+
+/// Вид картинки запуска.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum LaunchLook {
+    /// Как выбрал владелец: пресет при запуске из файла пресетов.
+    #[default]
+    FromLibrary,
+    /// Вид задан запуском и ложится поверх пресета только на этот прогон (настольная сборка показывает материал с
+    /// тем видом, с каким он снят). Активный вид в файле пресетов не меняется до конца процесса; пресеты, созданные,
+    /// переименованные и удалённые человеком, сохраняются.
+    ThisRunOnly(LookRecipe),
 }

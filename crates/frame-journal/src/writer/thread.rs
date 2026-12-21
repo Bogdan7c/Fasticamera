@@ -321,6 +321,7 @@ mod tests {
             started_ns: boottime_ns(),
             started_unix_ms: None,
             build_revision: None,
+            simulator: None,
             reply,
         };
 

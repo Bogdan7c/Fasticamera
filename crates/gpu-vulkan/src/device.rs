@@ -21,8 +21,9 @@ pub enum DeviceProfile {
     Headless,
     /// ПК-стенд swapchain: `Headless` + `VK_EXT_headless_surface` и swapchain.
     HeadlessPresentation,
-    /// Настольная сборка ПК с настоящим окном Wayland (`sim-07`): `Headless` + `VK_KHR_wayland_surface` и
-    /// swapchain. Как `HeadlessPresentation`, но картинки уходят в окно композитора. На Android профиля нет.
+    /// Настольная сборка ПК с настоящим окном Wayland (`sim-07`): `HeadlessPresentation` +
+    /// `VK_KHR_wayland_surface`. Экран уходит в окно композитора, поверхности кодера остаются безэкранными. На
+    /// Android профиля нет.
     #[cfg(not(target_os = "android"))]
     WaylandPresentation,
 }
@@ -63,7 +64,12 @@ impl DeviceProfile {
             },
             #[cfg(not(target_os = "android"))]
             DeviceProfile::WaylandPresentation => ExtensionRequirements {
-                required: vec![khr::surface::NAME, khr::wayland_surface::NAME],
+                // `headless_surface` — для поверхностей кодера и HEIF-хвоста: экран в окне Wayland, а у них окна нет.
+                required: vec![
+                    khr::surface::NAME,
+                    khr::wayland_surface::NAME,
+                    ext::headless_surface::NAME,
+                ],
                 optional: vec![
                     khr::get_surface_capabilities2::NAME,
                     ext::surface_maintenance1::NAME,

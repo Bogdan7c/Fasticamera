@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use render_loop::viewfinder::{StillResponder, VideoProbeCommand, VideoStillFormat, VideoStillKind, VideoStillRequest};
 use shell_contract::still_media::{
-    HeifEncodeSettings, HeifEncoderService, JpegCompressor, MediaStoreService, PendingMediaRequest,
+    HeifAvailability, HeifEncodeSettings, HeifEncoderService, JpegCompressor, MediaStoreService, PendingMediaRequest,
 };
 
 use crate::viewfinder_control::{ControlDelivery, RenderControl};
@@ -109,6 +109,14 @@ fn start_video_still_with_waits(
     let timestamp_ms = current_unix_millis();
     let (gpu_tx, gpu_rx) = mpsc::sync_channel(1);
     let (done_tx, done_rx) = mpsc::sync_channel(1);
+
+    // Платформа без кодера HEIF пишет JPEG: то же правило, что у обычного снимка (`photo-output`).
+    let choice = match choice {
+        VideoStillFormatChoice::Heif if services.heif.availability() == HeifAvailability::Unavailable => {
+            VideoStillFormatChoice::Jpeg
+        }
+        choice => choice,
+    };
 
     match choice {
         VideoStillFormatChoice::Heif => {

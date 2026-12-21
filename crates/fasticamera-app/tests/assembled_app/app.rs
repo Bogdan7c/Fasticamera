@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use app_config::{LegacyWhiteSource, SettingsStore};
-use fasticamera::app_assembly::{AppLaunch, AssembledApp, AssemblyError, assemble_app};
+use fasticamera::app_assembly::{AppLaunch, AssembledApp, AssemblyError, LaunchLook, assemble_app};
 use fasticamera::app_directory::AppDirectory;
 use fasticamera::flight_recorder::{FlightRecorder, RecorderIdentity};
 use fasticamera::runtime_config::RuntimeConfig;
@@ -97,6 +97,7 @@ pub fn launch_pc_app(label: &str, spec: AppSpec) -> Result<LaunchedApp, Box<Fail
             launch_config_text: Some(&config_text),
             app_directory: &app_directory,
             flight_recorder: flight_recorder.link().clone(),
+            look: LaunchLook::FromLibrary,
         },
         platform,
     );

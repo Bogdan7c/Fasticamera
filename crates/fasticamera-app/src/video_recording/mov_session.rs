@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_recorder::{
-    AudioPacketPoll, VideoOutputTarget, VideoPacketPoll, VideoRecorderFailure, VideoRecorderRuntimeState,
+    AudioPacketPoll, RecordingOutput, VideoOutputTarget, VideoPacketPoll, VideoRecorderRuntimeState,
     VideoRecorderSession,
 };
 use video_contract::{ContainerFormat, PcmBitDepth, SegmentPolicy, VideoCodec, VideoColorProfile};
@@ -25,10 +25,9 @@ use video_output::{
     VideoEncoderPortError, VideoSampleClock, build_aac_lc_audio_specific_config, classify_io_error,
 };
 
-use frame_journal::record::StaticLabel;
-
 use super::audio_pipeline::{AudioPipelineHandle, AudioPipelineSummary, MovAudioChunk};
 use super::mov_audio_align::{AudioTrackState, write_aligned_aac, write_aligned_lpcm};
+use super::mov_failure::{MuxLoopFailure, failure_from_recorder};
 use super::mov_video_journal::{VideoPlacement, journal_video_written};
 use crate::flight_recorder::MuxPacketJournal;
 
@@ -284,33 +283,6 @@ impl ActiveVideoEncoder for MovActiveEncoder {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-    }
-}
-
-pub(super) enum MuxLoopFailure {
-    UsbDisconnected(String),
-    Other(String),
-}
-
-impl MuxLoopFailure {
-    /// Метка причины отказа муксера для журнала «чёрный ящик» (`muxer_failure.reason`).
-    fn journal_label(&self) -> StaticLabel {
-        StaticLabel::new(match self {
-            Self::UsbDisconnected(_) => "usb_disconnected",
-            Self::Other(_) => "muxer_error",
-        })
-    }
-
-    pub(super) fn from_mux_error(err: &MovMuxerError, failure_code: u8) -> Self {
-        if failure_code == 1 {
-            return Self::UsbDisconnected(err.to_string());
-        }
-        if let MovMuxerError::Io(io_err) = err
-            && classify_io_error(io_err) == StorageIoFailureKind::Disconnected
-        {
-            return Self::UsbDisconnected(io_err.to_string());
-        }
-        Self::Other(err.to_string())
     }
 }
 
@@ -630,7 +602,17 @@ fn run_mux_worker<W: Write + Seek + Send>(
         );
     }
     let audio_frames = muxer.audio_frames_written();
-    let final_size = match muxer.finish() {
+    // Платформа без файла (приёмник без кодека на ПК) не присылает ни параметров кодека, ни пакетов: заголовок
+    // контейнера писать не из чего, контейнер бросается. Это штатный конец такой записи, а не сбой.
+    let output = session.output();
+    let finished = match output {
+        RecordingOutput::File => muxer.finish(),
+        RecordingOutput::NoFile => {
+            muxer.abort();
+            Ok(0)
+        }
+    };
+    let final_size = match finished {
         Ok(size) => size,
         Err(err) => {
             let loop_err = MuxLoopFailure::from_mux_error(&err, writer_failure_code.load(Ordering::Acquire));
@@ -661,8 +643,10 @@ fn run_mux_worker<W: Write + Seek + Send>(
         }
     };
     let file_path = match params.target {
-        VideoOutputTarget::FilePath { path } => Some(path),
-        VideoOutputTarget::MediaStore { .. } | VideoOutputTarget::SafTree { .. } => None,
+        VideoOutputTarget::FilePath { path } if output == RecordingOutput::File => Some(path),
+        VideoOutputTarget::FilePath { .. }
+        | VideoOutputTarget::MediaStore { .. }
+        | VideoOutputTarget::SafTree { .. } => None,
     };
 
     MovMuxOutcome {
@@ -672,16 +656,9 @@ fn run_mux_worker<W: Write + Seek + Send>(
             file_size_bytes: final_size,
             encoded_video_frames: video_frames,
             encoded_audio_frames: audio_frames,
-            container_finalized: video_eos_reached && final_size > 0,
+            container_finalized: video_eos_reached && (final_size > 0 || output == RecordingOutput::NoFile),
             video_pts_forced_steps: video_clock.forced_steps(),
         }),
-    }
-}
-
-fn failure_from_recorder(err: &VideoRecorderFailure) -> MuxLoopFailure {
-    match err {
-        VideoRecorderFailure::UsbDisconnected { reason } => MuxLoopFailure::UsbDisconnected(reason.clone()),
-        other => MuxLoopFailure::Other(other.to_string()),
     }
 }
 

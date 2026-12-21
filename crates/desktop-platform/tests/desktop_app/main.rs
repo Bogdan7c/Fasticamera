@@ -13,9 +13,11 @@
 )]
 
 mod golden;
+mod live_source;
 mod mouse_is_finger;
 mod platform_journal;
 mod screen_golden;
 mod settings_restart;
+mod source_camera;
 mod support;
 mod surface_lifecycle;

@@ -318,6 +318,7 @@ fn raw_scene_journal(base: &Path) -> (RecordingJournal, (FlightRecorder, FlightR
                 model: "scene-phone".to_owned(),
             },
             build_revision: Some("e2e-revision-0123".to_owned()),
+            simulator: None,
         },
     );
     let link = recorder.link().clone();

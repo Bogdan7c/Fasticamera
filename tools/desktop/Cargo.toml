@@ -35,6 +35,12 @@ fasticamera-app = { path = "../../crates/fasticamera-app" }
 shell-contract = { path = "../../crates/shell-contract" }
 # Тип картинки снимка экрана (`ScreenImage`).
 gpu-vulkan = { path = "../../crates/gpu-vulkan" }
+# Камера симулятора: проигрыватель записанной сцены, шов источника кадров и имя камеры в плане устройства.
+replay-camera = { path = "../../crates/replay-camera" }
+camera-source = { path = "../../crates/camera-source" }
+camera-contract = { path = "../../crates/camera-contract" }
+# Конфиг инструмента и настройки панели.
+serde = { version = "1", features = ["derive"] }
 # Те же версии, что у workspace продукта.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
@@ -51,6 +57,18 @@ eframe = { version = "0.37", default-features = false, features = ["glow", "wayl
 egui = { version = "0.37", default-features = false }
 # Запись снимков экрана в PNG (RGBA8). Версия — из Cargo.lock стенда isp-lab.
 png = "0.18.1"
+
+[dev-dependencies]
+# Синтетические сцены настоящего формата и описания камер для проверок камеры симулятора.
+raw-series = { path = "../../crates/raw-series", features = ["synthetic-scene"] }
+camera-android = { path = "../../crates/camera-android" }
+# Проверка записи при экране в окне (`tests/recorder_window.rs`): тот же рендер продукта, что у приложения.
+render-loop = { path = "../../crates/render-loop" }
+raw-frame-stream = { path = "../../crates/raw-frame-stream" }
+video-contract = { path = "../../crates/video-contract" }
+video-stabilization = { path = "../../crates/video-stabilization" }
+# Разбор снятого JPEG в сквозных проверках (версия — как у workspace продукта).
+zune-jpeg = "0.5"
 
 [lints.rust]
 unsafe_code = "forbid"

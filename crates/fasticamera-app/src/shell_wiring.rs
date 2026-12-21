@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use android_shell::package_name::PackageName;
 
 use crate::android_platform::android_platform_parts;
-use crate::app_assembly::{AppLaunch, AssembledApp, AssemblyError, assemble_app};
+use crate::app_assembly::{AppLaunch, AssembledApp, AssemblyError, LaunchLook, assemble_app};
 use crate::app_directory::AppDirectory;
 use crate::flight_recorder::FlightRecorderLink;
 use crate::runtime::process_runtime;
@@ -45,6 +45,7 @@ pub fn ensure_installed(
             .flight_recorder()
             .cloned()
             .unwrap_or_else(|| FlightRecorderLink::unavailable("initialize не создал журнал")),
+        look: LaunchLook::FromLibrary,
     };
     let app = assemble_app(launch, android_platform_parts(package_name))?;
     // Гонки нет: initialize вызывается на главном потоке Android.

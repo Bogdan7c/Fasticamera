@@ -337,8 +337,24 @@ pub struct VideoRecorderStats {
     pub file_size_bytes: u64,
 }
 
+/// Что остаётся от записи после остановки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordingOutput {
+    /// Файл на носителе (телефон и все платформы с кодером): пустой файл — оборванная запись.
+    #[default]
+    File,
+    /// Файла нет по устройству платформы: приёмник без кодека настольной сборки (`sim-08`) принимает кадры и ведёт
+    /// шкалу времени, но ничего не сжимает. Нулевой размер здесь не означает сбой.
+    NoFile,
+}
+
 /// Открытая сессия записи на стороне платформы.
 pub trait VideoRecorderSession: Send {
+    /// Что остаётся после остановки этой сессии.
+    fn output(&self) -> RecordingOutput {
+        RecordingOutput::File
+    }
+
     /// Входная `Surface` кодера (отдаётся один раз).
     fn take_input_surface(&mut self) -> Option<NativeSurface>;
 

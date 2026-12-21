@@ -70,13 +70,15 @@ pub enum StubService {
     SceneSensors,
     /// Ввод текста (окно ввода инструмента вместо системной клавиатуры).
     TextInput,
-    /// Камера: на ПК её нет до `sim-08` (FR115), бэкенд отказывает с названной причиной.
+    /// Камера без источника кадров: бэкенд отказывает с названной причиной (FR115).
     Camera,
+    /// Источник кадров настольной сборки (`sim-08`): что за источник, что он дал вместо заглушек и его пометки.
+    Source,
 }
 
 impl StubService {
     /// Все службы — для полных таблиц и снимков.
-    pub const ALL: [StubService; 21] = [
+    pub const ALL: [StubService; 22] = [
         StubService::Haptics,
         StubService::ShutterSound,
         StubService::Permissions,
@@ -98,6 +100,7 @@ impl StubService {
         StubService::SceneSensors,
         StubService::TextInput,
         StubService::Camera,
+        StubService::Source,
     ];
 
     /// Имя службы в журнале (snake_case, стабильно: его читают инструменты).
@@ -124,6 +127,7 @@ impl StubService {
             StubService::SceneSensors => "scene_sensors",
             StubService::TextInput => "text_input",
             StubService::Camera => "camera",
+            StubService::Source => "source",
         }
     }
 

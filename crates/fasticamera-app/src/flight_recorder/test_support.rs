@@ -52,6 +52,7 @@ pub(crate) fn test_identity() -> RecorderIdentity {
             model: "test-phone".to_owned(),
         },
         build_revision: None,
+        simulator: None,
     }
 }
 

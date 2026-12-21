@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 
+use camera_source::EndOfMaterial;
 use desktop_platform::storage::DataRoot;
 
 /// Код выхода при неверном вызове (`EX_USAGE` из sysexits, как у `scripts/ci-checks.sh`).
@@ -25,6 +26,12 @@ pub const USAGE: &str = "\
     --config ФАЙЛ          основа конфига запуска (по умолчанию crates/desktop-platform/config/desktop.json)
     --screen-profile ФАЙЛ  профиль экрана телефона (по умолчанию device-profiles/oneplus-cph2447/screen.json)
 
+  Камера симулятора (без этих аргументов камеры нет):
+    --scene КАТАЛОГ        открыть записанную сцену
+    --device ФАЙЛ          открыть виртуальное устройство из virtual-device.json (вместо --scene)
+    --scenes-root ПАПКА    папка сцен (по умолчанию из tools/desktop/config/tool.json)
+    --repeat on|off        повторять сцену в конце (без флага — как выбрано в панели, сначала on)
+
 Команда запущенной сборке (сокет агента):
   fasticamera-desktop ctl [--socket ПУТЬ] [--data-dir ПАПКА] КОМАНДА…
     без --socket берётся последний запуск в папке данных (ссылка runs/latest)
@@ -32,6 +39,7 @@ pub const USAGE: &str = "\
              | key volume_up|volume_down МС | orientation portrait|landscape_left|landscape_right|upside_down
              | text-enter ТЕКСТ | text-cancel | permission granted|denied | journal | wait МС | quit
              | window-size Ш В | background | foreground (только в режиме окна)
+             | scene list | scene open ИМЯ|ПУТЬ | notices | playback | restart | repeat on|off | scenario ИМЯ
     ответ — одна строка JSON; код выхода 0 при {\"ok\":true}, иначе 1
 
 Окно: Ctrl+= крупнее, Ctrl+- мельче, Ctrl+0 по высоте монитора; колесо — щипок; Ctrl+перетаскивание — точный щипок;
@@ -54,6 +62,8 @@ pub struct RepoDefaults {
     pub config_path: PathBuf,
     /// Профиль экрана телефона.
     pub screen_profile_path: PathBuf,
+    /// Конфиг инструмента (папка сцен).
+    pub tool_config_path: PathBuf,
 }
 
 impl RepoDefaults {
@@ -62,6 +72,7 @@ impl RepoDefaults {
         Self {
             config_path: repo_root.join("crates/desktop-platform/config/desktop.json"),
             screen_profile_path: repo_root.join("device-profiles/oneplus-cph2447/screen.json"),
+            tool_config_path: repo_root.join("tools/desktop/config/tool.json"),
         }
     }
 
@@ -80,6 +91,26 @@ pub fn absolutize_data_root(root: DataRoot, current_dir: &std::path::Path) -> Da
     }
 }
 
+/// Что открыть камерой симулятора.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SceneSelection {
+    /// Одна сцена: каждая камера, снимавшая в ней, играет себя.
+    Scene(PathBuf),
+    /// Виртуальное устройство из файла `virtual-device.json`.
+    DeviceFile(PathBuf),
+}
+
+/// Параметры камеры симулятора.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SimulatorArgs {
+    /// `None` — сцена не открывается: камеры нет, пока её не выберут в панели.
+    pub selection: Option<SceneSelection>,
+    /// Папка сцен; `None` — из конфига инструмента.
+    pub scenes_root: Option<PathBuf>,
+    /// Повтор в конце сцены; `None` — как запомнено.
+    pub repeat: Option<EndOfMaterial>,
+}
+
 /// Параметры запуска приложения.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunArgs {
@@ -91,6 +122,10 @@ pub struct RunArgs {
     pub config_path: PathBuf,
     /// Профиль экрана телефона.
     pub screen_profile_path: PathBuf,
+    /// Конфиг инструмента.
+    pub tool_config_path: PathBuf,
+    /// Камера симулятора.
+    pub simulator: SimulatorArgs,
 }
 
 /// Параметры клиента сокета.
@@ -130,6 +165,19 @@ pub enum CliError {
     /// После `ctl` нет команды.
     #[error("после ctl нужна команда агента, например: ctl snapshot")]
     MissingCommand,
+    /// Значение флага не из списка.
+    #[error("у флага {flag} значение «{value}», а ждём {expected}")]
+    BadValue {
+        /// Флаг.
+        flag: String,
+        /// Что пришло.
+        value: String,
+        /// Что годится.
+        expected: &'static str,
+    },
+    /// Сцена и файл устройства заданы вместе.
+    #[error("--scene и --device вместе не задаются: в файле устройства сцена уже названа")]
+    SceneAndDevice,
     /// Флаг имеет смысл только в другом режиме.
     #[error("флаг {flag} не подходит к {context}")]
     FlagNotApplicable {
@@ -160,6 +208,8 @@ fn parse_run(args: &[String], defaults: &RepoDefaults) -> Result<Invocation, Cli
         data_root: DataRoot::Xdg,
         config_path: defaults.config_path.clone(),
         screen_profile_path: defaults.screen_profile_path.clone(),
+        tool_config_path: defaults.tool_config_path.clone(),
+        simulator: SimulatorArgs::default(),
     };
     let mut rest = args.iter();
     while let Some(argument) = rest.next() {
@@ -169,6 +219,31 @@ fn parse_run(args: &[String], defaults: &RepoDefaults) -> Result<Invocation, Cli
             "--data-dir" => run.data_root = DataRoot::Explicit(PathBuf::from(take_value(argument, &mut rest)?)),
             "--config" => run.config_path = PathBuf::from(take_value(argument, &mut rest)?),
             "--screen-profile" => run.screen_profile_path = PathBuf::from(take_value(argument, &mut rest)?),
+            "--scene" | "--device" => {
+                let path = PathBuf::from(take_value(argument, &mut rest)?);
+                let selection = if argument == "--scene" {
+                    SceneSelection::Scene(path)
+                } else {
+                    SceneSelection::DeviceFile(path)
+                };
+                if run.simulator.selection.replace(selection).is_some() {
+                    return Err(CliError::SceneAndDevice);
+                }
+            }
+            "--scenes-root" => run.simulator.scenes_root = Some(PathBuf::from(take_value(argument, &mut rest)?)),
+            "--repeat" => {
+                run.simulator.repeat = Some(match take_value(argument, &mut rest)?.as_str() {
+                    "on" => EndOfMaterial::Repeat,
+                    "off" => EndOfMaterial::HoldLastFrame,
+                    other => {
+                        return Err(CliError::BadValue {
+                            flag: argument.clone(),
+                            value: other.to_owned(),
+                            expected: "on или off",
+                        });
+                    }
+                });
+            }
             "--socket" => {
                 return Err(CliError::FlagNotApplicable {
                     flag: argument.clone(),

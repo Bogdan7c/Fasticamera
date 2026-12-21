@@ -134,6 +134,21 @@ impl ViewfinderCell {
         self.queue.len()
     }
 
+    /// Сколько кадров ячейка вмещает при действующей политике: `LatestWins` — один (следующий вытеснит его),
+    /// буфер с запасом — `max_queued`, видеопуть — своя, более глубокая очередь.
+    fn capacity(&self) -> usize {
+        match self.pacing {
+            ViewfinderPacing::LatestWins => 1,
+            ViewfinderPacing::JitterBuffer => usize::try_from(self.jitter.max_queued).unwrap_or(usize::MAX).max(1),
+            ViewfinderPacing::EveryFrame => self.every_frame_capacity,
+        }
+    }
+
+    /// Сколько ещё кадров ячейка примет, ничего не вытеснив.
+    pub(super) fn room(&self) -> usize {
+        self.capacity().saturating_sub(self.queue.len())
+    }
+
     /// Паспорт кадра, который очередь отдаст рендеру следующим (кадр остаётся в очереди, ничего не выдаётся и не
     /// считается). `None` — очередь пуста.
     pub(super) fn next_queued_passport(&self) -> Option<&RawFramePassport> {
@@ -298,12 +313,7 @@ impl ViewfinderCell {
     /// Буфер: сверх `max_queued` отпускается старейший (очередь не копит задержку).
     fn trim_overflow(&mut self, accounting: &StreamAccounting, deferred: &mut Deferred) {
         // Фото-буфер держит `max_queued` кадров, видеопуть — свою, более глубокую очередь.
-        let capacity = match self.pacing {
-            ViewfinderPacing::EveryFrame => self.every_frame_capacity,
-            ViewfinderPacing::LatestWins | ViewfinderPacing::JitterBuffer => {
-                usize::try_from(self.jitter.max_queued).unwrap_or(usize::MAX).max(1)
-            }
-        };
+        let capacity = self.capacity();
         while self.queue.len() > capacity {
             let Some(oldest) = self.queue.pop_front() else { break };
             StreamAccounting::bump(&accounting.dropped_jitter_overflow);

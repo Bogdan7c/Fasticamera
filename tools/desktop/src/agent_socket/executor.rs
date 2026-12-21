@@ -4,15 +4,21 @@
 //! хранилище снимков (PNG пишет инструмент) и оболочку (окно: размер; выход). Он не знает ни сокета, ни окна:
 //! сокет приносит строку, окно — через [`WindowControl`], завершение — через [`QuitSignal`].
 
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
+use desktop_platform::agent::command::AgentCommand;
 use desktop_platform::agent::session::{AgentReply, AgentSession};
+use replay_camera::device::VirtualDevicePlan;
+use serde_json::{Value, json};
 
 use super::protocol::{
     JournalSummary, Reply, ScreenOutcome, ScreenSide, TransportCommand, WindowSizeRequest, parse_transport_line,
 };
 use super::snapshots::SnapshotStore;
-use crate::host::AppHost;
+use crate::host::{AppHost, Session};
+use crate::simulator::library::scan_scenes;
+use crate::simulator::plan::resolve_scene;
 
 /// Почему окну не удалось выполнить команду.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -94,7 +100,6 @@ impl QuitSignal {
 /// Исполнитель строк сокета.
 pub struct CommandExecutor {
     host: Arc<AppHost>,
-    session: AgentSession,
     snapshots: SnapshotStore,
     windowing: Arc<dyn WindowControl>,
     quit: QuitSignal,
@@ -104,7 +109,6 @@ impl CommandExecutor {
     /// Исполнитель над запущенным приложением.
     pub fn new(host: Arc<AppHost>, windowing: Arc<dyn WindowControl>, quit: QuitSignal) -> Self {
         Self {
-            session: AgentSession::new(Arc::clone(&host.control), host.prompts.clone(), host.journal.clone()),
             snapshots: SnapshotStore::new(&host.run_dir),
             host,
             windowing,
@@ -127,23 +131,73 @@ impl CommandExecutor {
                 Ok(outcome) => Reply::Screen(outcome),
                 Err(error) => Reply::failure(error.to_string()),
             },
-            TransportCommand::Agent { command, snapshot_path } => match self.session.execute(&command) {
-                Ok(AgentReply::Done) => Reply::Done,
-                Ok(AgentReply::Snapshot(image)) => match self.snapshots.save(&image, snapshot_path) {
-                    Ok(saved) => Reply::Snapshot {
-                        path: saved.path,
-                        width: saved.width,
-                        height: saved.height,
-                    },
-                    Err(error) => Reply::failure(error.to_string()),
-                },
-                Ok(AgentReply::Journal(snapshot)) => Reply::Journal(JournalSummary::from(&snapshot)),
-                Ok(AgentReply::Quit) => {
-                    self.quit.request();
-                    Reply::Done
-                }
-                Err(error) => Reply::failure(self.explain(&error.to_string())),
+            TransportCommand::SceneList => self.list_scenes(),
+            TransportCommand::SceneOpen(name_or_path) => self.open_scene(&name_or_path),
+            // Повтор запоминается в папке данных, поэтому идёт через хозяина, а не прямо в сеанс агента.
+            TransportCommand::Agent {
+                command: AgentCommand::Repeat(at_end),
+                ..
+            } => match self.host.set_end_of_material(at_end) {
+                Ok(()) => Reply::Done,
+                Err(error) => Reply::failure(error.to_string()),
             },
+            TransportCommand::Agent { command, snapshot_path } => self.run_agent(&command, snapshot_path),
+        }
+    }
+
+    /// Команда приложения: сеанс агента собирается над текущим запуском.
+    fn run_agent(&self, command: &AgentCommand, snapshot_path: Option<PathBuf>) -> Reply {
+        if *command == AgentCommand::Quit {
+            self.quit.request();
+            return Reply::Done;
+        }
+        let Some(session) = self.host.session() else {
+            return Reply::failure("идёт смена сцены: приложение перезапускается, повторите чуть позже");
+        };
+        match agent_session(&session).execute(command) {
+            Ok(AgentReply::Done) => Reply::Done,
+            Ok(AgentReply::Snapshot(image)) => match self.snapshots.save(&image, snapshot_path) {
+                Ok(saved) => Reply::Snapshot {
+                    path: saved.path,
+                    width: saved.width,
+                    height: saved.height,
+                },
+                Err(error) => Reply::failure(error.to_string()),
+            },
+            Ok(AgentReply::Journal(snapshot)) => Reply::Journal(JournalSummary::from(&snapshot)),
+            Ok(AgentReply::Report(report)) => Reply::Report(report),
+            Ok(AgentReply::Quit) => {
+                self.quit.request();
+                Reply::Done
+            }
+            Err(error) => Reply::failure(self.explain(&error.to_string())),
+        }
+    }
+
+    fn list_scenes(&self) -> Reply {
+        match scan_scenes(&self.host.scenes_root) {
+            Ok(rows) => Reply::Report(json!({
+                "root": self.host.scenes_root,
+                "scenes": rows.iter().map(|row| row.report()).collect::<Vec<Value>>(),
+            })),
+            Err(error) => Reply::failure(format!(
+                "папка сцен {} не читается: {error}",
+                self.host.scenes_root.display()
+            )),
+        }
+    }
+
+    /// Открывает сцену и отвечает, когда приложение перезапущено. Путь разрешается от папки процесса сборки,
+    /// поэтому клиенту удобнее давать имя сцены или абсолютный путь.
+    fn open_scene(&self, name_or_path: &str) -> Reply {
+        let current_dir = match std::env::current_dir() {
+            Ok(current_dir) => current_dir,
+            Err(error) => return Reply::failure(format!("текущая папка не определена: {error}")),
+        };
+        let directory = resolve_scene(name_or_path, &self.host.scenes_root, &current_dir);
+        match self.host.open_scene(VirtualDevicePlan::single(&directory)) {
+            Ok(()) => Reply::Report(json!({ "scene": directory })),
+            Err(error) => Reply::failure(error.to_string()),
         }
     }
 
@@ -155,4 +209,14 @@ impl CommandExecutor {
             None => reason.to_owned(),
         }
     }
+}
+
+/// Сеанс агента над текущим запуском приложения.
+fn agent_session(session: &Session) -> AgentSession {
+    AgentSession::new(
+        Arc::clone(&session.control),
+        session.prompts.clone(),
+        session.journal.clone(),
+    )
+    .with_hooks(session.hooks.clone())
 }

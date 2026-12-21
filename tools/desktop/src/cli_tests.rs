@@ -99,3 +99,27 @@ fn wrong_invocations_are_rejected_with_a_reason() {
         CliError::UnknownArgument("--nope".to_owned())
     );
 }
+
+#[test]
+fn simulator_arguments_select_the_scene_folder_and_repeat() {
+    let run = run_args("--scene /a --scenes-root /root --repeat off");
+
+    assert_eq!(run.simulator.selection, Some(SceneSelection::Scene("/a".into())));
+    assert_eq!(run.simulator.scenes_root, Some("/root".into()));
+    assert_eq!(run.simulator.repeat, Some(EndOfMaterial::HoldLastFrame));
+    assert_eq!(
+        run_args("--device /d.json").simulator.selection,
+        Some(SceneSelection::DeviceFile("/d.json".into()))
+    );
+    assert_eq!(run_args("").simulator, SimulatorArgs::default());
+}
+
+#[test]
+fn contradicting_simulator_arguments_are_refused() {
+    let both = parse_invocation(&words("--scene /a --device /b"), &defaults());
+    assert_eq!(both, Err(CliError::SceneAndDevice));
+    assert!(matches!(
+        parse_invocation(&words("--repeat maybe"), &defaults()),
+        Err(CliError::BadValue { .. })
+    ));
+}

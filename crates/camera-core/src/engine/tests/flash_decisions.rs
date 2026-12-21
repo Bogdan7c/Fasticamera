@@ -3,14 +3,16 @@
 
 use camera_contract::capabilities::{CameraCapabilities, RequestCapability};
 use camera_contract::control::{ExposureBias, ExposureTime, Iso};
-use camera_contract::flash::{FlashStillFailure, FlashUnit};
+use camera_contract::flash::{FlashControl, FlashStillFailure, FlashUnit, PreflashMetering};
 use camera_contract::three_a::{BracketExposure, ExposureBracket};
 use std::time::Duration;
 
 use super::flash_support::*;
 use super::three_a_support::*;
 use super::*;
+use crate::backend::FlashStillSupport;
 use crate::command::{InvalidStateReason, UnsupportedCommand, UnsupportedThreeA};
+use crate::fake::BackendCall;
 use crate::flash_status::{FlashAdvice, FlashAdviceUnavailable, FlashPhase, FlashStillReport};
 
 fn one_report(events: &[CameraEvent]) -> FlashStillReport {
@@ -253,4 +255,54 @@ fn engine_without_observer_still_reports_through_events() {
         flash.observer.reports().is_empty(),
         "наблюдатель не подключён — он ничего не видел"
     );
+}
+
+/// Был ли среди отправленных бэкенду запросов хоть один с фонариком.
+fn torch_was_requested(calls: &[BackendCall]) -> bool {
+    calls.iter().any(|call| {
+        matches!(call, BackendCall::SetRepeatingRequest { controls, .. } if controls.flash == FlashControl::Torch)
+    })
+}
+
+#[test]
+fn backend_refusal_fails_the_shot_at_once_without_torch_and_keeps_the_session() {
+    let mut flash = FlashRig::measured(8.0);
+    flash.rig.fake.set_flash_still_support(FlashStillSupport::Refused {
+        reason: "в записи нет кадра со вспышкой".to_owned(),
+    });
+    flash.rig.fake.take_calls();
+    let failed_before = flash.rig.engine.status().three_a.flash.counters.failed;
+
+    // Команда принята, а итог приходит тем же шагом: часы не двигались, ждать нечего.
+    flash.rig.fresh_events();
+    assert_eq!(flash.capture(SHOT), CommandOutcome::Accepted);
+    let events = flash.rig.fresh_events();
+    assert_eq!(
+        one_report(&events),
+        FlashStillReport::Failed {
+            shot: SHOT,
+            failure: FlashStillFailure::RefusedByBackend
+        }
+    );
+    assert_handled_before_report(&events);
+    assert_eq!(flash.phase(), FlashPhase::Idle);
+    assert_eq!(
+        flash.rig.engine.status().three_a.flash.counters.failed,
+        failed_before + 1
+    );
+    assert_eq!(flash.directive().flash.preflash, PreflashMetering::Inactive);
+    assert_eq!(flash.repeating_controls().flash, FlashControl::Off);
+
+    // Срок предвспышки давно прошёл: второго итога нет, фонарика и разового запроса не было.
+    flash.rig.advance(Duration::from_secs(5));
+    assert_eq!(flash.observer.reports().len(), 1);
+    assert_eq!(flash.submitted_flash_stills(), 0);
+    assert!(!torch_was_requested(&flash.rig.fake.take_calls()));
+
+    // Сессия жива, а после согласия бэкенда идёт обычная последовательность с фонариком.
+    assert_eq!(flash.rig.engine.status().state.name(), "streaming");
+    flash.rig.fake.set_flash_still_support(FlashStillSupport::Supported);
+    assert_eq!(flash.capture(SHOT), CommandOutcome::Accepted);
+    assert!(matches!(flash.phase(), FlashPhase::Preflash { .. }));
+    assert!(torch_was_requested(&flash.rig.fake.take_calls()));
 }

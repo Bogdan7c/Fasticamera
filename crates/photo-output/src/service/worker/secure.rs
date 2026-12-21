@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use shell_contract::still_media::{HeifEncodeSettings, PendingMediaRequest};
+use shell_contract::still_media::{HeifAvailability, HeifEncodeSettings, PendingMediaRequest};
 use still_contract::develop::{PrimaryTarget, PrimaryTargetOffer};
 use still_contract::phase::StillFailure;
 use still_contract::plan::{PrimaryFormat, RawOutput, StillId};
@@ -119,10 +119,12 @@ impl Worker {
     /// При любой ошибке всё уже открытое закрыто.
     fn open_drafts(
         &self,
-        facts: Box<StillFrameFacts>,
+        mut facts: Box<StillFrameFacts>,
         raw: Option<&RawSamples16>,
         arrived_at: Instant,
     ) -> Result<Developing, StillFailure> {
+        // До имён и MIME: всё дальше (файл, цель рендера, Exif) берёт формат из фактов снимка.
+        facts.outputs.primary = self.writable_primary(facts.outputs.primary);
         let camera_id = &facts.stream.camera;
         let camera = self
             .deps
@@ -167,6 +169,16 @@ impl Worker {
             }
         }
         Ok(developing)
+    }
+
+    /// Формат, который платформа умеет записать: выбранный HEIF без кодера становится JPEG.
+    fn writable_primary(&self, chosen: PrimaryFormat) -> PrimaryFormat {
+        match chosen {
+            PrimaryFormat::Heif if self.deps.heif.availability() == HeifAvailability::Unavailable => {
+                PrimaryFormat::Jpeg
+            }
+            chosen => chosen,
+        }
     }
 
     /// Открывает кодер HEIF снимка и возвращает его поверхность как цель рендера. Место под кодер

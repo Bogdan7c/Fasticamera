@@ -20,6 +20,19 @@ pub struct AppInfo {
     pub build_type: String,
 }
 
+/// Откуда кадры, если приложение идёт не на камере телефона (`header.simulator`): прогон симулятора на ПК.
+/// Журнал о симуляторе ничего не знает: это только строки для человека и инструмента на ПК.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SimulatorRun {
+    /// Род источника кадров (например, проигрыватель сцены).
+    pub source: String,
+    /// Имя играемой сцены.
+    pub scene: String,
+    /// Подробности построчно, «камера ← сцена». Пустой список в заголовок не пишется.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
+}
+
 /// Устройство.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeviceInfo {

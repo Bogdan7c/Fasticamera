@@ -14,9 +14,10 @@
 
 use std::sync::Arc;
 
-use desktop_platform::app::control::ControlError;
+use desktop_platform::app::control::{ControlError, DesktopControl};
 use desktop_platform::input::keys::KeyEdge;
 use desktop_platform::input::pointer::{ButtonState, PointerInput};
+use desktop_platform::screen_profile::PhoneScreenProfile;
 use desktop_platform::vsync::VsyncFeed;
 use desktop_platform::window_fit::{LogicalSize, PhysicalSize, WindowPoint, WindowScale, snap_to_phone_proportions};
 use shell_contract::surface::SurfaceReleaseOutcome;
@@ -31,7 +32,7 @@ use super::input_map::{KeyAction, ScaleStep, button_state, classify_key, wheel_l
 use super::surface::{SurfaceWindowError, WaylandSurfaceWindow};
 use crate::agent_socket::executor::WindowControlError;
 use crate::agent_socket::protocol::{ScreenOutcome, ScreenSide, ScreenTransition, WindowSizeRequest};
-use crate::host::AppHost;
+use crate::host::{AppHost, HostError};
 
 /// Заголовок окна экрана телефона.
 pub const CAMERA_WINDOW_TITLE: &str = "Fasticamera — экран телефона";
@@ -48,6 +49,9 @@ pub enum CameraWindowError {
     /// Оконная система отказала в создании окна.
     #[error("окно не создано: {0}")]
     Create(#[from] winit::error::OsError),
+    /// Приложение не запущено.
+    #[error("окно не создано: приложение не запущено")]
+    NoApp,
 }
 
 /// Что делать циклу событий после события окна.
@@ -80,7 +84,7 @@ enum ShowError {
     Window(#[from] SurfaceWindowError),
     /// Приложение отказалось принять экран.
     #[error("приложение не приняло экран: {0}")]
-    Refused(ControlError),
+    Refused(HostError),
 }
 
 impl ShowError {
@@ -94,7 +98,10 @@ impl ShowError {
 pub struct CameraWindow {
     window: Arc<Window>,
     host: Arc<AppHost>,
-    vsync: VsyncFeed,
+    /// Профиль экрана телефона: один на все запуски приложения.
+    profile: PhoneScreenProfile,
+    /// Такт экрана того запуска приложения, чей номер рядом.
+    vsync: Option<(u64, VsyncFeed)>,
     /// Зажат ли Ctrl (по `ModifiersChanged`).
     ctrl: ButtonState,
     scale: ScaleController,
@@ -109,7 +116,8 @@ impl CameraWindow {
         host: Arc<AppHost>,
         monitor: Option<MonitorMetrics>,
     ) -> Result<Self, CameraWindowError> {
-        let profile = host.control.profile();
+        let session = host.session().ok_or(CameraWindowError::NoApp)?;
+        let profile = session.control.profile();
         let scale = ScaleController::new(profile, work_area_height(monitor))?;
         let start = scale.current_size(profile);
         let smallest = profile.window_size_at(WindowScale::MIN);
@@ -122,10 +130,12 @@ impl CameraWindow {
             .with_max_inner_size(logical(largest))
             .with_resizable(true);
         let window = Arc::new(event_loop.create_window(attributes)?);
-        let vsync = host.control.vsync_feed();
+        let profile = profile.clone();
+        let vsync = Some((session.generation, session.control.vsync_feed()));
         Ok(Self {
             window,
             host,
+            profile,
             vsync,
             ctrl: ButtonState::Released,
             scale,
@@ -147,7 +157,7 @@ impl CameraWindow {
             height_px: request.height_px,
         };
         // Подгонка не удалась (нулевой размер) — прошёл бы только мусор: просим размер как есть, оконная система решит.
-        let wanted = snap_to_phone_proportions(requested, self.host.control.profile()).unwrap_or(requested);
+        let wanted = snap_to_phone_proportions(requested, &self.profile).unwrap_or(requested);
         self.apply_inner_size(WinitPhysicalSize::new(wanted.width_px, wanted.height_px));
         let applied = self.window.inner_size();
         Ok(WindowSizeRequest {
@@ -166,7 +176,9 @@ impl CameraWindow {
             WindowEvent::Focused(false) => {
                 // Отпускание Ctrl и кнопок мог «съесть» другой клиент: считаем их отпущенными.
                 self.ctrl = ButtonState::Released;
-                report("потеря фокуса", self.host.control.focus_lost());
+                if let Some(control) = self.control() {
+                    report("потеря фокуса", control.focus_lost());
+                }
             }
             WindowEvent::CursorLeft { .. } => self.send_pointer(PointerInput::CursorLeft),
             WindowEvent::CursorMoved { position, .. } => self.on_cursor_moved(position.x, position.y),
@@ -202,10 +214,21 @@ impl CameraWindow {
         {
             return abort;
         }
-        let control = &self.host.control;
-        // Сигнал композитора «кадр показан» — тик `VsyncSource` приложения (аналог Choreographer телефона).
-        self.vsync.frame_shown(control.now());
-        report("кадр окна", control.on_frame());
+        if let Some(session) = self.host.session() {
+            // Сигнал композитора «кадр показан» — тик `VsyncSource` приложения (аналог Choreographer телефона).
+            // Такт принадлежит запуску приложения: после смены сцены он берётся у нового.
+            if self
+                .vsync
+                .as_ref()
+                .is_none_or(|(generation, _)| *generation != session.generation)
+            {
+                self.vsync = Some((session.generation, session.control.vsync_feed()));
+            }
+            if let Some((_, vsync)) = &self.vsync {
+                vsync.frame_shown(session.control.now());
+            }
+            report("кадр окна", session.control.on_frame());
+        }
         // `pre_present_notify` просит у композитора сигнал на СЛЕДУЮЩИЙ коммит Vulkan, а `request_redraw` ставит
         // следующий `RedrawRequested`: winit отдаст его, когда сигнал придёт (E152: рисует не winit, а рендер).
         self.window.pre_present_notify();
@@ -228,15 +251,12 @@ impl CameraWindow {
 
     /// Показывает экран на поверхности этого окна. `AlreadyThere` — экран уже показан.
     fn show_screen(&mut self) -> Result<ScreenTransition, ShowError> {
-        if self.host.control.is_screen_shown() {
+        if self.control().is_some_and(|control| control.is_screen_shown()) {
             self.presence = Presence::Visible;
             return Ok(ScreenTransition::AlreadyThere);
         }
         let surface = WaylandSurfaceWindow::new(Arc::clone(&self.window))?;
-        self.host
-            .control
-            .show_screen(Box::new(surface))
-            .map_err(ShowError::Refused)?;
+        self.host.show_screen(Box::new(surface)).map_err(ShowError::Refused)?;
         self.presence = Presence::Visible;
         // Петля такта могла остановиться, пока поверхности не было: композитор не пришлёт сигнал на коммит,
         // которого не было, и без этого `RedrawRequested` больше не придёт.
@@ -244,14 +264,33 @@ impl CameraWindow {
         Ok(ScreenTransition::Changed)
     }
 
+    /// Приложение сменилось (открыли другую сцену), а окно видно — показываем экран новому.
+    ///
+    /// Зовётся на каждом обороте цикла: после смены поверхности нет, и `RedrawRequested` сам не придёт.
+    pub fn sync_with_host(&mut self) {
+        if self.presence != Presence::Visible || self.control().is_none_or(|control| control.is_screen_shown()) {
+            return;
+        }
+        if let Err(error) = self.show_screen() {
+            // Без этого отказ повторялся бы на каждом обороте цикла; вернуть экран — Ctrl+B.
+            self.presence = Presence::Hidden;
+            tracing::error!(%error, "экран не показан после смены сцены");
+        }
+    }
+
     /// Намерение «приложение в фон»: экран убирается с поверхности окна, рендер живёт без неё (как `onPause` +
     /// `surfaceDestroyed` на телефоне). Повтор при убранном экране — `AlreadyThere`, не ошибка.
     pub fn send_to_background(&mut self) -> Result<ScreenTransition, WindowControlError> {
-        if !self.host.control.is_screen_shown() {
+        let Some(control) = self.control() else {
+            return Err(WindowControlError::ScreenRefused(
+                "идёт смена сцены, повторите чуть позже".to_owned(),
+            ));
+        };
+        if !control.is_screen_shown() {
             self.presence = Presence::Hidden;
             return Ok(ScreenTransition::AlreadyThere);
         }
-        let release = self.host.control.withdraw_screen(MINIMIZE_RELEASE_TIMEOUT);
+        let release = control.withdraw_screen(MINIMIZE_RELEASE_TIMEOUT);
         // Экран убран приложением в любом случае, даже если рендер не подтвердил уход: окно считается фоновым.
         self.presence = Presence::Hidden;
         match release {
@@ -280,7 +319,7 @@ impl CameraWindow {
 
     /// Клавиша Ctrl+B: экран показан — в фон, иначе — вернуть.
     fn toggle_background(&mut self) {
-        let side = if self.host.control.is_screen_shown() {
+        let side = if self.control().is_some_and(|control| control.is_screen_shown()) {
             ScreenSide::Background
         } else {
             ScreenSide::Foreground
@@ -314,7 +353,7 @@ impl CameraWindow {
     }
 
     fn on_resized(&mut self, size: WinitPhysicalSize<u32>) {
-        let profile = self.host.control.profile();
+        let profile = &self.profile;
         let actual = PhysicalSize {
             width_px: size.width,
             height_px: size.height,
@@ -347,7 +386,7 @@ impl CameraWindow {
             // Размер придёт позже событием `Resized`: там он и будет учтён.
             return;
         };
-        let profile = self.host.control.profile();
+        let profile = &self.profile;
         self.scale.observe_window_width(
             profile,
             PhysicalSize {
@@ -365,7 +404,7 @@ impl CameraWindow {
 
     fn on_cursor_moved(&self, x_px: f64, y_px: f64) {
         let inner = self.window.inner_size();
-        let mapping = self.host.control.profile().window_to_surface(
+        let mapping = self.profile.window_to_surface(
             WindowPoint { x_px, y_px },
             PhysicalSize {
                 width_px: inner.width,
@@ -392,7 +431,9 @@ impl CameraWindow {
                     ElementState::Pressed => KeyEdge::Down,
                     ElementState::Released => KeyEdge::Up,
                 };
-                report("клавиша", self.host.control.key(key, edge, self.ctrl));
+                if let Some(control) = self.control() {
+                    report("клавиша", control.key(key, edge, self.ctrl));
+                }
             }
             KeyAction::Window(step) if event.state == ElementState::Pressed => self.step_scale(step),
             // Переключатель срабатывает один раз на нажатие: автоповтор зажатой клавиши гонял бы экран туда-сюда.
@@ -405,7 +446,7 @@ impl CameraWindow {
     }
 
     fn step_scale(&mut self, step: ScaleStep) {
-        let profile = self.host.control.profile();
+        let profile = &self.profile;
         let size = match step {
             ScaleStep::Larger => self.scale.step_larger(profile),
             ScaleStep::Smaller => self.scale.step_smaller(profile),
@@ -415,7 +456,14 @@ impl CameraWindow {
     }
 
     fn send_pointer(&self, input: PointerInput) {
-        report("мышь", self.host.control.pointer(input));
+        if let Some(control) = self.control() {
+            report("мышь", control.pointer(input));
+        }
+    }
+
+    /// Управление текущим приложением; `None` — идёт смена сцены, событие некому отдать.
+    fn control(&self) -> Option<Arc<DesktopControl>> {
+        self.host.session().map(|session| Arc::clone(&session.control))
     }
 }
 

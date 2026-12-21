@@ -197,6 +197,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-source"
+version = "0.1.0"
+dependencies = [
+ "camera-core",
+ "raw-frame-stream",
+ "shell-contract",
+ "thiserror",
+]
+
+[[package]]
 name = "cexpr"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -272,18 +282,32 @@ name = "desktop-platform"
 version = "0.1.0"
 dependencies = [
  "android-shell",
+ "app-config",
  "camera-android",
+ "camera-contract",
  "camera-core",
+ "camera-source",
  "fasticamera-app",
+ "frame-journal",
  "gpu-vulkan",
+ "isp-vulkan",
+ "jpeg-encoder",
+ "look-contract",
+ "photo-output",
  "raw-frame-stream",
+ "raw-series-recorder",
  "render-loop",
  "serde",
  "serde_json",
+ "settings-contract",
  "shell-contract",
+ "still-contract",
  "thiserror",
  "tracing",
  "ui-core",
+ "video-contract",
+ "video-output",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -500,6 +524,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "kurbo"
@@ -851,6 +881,27 @@ dependencies = [
  "ui-render-vulkan",
  "video-contract",
  "video-stabilization",
+]
+
+[[package]]
+name = "replay-camera"
+version = "0.1.0"
+dependencies = [
+ "android-shell",
+ "camera-android",
+ "camera-contract",
+ "camera-core",
+ "camera-source",
+ "frame-journal",
+ "libc",
+ "raw-frame-stream",
+ "raw-series",
+ "scene-inputs",
+ "serde",
+ "serde_json",
+ "shell-contract",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -1355,3 +1406,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zune-core"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3514e5fd6f1c692bc739bae3db0800e91556c305919b06c4d757f69be1da4453"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6eb1cee40a2340f6da285a47e41ff72a40a3a62b23ded56a1612683014489165"
+dependencies = [
+ "zune-core",
+]

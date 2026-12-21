@@ -26,6 +26,7 @@ mod journal_entry;
 mod mapping;
 mod present_history;
 mod present_time;
+mod presentation_mode;
 #[cfg(feature = "test-support")]
 mod readback;
 #[cfg(not(target_os = "android"))]
@@ -51,7 +52,6 @@ use std::sync::Arc;
 use gpu_vulkan::context::{GpuContext, GpuContextConfig};
 use gpu_vulkan::device::DeviceProfile;
 use gpu_vulkan::error::GpuInitError;
-use gpu_vulkan::swapchain::PresentationSurface;
 use shell_contract::surface::{NativeSurface, SurfaceSize};
 
 use crate::backend::{
@@ -72,37 +72,10 @@ use camera::{
     ViewfinderSettings, ViewfinderStats, VulkanStillGpu, VulkanStillSettings, WhiteBalanceParts,
 };
 use census::census_by_kind;
+use presentation_mode::PresentationMode;
 use session::{AttachedDisplay, CameraAttach};
 
 const LOG_TARGET: &str = "fasticamera::render::vulkan";
-
-/// Как окно из `attach` превращается в поверхность показа.
-#[derive(Debug, Clone, Copy)]
-enum PresentationMode {
-    /// Боевой режим: окно Android передаётся цели во владение.
-    #[cfg(target_os = "android")]
-    AndroidWindow,
-    /// Стенд ПК: цель работает на headless-surface, а окно хранит сам бэкенд.
-    #[cfg(not(target_os = "android"))]
-    HeadlessBench,
-    /// Настольная сборка ПК с настоящим окном Wayland: окно передаётся цели во владение (`sim-07`).
-    #[cfg(not(target_os = "android"))]
-    WaylandWindow,
-}
-
-impl PresentationMode {
-    /// Возвращает поверхность для цели и окно, которое бэкенд должен удержать сам.
-    fn wrap_window(self, window: NativeSurface) -> (PresentationSurface, Option<NativeSurface>) {
-        match self {
-            #[cfg(target_os = "android")]
-            PresentationMode::AndroidWindow => (PresentationSurface::Android(window), None),
-            #[cfg(not(target_os = "android"))]
-            PresentationMode::HeadlessBench => (PresentationSurface::Headless, Some(window)),
-            #[cfg(not(target_os = "android"))]
-            PresentationMode::WaylandWindow => (PresentationSurface::Wayland(window), None),
-        }
-    }
-}
 
 /// Бэкенд показа на Vulkan. Все методы вызываются из потока рендера.
 pub struct VulkanDisplayBackend {

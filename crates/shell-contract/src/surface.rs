@@ -55,6 +55,23 @@ pub trait PlatformWindow: Send {
     fn raw_display(&self) -> Option<NonNull<c_void>> {
         None
     }
+
+    /// Рендер поставил в показ на эту поверхность кадр записи (`sim-08`, приёмник без кодека на ПК). На телефоне
+    /// кадр забирает сам кодер из `ANativeWindow`, поэтому метода там нет. Зовётся из потока рендера ровно один раз
+    /// на каждый удачный показ кадра записи и обязан вернуться быстро. Поверхностям экрана это не нужно.
+    #[cfg(not(target_os = "android"))]
+    fn frame_presented(&self, _frame: PresentedFrame) {}
+}
+
+/// Кадр записи, поставленный в показ на поверхность кодера (только ПК, `sim-08`).
+#[cfg(not(target_os = "android"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresentedFrame {
+    /// Номер показа у этого подключения кодера: с единицы, растёт на каждый кадр (тот же, что в журнале
+    /// `encoder_present`).
+    pub present_id: u32,
+    /// Метка времени кадра на шкале файла: метка сенсора `CLOCK_BOOTTIME` за вычетом пауз, нс.
+    pub pts_ns: i64,
 }
 
 /// Surface экрана с номером поколения. Пока значение живо, окно не будет уничтожено
@@ -82,6 +99,12 @@ impl NativeSurface {
     #[cfg(not(target_os = "android"))]
     pub fn raw_display(&self) -> Option<NonNull<c_void>> {
         self.window.raw_display()
+    }
+
+    /// Сообщает поверхности о кадре записи (см. [`PlatformWindow::frame_presented`]).
+    #[cfg(not(target_os = "android"))]
+    pub fn frame_presented(&self, frame: PresentedFrame) {
+        self.window.frame_presented(frame);
     }
 }
 

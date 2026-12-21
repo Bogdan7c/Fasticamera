@@ -43,6 +43,7 @@ pub use battery_current::{
 };
 pub use control::{ControlHandle, ControlOutcome, PostOutcome};
 pub use environment::{EnvironmentCounters, EnvironmentSampler, EnvironmentSettings};
+pub use frame_journal::SimulatorRun;
 pub use launch::{
     FlightRecorderConfigError, FlightRecorderLaunch, FlightRecorderSection, LaunchLayers, LaunchOverride,
 };

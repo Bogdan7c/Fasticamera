@@ -61,7 +61,7 @@ pub use ordinal::JournalOrdinal;
 pub use outcome::{BeginOutcome, ClearOutcome, ClearSummary, EndOutcome, IoStage, JournalFailure, RecordingSummary};
 pub use recording::{
     AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
-    SceneJournalStart, SettingsSnapshot, VideoInfo,
+    SceneJournalStart, SettingsSnapshot, SimulatorRun, VideoInfo,
 };
 pub use service::JournalService;
 pub use sink::JournalSink;

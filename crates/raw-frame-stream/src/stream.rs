@@ -129,6 +129,15 @@ pub enum ViewfinderPeek {
     StreamInactive,
 }
 
+/// Очередь видоискателя глазами производителя ([`RawFrameProducer::viewfinder_room`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewfinderRoom {
+    /// Сколько ещё кадров очередь примет, ничего не вытеснив.
+    pub free: usize,
+    /// Сколько кадров эпохи ещё не забрано: лежат в очереди или ждут свой результат.
+    pub occupied: usize,
+}
+
 /// Почему потребитель «ни одного молча» не получил кадр.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -384,6 +393,21 @@ impl RawFrameProducer {
                 // Тёплая эпоха считается отдельно; чужая — не считается нигде.
                 state.note_standby_pool_exhausted(epoch);
             }
+        })
+    }
+
+    /// Сколько ещё кадров эпохи `epoch` очередь видоискателя примет, ничего не вытеснив, при действующей политике, и
+    /// сколько её кадров ещё не забрано.
+    ///
+    /// Нужен производителю, который умеет ждать (проигрыватель записи): настоящая камера не ждёт и метод не зовёт.
+    /// Пустоту очереди по свободному месту не угадать: ёмкость меняется посреди потока (фото ↔ видео). `None` —
+    /// эпоха не показываемая (тёплая, закрытая, чужая): очереди у неё нет и ждать нечего.
+    pub fn viewfinder_room(&self, epoch: StreamEpoch) -> Option<ViewfinderRoom> {
+        self.hub.with_state(|state, _| {
+            state.accepts(epoch).then(|| ViewfinderRoom {
+                free: state.viewfinder.room().saturating_sub(state.pending.len()),
+                occupied: state.viewfinder.queued() + state.pending.len(),
+            })
         })
     }
 
