@@ -14,6 +14,8 @@ use std::time::Instant;
 use android_shell::encoder_experiment::EncoderExperiment;
 use android_shell::encoder_operating_rate::EncoderOperatingRate;
 use serde::Serialize;
+
+use crate::flight_recorder::{FlightRecorderLink, RecordingJournal};
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::commands::{PlatformCommand, ShellCommands};
 use shell_contract::diagnostics::ShellDiagnostics;
@@ -257,6 +259,9 @@ pub struct ScenarioContext<'call> {
     pub camera: &'call CameraServices,
     /// Диагностика экрана камеры (только чтение): статус, отчёт кадров, счётчики входа, журнал фейк-снимков.
     pub camera_screen: &'call CameraScreenService,
+    /// Журнал «чёрный ящик» приложения, которое ведёт сценарий (sim-06: не процесса). Наружу — только
+    /// [`ScenarioContext::recording_journal`].
+    flight_recorder: &'call FlightRecorderLink,
     pub gyro_request: GyroRequest,
     pub now: Instant,
     output: &'call mut dyn ScenarioOutput,
@@ -276,6 +281,7 @@ impl<'call> ScenarioContext<'call> {
         gpu: &'call GpuServices,
         camera: &'call CameraServices,
         camera_screen: &'call CameraScreenService,
+        flight_recorder: &'call FlightRecorderLink,
         gyro_request: GyroRequest,
         now: Instant,
         output: &'call mut dyn ScenarioOutput,
@@ -289,11 +295,18 @@ impl<'call> ScenarioContext<'call> {
             gpu,
             camera,
             camera_screen,
+            flight_recorder,
             gyro_request,
             now,
             output,
             scenario,
         }
+    }
+
+    /// Журнал записи для рекордера сценария (E16): журнал приложения или «выключенный», если журнала нет —
+    /// тогда рекордер работает как без журнала.
+    pub fn recording_journal(&self) -> RecordingJournal {
+        self.flight_recorder.recording_journal()
     }
 
     /// Пишет стадию сценария с дополнительными полями.

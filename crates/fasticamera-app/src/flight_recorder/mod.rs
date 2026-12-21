@@ -54,15 +54,6 @@ pub use service_wiring::{FlightRecorder, FlightRecorderLink, RecorderIdentity};
 pub use thermal::{ThermalJournal, note_thermal_reading};
 pub use thermal_source::ThermalSource;
 
-/// Журнал записи для рекордеров сценариев (E16: проверочные записи агент снимает сценарием, без нажатий на экране).
-/// Берёт журнал процесса; до `initialize` или без журнала — «выключенный», рекордер работает как раньше.
-pub fn scenario_recording_journal() -> RecordingJournal {
-    crate::runtime::process_runtime()
-        .flight_recorder()
-        .map(FlightRecorderLink::recording_journal)
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod launch_overrides_tests;
 #[cfg(test)]

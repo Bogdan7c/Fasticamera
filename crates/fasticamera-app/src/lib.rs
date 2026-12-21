@@ -11,11 +11,15 @@
 //!   `render_route`/`render_wiring` (передача surface потоку рендера), `gpu_services`, `gpu_config`,
 //!   `camera_config`/`camera_wiring`/`camera_service`/`camera_lifecycle` (движок камеры, его политика
 //!   жизненного цикла и сервис для сценариев);
-//! * только Android: `jni_exports` (`JNI_OnLoad`, `RegisterNatives`), `shell_wiring`
-//!   (установка `android-shell`, запуск потоков рендера и камеры и поток маршрутизатора), `vulkan_diagnostics`
-//!   (разовые GPU-проверки на `gpu-vulkan`) и приёмник `logging::logcat_sink`.
+//! * общая сборка приложения `app_assembly` (sim-06): одна функция `assemble_app` собирает приложение из запуска
+//!   (конфиг, папка, журнал) и частей платформы (`PlatformParts`); ей собирают и Android, и ПК;
+//! * только Android: `jni_exports` (`JNI_OnLoad`, `RegisterNatives`), `android_platform` (части платформы Android:
+//!   оболочка `android-shell`, показ, Camera2, службы снимка), `shell_wiring` (Android собирает приложение общей
+//!   сборкой и держит его на процесс), `vulkan_diagnostics` (разовые GPU-проверки на `gpu-vulkan`) и приёмник
+//!   `logging::logcat_sink`.
 
 pub mod ae_trace_scenario_config;
+pub mod app_assembly;
 pub mod app_directory;
 pub mod app_settings;
 pub mod auto_exposure_link;
@@ -155,12 +159,10 @@ pub mod white_sources;
 pub mod zoom_scenario_config;
 
 #[cfg(target_os = "android")]
+mod android_platform;
+#[cfg(target_os = "android")]
 mod jni_exports;
 #[cfg(target_os = "android")]
-mod scene_wiring;
-#[cfg(target_os = "android")]
 mod shell_wiring;
-#[cfg(target_os = "android")]
-mod still_android_wiring;
 #[cfg(target_os = "android")]
 mod vulkan_diagnostics;

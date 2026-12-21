@@ -182,6 +182,9 @@ pub struct EventRouter {
     recording_state: RecordingStateProbe,
     /// Журнал «чёрный ящик»: показания монитора нагрева (`thermal_changed`, `power_sample`). По умолчанию — пустышка.
     journal: crate::flight_recorder::ThermalJournal,
+    /// Журнал «чёрный ящик» ЭТОГО приложения для рекордеров наблюдающих сценариев (E16): из него сценарий берёт журнал
+    /// записи (sim-06: раньше — из среды процесса). По умолчанию — недоступный: записи сценариев идут без журнала.
+    scenario_flight_recorder: crate::flight_recorder::FlightRecorderLink,
 }
 
 /// Источник состояния видеозаписи для порядка паузы.
@@ -246,6 +249,9 @@ impl EventRouter {
             pause: PauseSequencer::new(PauseSequenceConfig::default()),
             recording_state: RecordingStateProbe::CameraScreenService,
             journal: crate::flight_recorder::ThermalJournal::default(),
+            scenario_flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable(
+                "журнал сценариям не подключён",
+            ),
         };
         (router, ScenarioStarter { sender })
     }
@@ -291,6 +297,14 @@ impl EventRouter {
     #[must_use]
     pub fn with_journal_sink(mut self, sink: impl Into<crate::flight_recorder::ThermalJournal>) -> Self {
         self.set_journal_sink(sink);
+        self
+    }
+
+    /// Подключает журнал приложения к рекордерам наблюдающих сценариев: запуск сценария с `-e flight_recorder on`
+    /// снимает журнал записи без нажатий (E16). Без вызова — записи сценариев идут без журнала.
+    #[must_use]
+    pub fn with_scenario_flight_recorder(mut self, link: crate::flight_recorder::FlightRecorderLink) -> Self {
+        self.scenario_flight_recorder = link;
         self
     }
 
@@ -590,6 +604,7 @@ impl EventRouter {
             &self.gpu,
             &self.camera,
             &self.camera_screen,
+            &self.scenario_flight_recorder,
             self.gyro_request,
             Instant::now(),
             self.output.as_mut(),

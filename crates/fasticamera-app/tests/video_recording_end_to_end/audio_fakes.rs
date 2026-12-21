@@ -42,11 +42,31 @@ pub(super) const DEFAULT_TONE_HZ: f64 = 1000.0;
 /// Амплитуда «микрофонного» синуса (доля полной шкалы).
 pub(super) const TONE_AMPLITUDE: f64 = 0.25;
 
+/// Часы «микрофона»: от чего отсчитывается время кусков звука и в каком темпе куски отдаются.
+#[derive(Clone, Copy)]
+enum MicrophoneClock {
+    /// Время — от заданной точки на часах BOOTTIME, куски отдаются быстрее реального времени (по 8 мс на кусок
+    /// в 20 мс звука). Для тестов, которые сами задают ось времени видео.
+    FixedOrigin { origin_boottime_ns: i64 },
+    /// Как настоящий микрофон: время первого куска — BOOTTIME в момент открытия потока, куски отдаются в реальном
+    /// темпе. Для стенда, где видео идёт по настоящим часам «сейчас».
+    LiveFromStreamOpen,
+}
+
+/// Темп, в котором поток отдаёт куски звука.
+#[derive(Clone, Copy)]
+enum ChunkPace {
+    /// Короткая пауза на кусок: звук идёт быстрее реального времени.
+    Fast,
+    /// Кусок отдаётся не раньше, чем «записался» бы на настоящем микрофоне.
+    RealTime,
+}
+
 pub(super) struct FakeAudioCaptureService {
     usb_connected: bool,
     bluetooth_connected: bool,
     a2dp_music_active: bool,
-    origin_boottime_ns: i64,
+    clock: MicrophoneClock,
     open_calls: AtomicU64,
     /// Частота синуса, который «слышит» микрофон.
     tone_hz: f64,
@@ -59,11 +79,20 @@ pub(super) struct FakeAudioCaptureService {
 impl FakeAudioCaptureService {
     /// Микрофон без внешних устройств и без музыки по A2DP; синус `DEFAULT_TONE_HZ`.
     pub(super) fn new(origin_boottime_ns: i64) -> Self {
+        Self::with_clock(MicrophoneClock::FixedOrigin { origin_boottime_ns })
+    }
+
+    /// Микрофон на настоящих часах: время кусков — от открытия потока, темп — реальный (стенд приложения целиком).
+    pub(super) fn live() -> Self {
+        Self::with_clock(MicrophoneClock::LiveFromStreamOpen)
+    }
+
+    fn with_clock(clock: MicrophoneClock) -> Self {
         Self {
             usb_connected: false,
             bluetooth_connected: false,
             a2dp_music_active: false,
-            origin_boottime_ns,
+            clock,
             open_calls: AtomicU64::new(0),
             tone_hz: DEFAULT_TONE_HZ,
             opened_specs: Mutex::new(Vec::new()),
@@ -100,8 +129,31 @@ pub(super) struct FakeAudioStream {
     channel_count: u8,
     frame_cursor: u64,
     origin_boottime_ns: i64,
+    pace: ChunkPace,
     tone_hz: f64,
     chunks_read: Arc<AtomicU64>,
+}
+
+impl FakeAudioStream {
+    /// Ждёт, пока кусок можно отдать: в быстром темпе — короткая пауза, в реальном — пока на часах BOOTTIME
+    /// не наступит конец куска (настоящий микрофон не отдаёт звук раньше, чем его услышал).
+    fn wait_for_chunk(&self, chunk_frames: u64) {
+        match self.pace {
+            ChunkPace::Fast => thread::sleep(Duration::from_millis(8)),
+            ChunkPace::RealTime => {
+                let chunk_end_ns = self.boottime_at_frame(self.frame_cursor + chunk_frames);
+                let now_ns = i64::try_from(frame_journal::boottime_ns()).unwrap_or(i64::MAX);
+                if let Ok(remaining_ns) = u64::try_from(chunk_end_ns - now_ns) {
+                    thread::sleep(Duration::from_nanos(remaining_ns));
+                }
+            }
+        }
+    }
+
+    /// Время на часах BOOTTIME, когда микрофон «услышал» сэмпл с этим номером.
+    fn boottime_at_frame(&self, frame_index: u64) -> i64 {
+        self.origin_boottime_ns + (frame_index as i64) * 1_000_000_000 / i64::from(self.sample_rate_hz)
+    }
 }
 
 impl AudioCaptureStream for FakeAudioStream {
@@ -119,8 +171,8 @@ impl AudioCaptureStream for FakeAudioStream {
     }
 
     fn read_chunk(&mut self, out_bytes: &mut Vec<u8>) -> Result<AudioReadStatus, AudioCaptureError> {
-        thread::sleep(Duration::from_millis(8));
         let frames = 960_usize;
+        self.wait_for_chunk(frames as u64);
         let bps = self.encoding.bytes_per_sample();
         let total_bytes = frames * usize::from(self.channel_count) * bps;
         out_bytes.clear();
@@ -145,8 +197,7 @@ impl AudioCaptureStream for FakeAudioStream {
                 }
             }
         }
-        let chunk_boottime_ns =
-            self.origin_boottime_ns + ((self.frame_cursor as i64) * 1_000_000_000 / i64::from(self.sample_rate_hz));
+        let chunk_boottime_ns = self.boottime_at_frame(self.frame_cursor);
         self.frame_cursor += frames as u64;
         self.chunks_read.fetch_add(1, Ordering::SeqCst);
         Ok(AudioReadStatus {
@@ -193,6 +244,14 @@ impl AudioCaptureService for FakeAudioCaptureService {
         } else {
             AudioSampleEncoding::Pcm16Le
         };
+        // Точка отсчёта и темп потока — по часам микрофона; «живой» микрофон начинает слышать в момент открытия.
+        let (origin_boottime_ns, pace) = match self.clock {
+            MicrophoneClock::FixedOrigin { origin_boottime_ns } => (origin_boottime_ns, ChunkPace::Fast),
+            MicrophoneClock::LiveFromStreamOpen => (
+                i64::try_from(frame_journal::boottime_ns()).unwrap_or(i64::MAX),
+                ChunkPace::RealTime,
+            ),
+        };
         Ok(Box::new(FakeAudioStream {
             route: AudioRouteInfo {
                 requested_source: spec.source,
@@ -212,7 +271,8 @@ impl AudioCaptureService for FakeAudioCaptureService {
             sample_rate_hz: spec.sample_rate_hz,
             channel_count: spec.channel_count,
             frame_cursor: 0,
-            origin_boottime_ns: self.origin_boottime_ns,
+            origin_boottime_ns,
+            pace,
             tone_hz: self.tone_hz,
             chunks_read: Arc::clone(&self.chunks_read),
         }))
