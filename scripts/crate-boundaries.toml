@@ -4,7 +4,7 @@
 schema_version = 1
 
 # Допустимые роли. Роль, которой нет в этом списке, — ошибка конфигурации (код 2).
-roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_root"]
+roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_root", "desktop_platform"]
 
 # Роль каждого crate-а workspace. Будущие crate-ы из плана перечислены заранее:
 # пока их нет в workspace, скрипт лишь сообщает о них информационной строкой.
@@ -65,6 +65,8 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "photo-output" = "output"
 "video-output" = "output"
 "fasticamera-app" = "composition_root"
+# План flight-recorder, сессия sim-07 (E155): платформенная часть настольной сборки на ПК (заглушки служб, папки, мышь и клавиши, такт). В APK не входит.
+"desktop-platform" = "desktop_platform"
 
 # Поля правила:
 #   applies_to          — роли, к которым правило применяется;
@@ -334,7 +336,22 @@ reason = "camera-android не знает про UI, Vulkan и ISP, README «Вл
 id = "app-is-graph-leaf"
 applies_to = ["platform_neutral", "android_platform", "gpu", "output", "composition_root"]
 forbid = ["fasticamera-app"]
-reason = "fasticamera-app — composition root и лист графа: от него никто не зависит, README «Карта модулей»"
+reason = "fasticamera-app — composition root и лист графа: от него никто из продукта не зависит, README «Карта модулей». Роль desktop_platform сюда намеренно не входит: crate desktop-platform поставляет части ПК в ту же общую сборку assemble_app и сам — лист для инструмента tools/desktop (E155, sim-07)"
+
+[[rules]]
+id = "desktop-platform-only-for-tools"
+applies_to = ["platform_neutral", "android_platform", "gpu", "output", "composition_root"]
+forbid = ["desktop-platform"]
+reason = "платформенная часть ПК (E155) — пара к android-shell для настольной сборки: её подключает только инструмент tools/desktop вне рабочего набора, ни один crate продукта на неё не зависит, план flight-recorder, сессия sim-07"
+
+[[rules]]
+id = "no-window-libraries-in-workspace"
+applies_to = ["platform_neutral", "android_platform", "gpu", "output", "composition_root", "desktop_platform"]
+forbid = [
+  "winit", "egui", "eframe", "egui-winit", "raw-window-handle", "glow", "glutin", "glutin-winit",
+  "wayland-client", "wayland-backend", "smithay-client-toolkit", "x11rb",
+]
+reason = "оконные библиотеки живут только в инструменте tools/desktop со своим Cargo.lock (E155, как DN4 для стенда ISP Lab): ни один crate рабочего набора, включая desktop-platform, их не тянет, и состав APK не меняется, план flight-recorder, сессия sim-07"
 
 [[source_rules]]
 id = "gpu-ffi-only-in-safety-module"

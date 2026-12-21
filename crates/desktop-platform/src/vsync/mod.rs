@@ -1,0 +1,211 @@
+//! Такт экрана ПК (E152): аналог Choreographer телефона для `VsyncSource`.
+//!
+//! Два источника тиков:
+//! * сигнал композитора «кадр показан» ([`VsyncFeed::frame_shown`]): инструмент зовёт его, когда
+//!   оконная система сообщила о показе (в winit это `RedrawRequested` после `pre_present_notify`);
+//! * запасной метроном (свой поток): Android-Choreographer тикает и без показа, поэтому рендер не
+//!   должен вставать, когда окно свёрнуто или закрыто, а в режиме без окна метроном — единственный источник.
+//!
+//! Решения о тиках — в чистом ядре (`tick_core`), здесь — подписки, поток метронома и канал сигналов.
+//! Остановка подписки (`Drop`) останавливает поток метронома и ждёт его конца.
+
+mod refresh_rate;
+mod tick_core;
+
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use shell_contract::clock::MonotonicNanos;
+use shell_contract::vsync::{VsyncSlot, VsyncSource, VsyncSourceError, VsyncSubscription};
+
+use crate::clock::MonotonicClock;
+pub use refresh_rate::{InvalidRefreshRate, RefreshRate};
+pub use tick_core::{CompositorSignalOutcome, MetronomeStep, VsyncCounters, VsyncMode};
+use tick_core::{SharedCounters, TickCore};
+
+/// Как настроен такт.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VsyncConfig {
+    /// Частота монитора: из неё берётся период.
+    pub refresh_rate: RefreshRate,
+    /// Источники тиков.
+    pub mode: VsyncMode,
+}
+
+/// Итог доставки сигнала композитора живым подпискам.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FeedReport {
+    /// Сколько подписок было живо. Ноль — сигнал никому не нужен (рендер не запущен или остановлен).
+    pub subscriptions: usize,
+    /// В скольких из них тик опубликован.
+    pub published: usize,
+    /// В скольких подавлен (предыдущий тик ближе полупериода).
+    pub suppressed: usize,
+}
+
+type Registry = Arc<Mutex<Vec<Weak<TickCore>>>>;
+
+/// Канал сигналов композитора: его держит инструмент окна. Дёшево клонируется.
+#[derive(Clone)]
+pub struct VsyncFeed {
+    subscriptions: Registry,
+}
+
+impl VsyncFeed {
+    /// Композитор сообщил, что кадр показан в момент `now` (те же часы, что у касаний).
+    pub fn frame_shown(&self, now: MonotonicNanos) -> FeedReport {
+        let mut subscriptions = self.subscriptions.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut report = FeedReport::default();
+        // Мёртвые подписки (рендер остановился) убираются по пути.
+        subscriptions.retain(|weak| match weak.upgrade() {
+            Some(core) => {
+                report.subscriptions += 1;
+                match core.on_compositor_signal(now) {
+                    CompositorSignalOutcome::Published => report.published += 1,
+                    CompositorSignalOutcome::SuppressedTooClose => report.suppressed += 1,
+                    CompositorSignalOutcome::IgnoredInMetronomeMode => {}
+                }
+                true
+            }
+            None => false,
+        });
+        report
+    }
+}
+
+/// Источник vsync настольной платформы.
+pub struct DesktopVsync {
+    config: VsyncConfig,
+    clock: Arc<dyn MonotonicClock>,
+    subscriptions: Registry,
+    counters: Arc<SharedCounters>,
+}
+
+impl DesktopVsync {
+    pub fn new(config: VsyncConfig, clock: Arc<dyn MonotonicClock>) -> Self {
+        Self {
+            config,
+            clock,
+            subscriptions: Arc::new(Mutex::new(Vec::new())),
+            counters: Arc::new(SharedCounters::default()),
+        }
+    }
+
+    /// Канал сигналов композитора для инструмента окна.
+    pub fn feed(&self) -> VsyncFeed {
+        VsyncFeed {
+            subscriptions: Arc::clone(&self.subscriptions),
+        }
+    }
+
+    /// Сколько тиков дал каждый источник за всё время (диагностика).
+    pub fn counters(&self) -> VsyncCounters {
+        self.counters.snapshot()
+    }
+}
+
+impl VsyncSource for DesktopVsync {
+    fn start_vsync(&self) -> Result<VsyncSubscription, VsyncSourceError> {
+        let slot = Arc::new(VsyncSlot::new());
+        let core = Arc::new(TickCore::new(
+            Arc::clone(&slot),
+            self.config.mode,
+            self.config.refresh_rate.period(),
+            self.clock.now(),
+            Arc::clone(&self.counters),
+        ));
+        let stop = Arc::new(StopSignal::default());
+        let metronome = {
+            let core = Arc::clone(&core);
+            let stop = Arc::clone(&stop);
+            let clock = Arc::clone(&self.clock);
+            thread::Builder::new()
+                .name("desktop-vsync".to_owned())
+                .spawn(move || run_metronome(&core, clock.as_ref(), &stop))
+                .map_err(|error| VsyncSourceError::PlatformFailure {
+                    reason: format!("поток метронома такта не создан: {error}"),
+                })?
+        };
+        // Подписка видна сигналам композитора только после того, как метроном запущен.
+        self.subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::downgrade(&core));
+        Ok(VsyncSubscription::new(
+            slot,
+            Box::new(MetronomeGuard {
+                stop,
+                metronome: Some(metronome),
+            }),
+        ))
+    }
+}
+
+/// Сигнал остановки потока метронома: флаг + пробуждение спящего.
+#[derive(Default)]
+struct StopSignal {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl StopSignal {
+    fn request_stop(&self) {
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.wake.notify_all();
+    }
+
+    /// Спит не дольше `duration`; `true`, если за это время (или раньше) попросили остановиться.
+    fn sleep_or_stopped(&self, duration: Duration) -> bool {
+        let stopped = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
+        if *stopped {
+            return true;
+        }
+        let (stopped, _) = self
+            .wake
+            .wait_timeout(stopped, duration)
+            .unwrap_or_else(PoisonError::into_inner);
+        *stopped
+    }
+
+    fn is_stopped(&self) -> bool {
+        *self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Поток метронома: только спит и спрашивает ядро, что делать.
+fn run_metronome(core: &TickCore, clock: &dyn MonotonicClock, stop: &StopSignal) {
+    while !stop.is_stopped() {
+        match core.metronome_step(clock.now()) {
+            MetronomeStep::FireAt(frame_time) => {
+                core.publish_metronome_tick(frame_time);
+            }
+            MetronomeStep::WaitFor(duration) => {
+                if stop.sleep_or_stopped(duration) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Останавливает метроном при уничтожении подписки и ждёт конец потока: за приложением потоков не остаётся.
+struct MetronomeGuard {
+    stop: Arc<StopSignal>,
+    metronome: Option<JoinHandle<()>>,
+}
+
+impl Drop for MetronomeGuard {
+    fn drop(&mut self) {
+        self.stop.request_stop();
+        if let Some(metronome) = self.metronome.take()
+            && metronome.join().is_err()
+        {
+            tracing::error!(target: "desktop_platform::vsync", "поток метронома такта упал");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "vsync_tests.rs"]
+mod tests;

@@ -19,6 +19,8 @@ mod between_frames;
 mod camera;
 mod census;
 mod config;
+#[cfg(not(target_os = "android"))]
+mod desktop;
 mod dual_cam;
 mod journal_entry;
 mod mapping;
@@ -26,6 +28,8 @@ mod present_history;
 mod present_time;
 #[cfg(feature = "test-support")]
 mod readback;
+#[cfg(not(target_os = "android"))]
+mod screen_snapshot;
 mod session;
 
 #[cfg(target_os = "android")]
@@ -39,6 +43,8 @@ pub use camera::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
 pub use config::VulkanBackendConfig;
 #[cfg(feature = "test-support")]
 pub use readback::ViewfinderReadback;
+#[cfg(not(target_os = "android"))]
+pub use screen_snapshot::{ScreenSnapshotError, ScreenSnapshotPort};
 
 use std::sync::Arc;
 
@@ -79,6 +85,9 @@ enum PresentationMode {
     /// Стенд ПК: цель работает на headless-surface, а окно хранит сам бэкенд.
     #[cfg(not(target_os = "android"))]
     HeadlessBench,
+    /// Настольная сборка ПК с настоящим окном Wayland: окно передаётся цели во владение (`sim-07`).
+    #[cfg(not(target_os = "android"))]
+    WaylandWindow,
 }
 
 impl PresentationMode {
@@ -89,6 +98,8 @@ impl PresentationMode {
             PresentationMode::AndroidWindow => (PresentationSurface::Android(window), None),
             #[cfg(not(target_os = "android"))]
             PresentationMode::HeadlessBench => (PresentationSurface::Headless, Some(window)),
+            #[cfg(not(target_os = "android"))]
+            PresentationMode::WaylandWindow => (PresentationSurface::Wayland(window), None),
         }
     }
 }
@@ -137,6 +148,9 @@ pub struct VulkanDisplayBackend {
     /// Откуда шаги видео внутри тика берут «сейчас» (бой — реальные монотонные часы).
     /// Измеритель видеопути (сессия 11a): общий с сессией показа, шагами видео и кодером; живёт дольше surface.
     path_timing: Arc<PathTimingRecorder>,
+    /// Снимки экрана по запросу (только ПК, E154): взвод у цели показа и раздача ждущим.
+    #[cfg(not(target_os = "android"))]
+    screen_snapshots: screen_snapshot::ScreenSnapshotHub,
 }
 
 impl VulkanDisplayBackend {
@@ -145,18 +159,6 @@ impl VulkanDisplayBackend {
     #[cfg(target_os = "android")]
     pub fn new_android(config: VulkanBackendConfig) -> Result<Self, GpuInitError> {
         Self::with_profile(config, DeviceProfile::AndroidDisplay, PresentationMode::AndroidWindow)
-    }
-
-    /// Конструктор СТЕНДА ПК: профиль `HeadlessPresentation` (swapchain на
-    /// `VK_EXT_headless_surface`, без экрана и без display timing). Существует только для
-    /// ПК-бенча и тестов потока рендера на настоящем драйвере; на телефоне не используется.
-    #[cfg(not(target_os = "android"))]
-    pub fn new_headless_presentation(config: VulkanBackendConfig) -> Result<Self, GpuInitError> {
-        Self::with_profile(
-            config,
-            DeviceProfile::HeadlessPresentation,
-            PresentationMode::HeadlessBench,
-        )
     }
 
     /// Боевой конструктор Android с показом кадров камеры: предпросмотр RAW-мозаики вместо тестового
@@ -177,27 +179,6 @@ impl VulkanDisplayBackend {
         );
         let mut backend = Self::with_profile(config, DeviceProfile::AndroidDisplay, PresentationMode::AndroidWindow)?;
         backend.camera_feed = Some(feed);
-        backend.white_links = white_links;
-        Ok(backend)
-    }
-
-    /// Конструктор СТЕНДА ПК с показом кадров камеры: импорт буферов — через `make_importer` (на ПК нет
-    /// `AHardwareBuffer`, тест подставляет синтетические источники). Остальное — боевой путь:
-    /// опрос видоискателя, сабмит с ожиданием/экспортом fence, учёт лизингов. `white_links` —
-    /// как у боевого конструктора (тест публикует указания через писателя ящика).
-    #[cfg(not(target_os = "android"))]
-    pub fn new_headless_camera_preview(
-        config: VulkanBackendConfig,
-        frames: raw_frame_stream::ViewfinderFrames,
-        make_importer: CameraImporterFactory,
-        white_links: WhiteLinks,
-    ) -> Result<Self, GpuInitError> {
-        let mut backend = Self::with_profile(
-            config,
-            DeviceProfile::HeadlessPresentation,
-            PresentationMode::HeadlessBench,
-        )?;
-        backend.camera_feed = Some(CameraFeed::new(frames, make_importer));
         backend.white_links = white_links;
         Ok(backend)
     }
@@ -282,6 +263,8 @@ impl VulkanDisplayBackend {
             shared_still_denoise_runtime: Arc::new(std::sync::Mutex::new(ViewfinderDenoiseRuntime::default())),
             pending_denoise_reset: None,
             path_timing,
+            #[cfg(not(target_os = "android"))]
+            screen_snapshots: screen_snapshot::ScreenSnapshotHub::default(),
         })
     }
 
@@ -527,7 +510,20 @@ impl DisplayBackend for VulkanDisplayBackend {
 
     fn render_and_present(&mut self, timing: FrameTiming) -> PresentOutcome {
         let outcome = match self.attached.as_mut() {
+            #[cfg(target_os = "android")]
             Some(display) => display.render_and_present(timing, &mut self.ui_overlay),
+            // ПК: вокруг кадра — взвод и выдача снимка экрана (E154); сам кадр рисуется тем же путём.
+            #[cfg(not(target_os = "android"))]
+            Some(display) => {
+                if let Some(target) = display.display_target_mut() {
+                    self.screen_snapshots.before_frame(target);
+                }
+                let outcome = display.render_and_present(timing, &mut self.ui_overlay);
+                if let Some(target) = display.display_target_mut() {
+                    self.screen_snapshots.after_frame(target);
+                }
+                outcome
+            }
             None => PresentOutcome::Failed(BackendError {
                 operation: "render_and_present".to_owned(),
                 reason: "surface не присоединена".to_owned(),
@@ -550,6 +546,8 @@ impl DisplayBackend for VulkanDisplayBackend {
             still.on_detach();
         }
         let display = self.attached.take()?;
+        #[cfg(not(target_os = "android"))]
+        self.screen_snapshots.surface_detached();
         let report = display.release();
         if let Some(camera) = &report.camera {
             self.camera_finished = self

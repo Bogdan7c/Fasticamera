@@ -9,7 +9,8 @@
 //! * [`frame`] — типы кадра: [`DisplayFrame`], исходы acquire и present;
 //! * [`display_timing`] — `VK_GOOGLE_display_timing`: время показа и прошлые показы;
 //! * `state`/`resources` (внутри) — состояние живой цели и ресурсы swapchain;
-//! * [`target`] — публичный фасад [`DisplayTarget`] с жизненным циклом attach / detach.
+//! * [`target`] — публичный фасад [`DisplayTarget`] с жизненным циклом attach / detach;
+//! * `screen_capture` (только ПК) — снимок экрана: копия картинки показа в память процессора (`sim-07`).
 //!
 //! Инварианты:
 //! * цель ВЛАДЕЕТ surface от `attach` до `detach`; `VkSurfaceKHR` уничтожается после swapchain;
@@ -28,6 +29,8 @@ mod fault_injection;
 pub(crate) mod present_fences;
 pub mod present_sync;
 mod resources;
+#[cfg(not(target_os = "android"))]
+pub mod screen_capture;
 mod state;
 
 pub use self::config::{
@@ -40,8 +43,10 @@ pub use self::frame::{
     AcquireOutcome, AcquireWaitSplit, DisplayFrame, PendingPresentRelease, PresentCpuSplit, PresentOutcome,
     PresentRelease, PresentRequest, PresentTiming,
 };
-pub use self::policy::{PlanOutcome, SurfaceSupport, SwapchainPlan};
+pub use self::policy::{PlanOutcome, SurfaceSupport, SwapchainImageUse, SwapchainPlan};
 pub use self::present_sync::{PresentSync, SubmitProgress, SyncedPresent};
+#[cfg(not(target_os = "android"))]
+pub use self::screen_capture::{CaptureArm, ScreenCaptureError, ScreenImage};
 pub use self::surface::PresentationSurface;
 pub use self::target::{AttachError, DetachError, DisplayTarget, DisplayTargetInfo, RecreateOutcome};
 

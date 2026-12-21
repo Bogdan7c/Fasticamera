@@ -46,6 +46,15 @@ pub struct SurfaceSize {
 pub trait PlatformWindow: Send {
     /// Сырой указатель окна для Vulkan (`ANativeWindow*`). Действителен, пока жив `self`.
     fn raw_window(&self) -> NonNull<c_void>;
+
+    /// Сырой указатель соединения с оконной системой (`wl_display*` для Wayland на ПК, `sim-07`). Окно
+    /// без такого соединения отвечает `None`. Wayland без него не создаёт `VkSurfaceKHR`:
+    /// `vkCreateWaylandSurfaceKHR` берёт пару «display + surface». Действителен, пока жив `self`.
+    /// На Android метода нет вовсе: контракт телефонного окна не меняется (E155).
+    #[cfg(not(target_os = "android"))]
+    fn raw_display(&self) -> Option<NonNull<c_void>> {
+        None
+    }
 }
 
 /// Surface экрана с номером поколения. Пока значение живо, окно не будет уничтожено
@@ -67,6 +76,12 @@ impl NativeSurface {
     /// Сырой указатель окна для создания swapchain. Действителен, пока жив `self`.
     pub fn raw_window(&self) -> NonNull<c_void> {
         self.window.raw_window()
+    }
+
+    /// Сырой указатель соединения с оконной системой (см. [`PlatformWindow::raw_display`]).
+    #[cfg(not(target_os = "android"))]
+    pub fn raw_display(&self) -> Option<NonNull<c_void>> {
+        self.window.raw_display()
     }
 }
 

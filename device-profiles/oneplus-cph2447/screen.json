@@ -1,0 +1,27 @@
+{
+  "schema": "fasticamera.phone-screen/1",
+  "device": {
+    "manufacturer": "OnePlus",
+    "model": "CPH2447"
+  },
+  "width_px": 1080,
+  "height_px": 2412,
+  "safe_area_px": {
+    "left": 0,
+    "top": 156,
+    "right": 0,
+    "bottom": 132
+  },
+  "system_gesture_zones_px": {
+    "left": 0,
+    "top": 0,
+    "right": 0,
+    "bottom": 0
+  },
+  "provenance": {
+    "session": "flight-recorder sim-07",
+    "size": "размер surface экрана телефона владельца, как в эталонных тестах экрана камеры (crates/fasticamera-app/tests/camera_screen_golden/driver.rs: WIDTH_PX, HEIGHT_PX)",
+    "safe_area": "полосы телефона владельца OWNER_INSETS из crates/fasticamera-app/tests/camera_screen_golden/calibration_safe_area_goldens.rs (вырез камеры и системные панели, решение 226)",
+    "system_gesture_zones": "значения с телефона не сняты: в тестах встречаются только синтетические полосы, поэтому зоны пустые; заполнить после снятия событием SystemGestureZones с телефона"
+  }
+}

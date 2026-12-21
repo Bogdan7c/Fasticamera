@@ -22,6 +22,9 @@ pub struct ExtensionLoaders {
     )]
     android_surface: Option<khr::android_surface::Instance>,
     headless_surface: Option<ext::headless_surface::Instance>,
+    /// Поверхность окна Wayland на ПК (`sim-07`); на Android поля нет.
+    #[cfg(not(target_os = "android"))]
+    wayland_surface: Option<khr::wayland_surface::Instance>,
     swapchain: Option<khr::swapchain::Device>,
     swapchain_maintenance1: Option<ext::swapchain_maintenance1::Device>,
     external_semaphore_fd: Option<khr::external_semaphore_fd::Device>,
@@ -54,6 +57,9 @@ impl ExtensionLoaders {
                 .then(|| khr::android_surface::Instance::new(entry, instance)),
             headless_surface: enabled(instance_extensions, ext::headless_surface::NAME)
                 .then(|| ext::headless_surface::Instance::new(entry, instance)),
+            #[cfg(not(target_os = "android"))]
+            wayland_surface: enabled(instance_extensions, khr::wayland_surface::NAME)
+                .then(|| khr::wayland_surface::Instance::new(entry, instance)),
             swapchain: enabled(device_extensions, khr::swapchain::NAME)
                 .then(|| khr::swapchain::Device::new(instance, device)),
             swapchain_maintenance1: enabled(device_extensions, ext::swapchain_maintenance1::NAME)
@@ -101,6 +107,12 @@ impl GpuContext {
     /// `VK_EXT_headless_surface` (instance).
     pub(crate) fn headless_surface_loader(&self) -> Result<&ext::headless_surface::Instance, GpuError> {
         require(&self.loaders().headless_surface, ext::headless_surface::NAME)
+    }
+
+    /// `VK_KHR_wayland_surface` (instance), только ПК.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn wayland_surface_loader(&self) -> Result<&khr::wayland_surface::Instance, GpuError> {
+        require(&self.loaders().wayland_surface, khr::wayland_surface::NAME)
     }
 
     /// `VK_KHR_swapchain` (device).

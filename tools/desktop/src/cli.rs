@@ -1,0 +1,219 @@
+//! Разбор командной строки `fasticamera-desktop`.
+//!
+//! Два вида вызова:
+//! * запуск настольной сборки: окно (по умолчанию) или `--headless` (без окна, для агента);
+//! * `ctl [--socket ПУТЬ] [--data-dir ПАПКА] КОМАНДА…` — клиент сокета агента запущенной сборки.
+//!
+//! Разбор — чистая функция без ввода-вывода: её проверяют тесты без процесса. Неверный вызов — [`CliError`],
+//! а `main` превращает его в код [`EXIT_USAGE`] со справкой.
+
+use std::path::PathBuf;
+
+use desktop_platform::storage::DataRoot;
+
+/// Код выхода при неверном вызове (`EX_USAGE` из sysexits, как у `scripts/ci-checks.sh`).
+pub const EXIT_USAGE: i32 = 64;
+
+/// Справка: печатается при `--help` и при неверном вызове.
+pub const USAGE: &str = "\
+Настольная сборка Fasticamera.
+
+Запуск приложения:
+  fasticamera-desktop [--headless] [--data-dir ПАПКА] [--config ФАЙЛ] [--screen-profile ФАЙЛ]
+    --headless             без окна: экран рисуется в картинку, им управляет агент через сокет
+    --data-dir ПАПКА       папка данных (по умолчанию ~/.local/share/fasticamera-desktop)
+    --config ФАЙЛ          основа конфига запуска (по умолчанию crates/desktop-platform/config/desktop.json)
+    --screen-profile ФАЙЛ  профиль экрана телефона (по умолчанию device-profiles/oneplus-cph2447/screen.json)
+
+Команда запущенной сборке (сокет агента):
+  fasticamera-desktop ctl [--socket ПУТЬ] [--data-dir ПАПКА] КОМАНДА…
+    без --socket берётся последний запуск в папке данных (ссылка runs/latest)
+    КОМАНДА: snapshot [ФАЙЛ.png] | tap X Y | press X Y МС | drag X1 Y1 X2 Y2 МС | wheel X Y СТРОК
+             | key volume_up|volume_down МС | orientation portrait|landscape_left|landscape_right|upside_down
+             | text-enter ТЕКСТ | text-cancel | permission granted|denied | journal | wait МС | quit
+             | window-size Ш В | background | foreground (только в режиме окна)
+    ответ — одна строка JSON; код выхода 0 при {\"ok\":true}, иначе 1
+
+Окно: Ctrl+= крупнее, Ctrl+- мельче, Ctrl+0 по высоте монитора; колесо — щипок; Ctrl+перетаскивание — точный щипок;
+PageUp/PageDown — кнопки громкости; Ctrl+стрелки — поворот телефона; Ctrl+B — приложение в фон / вернуть.
+";
+
+/// Режим запуска приложения.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunMode {
+    /// Два окна Wayland: экран телефона и панель.
+    Window,
+    /// Без окна: агент смотрит и нажимает через сокет.
+    Headless,
+}
+
+/// Файлы, которые лежат в репозитории и берутся по умолчанию.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoDefaults {
+    /// Основа конфига запуска.
+    pub config_path: PathBuf,
+    /// Профиль экрана телефона.
+    pub screen_profile_path: PathBuf,
+}
+
+impl RepoDefaults {
+    /// Пути относительно корня репозитория (инструмент лежит в `tools/desktop`, корень — на два уровня выше).
+    pub fn from_repo_root(repo_root: &std::path::Path) -> Self {
+        Self {
+            config_path: repo_root.join("crates/desktop-platform/config/desktop.json"),
+            screen_profile_path: repo_root.join("device-profiles/oneplus-cph2447/screen.json"),
+        }
+    }
+
+    /// Корень репозитория определяется при сборке инструмента (`tools/desktop/../..`).
+    pub fn from_build_location() -> Self {
+        Self::from_repo_root(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    }
+}
+
+/// Делает явную папку данных абсолютной относительно `current_dir`: библиотека настольной платформы относительные
+/// пути отвергает (папка данных должна однозначно указывать место), а пользователю привычно писать `--data-dir d`.
+pub fn absolutize_data_root(root: DataRoot, current_dir: &std::path::Path) -> DataRoot {
+    match root {
+        DataRoot::Explicit(path) => DataRoot::Explicit(current_dir.join(path)),
+        DataRoot::Xdg => DataRoot::Xdg,
+    }
+}
+
+/// Параметры запуска приложения.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunArgs {
+    /// Окно или без окна.
+    pub mode: RunMode,
+    /// Где лежат данные настольной сборки.
+    pub data_root: DataRoot,
+    /// Основа конфига запуска.
+    pub config_path: PathBuf,
+    /// Профиль экрана телефона.
+    pub screen_profile_path: PathBuf,
+}
+
+/// Параметры клиента сокета.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlArgs {
+    /// Сокет явно; `None` — найти последний запуск в папке данных.
+    pub socket: Option<PathBuf>,
+    /// Где искать последний запуск.
+    pub data_root: DataRoot,
+    /// Строка команды агента целиком (слова через пробел).
+    pub command_line: String,
+}
+
+/// Что просит вызов.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Invocation {
+    /// Запустить приложение.
+    Run(RunArgs),
+    /// Передать команду запущенному приложению.
+    Control(ControlArgs),
+    /// Показать справку.
+    Help,
+}
+
+/// Почему вызов неверный.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CliError {
+    /// Неизвестный флаг.
+    #[error("неизвестный аргумент «{0}»")]
+    UnknownArgument(String),
+    /// У флага нет значения.
+    #[error("у флага {0} нет значения")]
+    MissingValue(String),
+    /// Лишнее слово при запуске приложения (команды принимает только `ctl`).
+    #[error("лишний аргумент «{0}»: команды агента отправляет подкоманда ctl")]
+    UnexpectedPositional(String),
+    /// После `ctl` нет команды.
+    #[error("после ctl нужна команда агента, например: ctl snapshot")]
+    MissingCommand,
+    /// Флаг имеет смысл только в другом режиме.
+    #[error("флаг {flag} не подходит к {context}")]
+    FlagNotApplicable {
+        /// Флаг.
+        flag: String,
+        /// К чему не подходит.
+        context: &'static str,
+    },
+}
+
+/// Разбирает аргументы (без имени программы).
+pub fn parse_invocation(args: &[String], defaults: &RepoDefaults) -> Result<Invocation, CliError> {
+    match args.first().map(String::as_str) {
+        Some("ctl") => parse_control(&args[1..]),
+        Some("--help" | "-h") => Ok(Invocation::Help),
+        _ => parse_run(args, defaults),
+    }
+}
+
+/// Берёт значение флага из следующего слова.
+fn take_value<'args>(flag: &str, rest: &mut std::slice::Iter<'args, String>) -> Result<&'args String, CliError> {
+    rest.next().ok_or_else(|| CliError::MissingValue(flag.to_owned()))
+}
+
+fn parse_run(args: &[String], defaults: &RepoDefaults) -> Result<Invocation, CliError> {
+    let mut run = RunArgs {
+        mode: RunMode::Window,
+        data_root: DataRoot::Xdg,
+        config_path: defaults.config_path.clone(),
+        screen_profile_path: defaults.screen_profile_path.clone(),
+    };
+    let mut rest = args.iter();
+    while let Some(argument) = rest.next() {
+        match argument.as_str() {
+            "--help" | "-h" => return Ok(Invocation::Help),
+            "--headless" => run.mode = RunMode::Headless,
+            "--data-dir" => run.data_root = DataRoot::Explicit(PathBuf::from(take_value(argument, &mut rest)?)),
+            "--config" => run.config_path = PathBuf::from(take_value(argument, &mut rest)?),
+            "--screen-profile" => run.screen_profile_path = PathBuf::from(take_value(argument, &mut rest)?),
+            "--socket" => {
+                return Err(CliError::FlagNotApplicable {
+                    flag: argument.clone(),
+                    context: "запуску приложения (он нужен подкоманде ctl)",
+                });
+            }
+            flag if flag.starts_with('-') => return Err(CliError::UnknownArgument(flag.to_owned())),
+            word => return Err(CliError::UnexpectedPositional(word.to_owned())),
+        }
+    }
+    Ok(Invocation::Run(run))
+}
+
+fn parse_control(args: &[String]) -> Result<Invocation, CliError> {
+    let mut socket = None;
+    let mut data_root = DataRoot::Xdg;
+    let mut index = 0;
+    // Флаги ctl стоят до команды: первое слово без «--» начинает команду, и всё после него — её аргументы
+    // (в том числе то, что похоже на флаг: текст для text-enter).
+    while let Some(argument) = args.get(index) {
+        let value_of = |flag: &str| {
+            args.get(index + 1)
+                .map(PathBuf::from)
+                .ok_or_else(|| CliError::MissingValue(flag.to_owned()))
+        };
+        match argument.as_str() {
+            "--socket" => socket = Some(value_of(argument)?),
+            "--data-dir" => data_root = DataRoot::Explicit(value_of(argument)?),
+            flag if flag.starts_with("--") => return Err(CliError::UnknownArgument(flag.to_owned())),
+            _ => break,
+        }
+        // Флаг и его значение.
+        index += 2;
+    }
+    let command_words = &args[index..];
+    if command_words.is_empty() {
+        return Err(CliError::MissingCommand);
+    }
+    Ok(Invocation::Control(ControlArgs {
+        socket,
+        data_root,
+        command_line: command_words.join(" "),
+    }))
+}
+
+#[cfg(test)]
+#[path = "cli_tests.rs"]
+mod tests;

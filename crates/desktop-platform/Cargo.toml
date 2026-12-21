@@ -1,0 +1,36 @@
+[package]
+name = "desktop-platform"
+description = "Платформенная часть настольной сборки (ПК): честные заглушки служб Android с журналом прогона, папки, профиль экрана телефона, мышь и клавиши как касания и кнопки, ввод текста, такт экрана (план flight-recorder, sim-07)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Окно и часы приходят от инструмента `tools/desktop`: crate оконных библиотек не знает (E155),
+# настоящие часы CLOCK_MONOTONIC подключает тот, кто собирает платформу (порт `MonotonicClock`).
+[dependencies]
+shell-contract.workspace = true
+# Сборка настольного приложения (пакет C): та же общая сборка `assemble_app`, что у телефона, и её контракты.
+fasticamera-app = { path = "../fasticamera-app" }
+# Типы конфига оболочки и уборки черновиков (нейтральная часть android-shell; ShellConfig — её контракт, бэклог).
+android-shell.workspace = true
+# Показ на поверхности ПК и снимок экрана (E153, E154).
+render-loop.workspace = true
+gpu-vulkan.workspace = true
+raw-frame-stream.workspace = true
+# Камера ПК «нет» (FR115): фабрика бэкенда с отказом, диагностика бэкенда и проба процессора — типы контракта.
+camera-core.workspace = true
+camera-android.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# Мышь проверяется настоящими распознавателями жестов экрана (щипок, перетаскивание): тест не верит своему
+# пересказу распознавателя.
+ui-core.workspace = true
+
+[lints]
+workspace = true

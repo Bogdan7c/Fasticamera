@@ -1,0 +1,7 @@
+{
+  "build_type": "release",
+  "log_filter": "info",
+  "device": { "make": "PC", "model": "fasticamera-desktop" },
+  "app_config": { "mode": "file" },
+  "render": { "display_color": "srgb_only" }
+}

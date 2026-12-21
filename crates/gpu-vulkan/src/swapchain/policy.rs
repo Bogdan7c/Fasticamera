@@ -75,6 +75,22 @@ pub struct PlanRequest {
     pub display_color: DisplayColorPreference,
     /// Желаемый размер в обычной ориентации (используется, только если surface не диктует размер).
     pub requested_size: Option<SurfaceSize>,
+    /// Что цель делает с картинками кроме рисования и показа (E154).
+    pub image_use: SwapchainImageUse,
+}
+
+/// Что цель показа делает с картинками swapchain кроме рисования и показа (`sim-07`, E154).
+///
+/// Решает вид поверхности, а не конфиг: окно Android всегда просит только показ, поэтому телефонный
+/// swapchain не меняется по построению, а поверхности ПК (окно и «без экрана») ещё и копируются для
+/// снимка экрана.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapchainImageUse {
+    /// Только рисование и показ (`COLOR_ATTACHMENT`).
+    PresentOnly,
+    /// Ещё и копия в память процессора по запросу снимка (`TRANSFER_SRC`), если поверхность это позволяет.
+    /// Не позволяет — swapchain создаётся как для показа, а снимок честно отвечает «не поддерживается».
+    PresentAndScreenCopy,
 }
 
 /// Итог выбора для создания swapchain.
@@ -281,8 +297,20 @@ pub fn plan_swapchain(
         composite_alpha,
         // FIFO гарантирован спецификацией для любой реализации — запрашивать список режимов незачем.
         present_mode: vk::PresentModeKHR::FIFO,
-        usage: vk::ImageUsageFlags::COLOR_ATTACHMENT,
+        usage: choose_image_usage(support.supported_usage, request.image_use),
     }))
+}
+
+/// Назначение картинок: всегда рисование; копия для снимка — только если её попросили и поверхность её
+/// поддерживает (иначе снимок узнает об отказе по плану, а показ не страдает).
+fn choose_image_usage(supported: vk::ImageUsageFlags, image_use: SwapchainImageUse) -> vk::ImageUsageFlags {
+    match image_use {
+        SwapchainImageUse::PresentOnly => vk::ImageUsageFlags::COLOR_ATTACHMENT,
+        SwapchainImageUse::PresentAndScreenCopy if supported.contains(vk::ImageUsageFlags::TRANSFER_SRC) => {
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC
+        }
+        SwapchainImageUse::PresentAndScreenCopy => vk::ImageUsageFlags::COLOR_ATTACHMENT,
+    }
 }
 
 #[cfg(test)]

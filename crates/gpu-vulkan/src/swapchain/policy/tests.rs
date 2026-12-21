@@ -40,6 +40,7 @@ fn request(size: Option<(u32, u32)>) -> PlanRequest {
         color_depth: ColorDepthPreference::PreferTenBit,
         display_color: DisplayColorPreference::PreferDisplayP3,
         requested_size: size.map(|(width_px, height_px)| SurfaceSize { width_px, height_px }),
+        image_use: SwapchainImageUse::PresentOnly,
     }
 }
 
@@ -344,4 +345,38 @@ fn plan_reports_neutral_display_color_space() {
         panic!("ожидали план");
     };
     assert_eq!(srgb_plan.display_color_space, DisplayColorSpace::Srgb);
+}
+
+/// Снимок экрана (E154): телефонная цель просит только показ даже у поверхности, умеющей копию; цель ПК
+/// просит копию, а поверхность без `TRANSFER_SRC` получает обычный swapchain (снимок узнает об этом по плану).
+#[test]
+fn screen_copy_usage_is_requested_only_by_pc_surfaces_and_only_when_supported() {
+    let mut support = phone_support();
+    support.current_extent = Some(extent(1080, 2412));
+    support.supported_usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC;
+    let plan_for = |support: &SurfaceSupport, image_use| {
+        let request = PlanRequest {
+            image_use,
+            ..request(None)
+        };
+        match plan_swapchain(support, &standard_formats(), &request).expect("план") {
+            PlanOutcome::Ready(plan) => plan.usage,
+            PlanOutcome::ZeroExtent => panic!("ожидали план"),
+        }
+    };
+    assert_eq!(
+        plan_for(&support, SwapchainImageUse::PresentOnly),
+        vk::ImageUsageFlags::COLOR_ATTACHMENT,
+        "телефон: копии нет, даже если поверхность её умеет"
+    );
+    assert_eq!(
+        plan_for(&support, SwapchainImageUse::PresentAndScreenCopy),
+        vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC
+    );
+    support.supported_usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
+    assert_eq!(
+        plan_for(&support, SwapchainImageUse::PresentAndScreenCopy),
+        vk::ImageUsageFlags::COLOR_ATTACHMENT,
+        "поверхность без TRANSFER_SRC: показ не ломается, копии просто нет"
+    );
 }

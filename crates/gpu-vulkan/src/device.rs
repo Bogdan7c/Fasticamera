@@ -21,6 +21,10 @@ pub enum DeviceProfile {
     Headless,
     /// ПК-стенд swapchain: `Headless` + `VK_EXT_headless_surface` и swapchain.
     HeadlessPresentation,
+    /// Настольная сборка ПК с настоящим окном Wayland (`sim-07`): `Headless` + `VK_KHR_wayland_surface` и
+    /// swapchain. Как `HeadlessPresentation`, но картинки уходят в окно композитора. На Android профиля нет.
+    #[cfg(not(target_os = "android"))]
+    WaylandPresentation,
 }
 
 /// Списки расширений: обязательные (нет — ошибка) и необязательные (включаются, если есть).
@@ -57,6 +61,15 @@ impl DeviceProfile {
                     ext::swapchain_colorspace::NAME,
                 ],
             },
+            #[cfg(not(target_os = "android"))]
+            DeviceProfile::WaylandPresentation => ExtensionRequirements {
+                required: vec![khr::surface::NAME, khr::wayland_surface::NAME],
+                optional: vec![
+                    khr::get_surface_capabilities2::NAME,
+                    ext::surface_maintenance1::NAME,
+                    ext::swapchain_colorspace::NAME,
+                ],
+            },
         }
     }
 
@@ -79,6 +92,12 @@ impl DeviceProfile {
                 optional: vec![khr::external_fence_fd::NAME],
             },
             DeviceProfile::HeadlessPresentation => ExtensionRequirements {
+                required: vec![khr::external_semaphore_fd::NAME, khr::swapchain::NAME],
+                optional: vec![khr::external_fence_fd::NAME, ext::swapchain_maintenance1::NAME],
+            },
+            // Окно ПК требует того же, что безэкранный показ: swapchain и экспорт семафоров.
+            #[cfg(not(target_os = "android"))]
+            DeviceProfile::WaylandPresentation => ExtensionRequirements {
                 required: vec![khr::external_semaphore_fd::NAME, khr::swapchain::NAME],
                 optional: vec![khr::external_fence_fd::NAME, ext::swapchain_maintenance1::NAME],
             },

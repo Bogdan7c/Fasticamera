@@ -145,6 +145,24 @@ impl DisplayTarget {
         self.state.as_mut().ok_or_else(detached_error)
     }
 
+    /// Просит снимок экрана: копию картинки БЛИЖАЙШЕГО показанного кадра в память процессора (только ПК,
+    /// `sim-07`, E154). Копия пишется тем же сабмитом, что кадр; забирать — [`Self::take_screen_capture`] на
+    /// следующих кадрах. Повторный запрос до выдачи ничего не меняет ([`super::CaptureArm::AlreadyPending`]: один
+    /// снимок на всех ждущих). Отказ сразу: цель отсоединена, swapchain без права копии, неподдержанный формат или
+    /// поворот.
+    #[cfg(not(target_os = "android"))]
+    pub fn request_screen_capture(&mut self) -> Result<super::CaptureArm, super::ScreenCaptureError> {
+        let state = self.state.as_mut().ok_or(super::ScreenCaptureError::Detached)?;
+        state.arm_screen_capture()
+    }
+
+    /// Готовый снимок экрана, если GPU закончил кадр с копией; `None` — снимка нет или он ещё в работе.
+    /// Не ждёт GPU (опрос fence слота кадра).
+    #[cfg(not(target_os = "android"))]
+    pub fn take_screen_capture(&mut self) -> Option<Result<super::ScreenImage, super::ScreenCaptureError>> {
+        self.state.as_mut()?.take_screen_capture()
+    }
+
     /// Параметры цели.
     pub fn info(&self) -> Result<DisplayTargetInfo, SwapchainError> {
         Ok(self.state()?.info())

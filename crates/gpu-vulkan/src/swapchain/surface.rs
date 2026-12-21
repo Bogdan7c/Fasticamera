@@ -23,9 +23,25 @@ pub enum PresentationSurface {
     /// Стенд ПК без окна (`VK_EXT_headless_surface`): картинки «показываются» в никуда.
     /// Нужен, чтобы гонять swapchain-код и validation на настоящем драйвере без экрана.
     Headless,
+    /// Окно Wayland на ПК: `NativeSurface` отдаёт `wl_surface*` (`raw_window`) и `wl_display*` (`raw_display`);
+    /// `VkSurfaceKHR` создаётся через `VK_KHR_wayland_surface`. Размер surface не диктует (`currentExtent`
+    /// = 0xFFFFFFFF), размер передаёт бэкенд.
+    #[cfg(not(target_os = "android"))]
+    Wayland(shell_contract::surface::NativeSurface),
 }
 
 impl PresentationSurface {
+    /// Что цель делает с картинками этой поверхности кроме показа (E154). Решает платформа сборки, а не вариант:
+    /// на телефоне любая поверхность — только показ (телефонный swapchain не меняется), на ПК (окно и «без экрана»)
+    /// картинки ещё и копируются по запросу снимка экрана.
+    pub(crate) fn image_use(&self) -> super::policy::SwapchainImageUse {
+        if cfg!(target_os = "android") {
+            super::policy::SwapchainImageUse::PresentOnly
+        } else {
+            super::policy::SwapchainImageUse::PresentAndScreenCopy
+        }
+    }
+
     /// Создаёт `VkSurfaceKHR` поверх этой поверхности.
     ///
     /// Профиль контекста должен включать нужное расширение instance, иначе — `ExtensionNotEnabled`.
@@ -40,6 +56,22 @@ impl PresentationSurface {
                 swapchain_step(
                     unsafe { loader.create_android_surface(&create_info, None) },
                     "vkCreateAndroidSurfaceKHR",
+                )?
+            }
+            #[cfg(not(target_os = "android"))]
+            PresentationSurface::Wayland(native) => {
+                let loader = context.wayland_surface_loader()?;
+                let display = native.raw_display().ok_or_else(|| GpuError::Unsupported {
+                    what: "окно Wayland не сообщило wl_display".to_owned(),
+                })?;
+                let create_info = vk::WaylandSurfaceCreateInfoKHR::default()
+                    .display(display.as_ptr())
+                    .surface(native.raw_window().as_ptr());
+                // SAFETY: wl_display и wl_surface живы, пока жив `native` (мы им владеем в `self`); create_info —
+                // живая локальная структура; расширение включено профилем `WaylandPresentation`.
+                swapchain_step(
+                    unsafe { loader.create_wayland_surface(&create_info, None) },
+                    "vkCreateWaylandSurfaceKHR",
                 )?
             }
             PresentationSurface::Headless => {

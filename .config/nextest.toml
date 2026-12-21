@@ -26,7 +26,8 @@ filter = '(package(render-loop) and (binary(latency_profiles_bench) + binary(vul
 test-group = 'gpu-radv'
 threads-required = 4
 
-# Все Vulkan/RADV-крейты и интеграционные тесты fasticamera-app идут через ограниченный пул gpu-radv.
+# Все Vulkan/RADV-крейты и интеграционные тесты fasticamera-app и настольной сборки (desktop-platform, sim-07: каждый
+# поднимает приложение целиком) идут через ограниченный пул gpu-radv.
 [[profile.default.overrides]]
-filter = 'package(gpu-vulkan) + package(isp-vulkan) + package(ui-render-vulkan) + package(render-loop) + package(denoise-vulkan) + package(motion-vulkan) + package(lab-stages) + (package(fasticamera-app) and kind(test))'
+filter = 'package(gpu-vulkan) + package(isp-vulkan) + package(ui-render-vulkan) + package(render-loop) + package(denoise-vulkan) + package(motion-vulkan) + package(lab-stages) + (package(fasticamera-app) and kind(test)) + (package(desktop-platform) and kind(test))'
 test-group = 'gpu-radv'

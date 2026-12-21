@@ -731,6 +731,14 @@ impl AttachedDisplay {
     }
 }
 
+impl AttachedDisplay {
+    /// Цель показа живой цепочки — для снимка экрана на ПК (E154); цепочки нет — `None`.
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn display_target_mut(&mut self) -> Option<&mut DisplayTarget> {
+        self.chain.as_mut().map(|chain| &mut chain.target)
+    }
+}
+
 impl Drop for AttachedDisplay {
     /// Показ уничтожен без `release` (например, бэкенд выброшен при паническом выходе): тот же
     /// порядок и то же правило утечки при зависшем GPU. Окно ПК-стенда отпускается вместе с полями.
@@ -770,5 +778,7 @@ fn reclaim_window(returned: PresentationSurface, held_surface: Option<NativeSurf
         #[cfg(target_os = "android")]
         PresentationSurface::Android(window) => Some(window),
         PresentationSurface::Headless => held_surface,
+        #[cfg(not(target_os = "android"))]
+        PresentationSurface::Wayland(window) => Some(window),
     }
 }

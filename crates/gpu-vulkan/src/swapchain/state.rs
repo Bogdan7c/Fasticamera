@@ -32,6 +32,8 @@ use crate::frame_ring::{FrameRing, SlotIndex, SlotWait, timeout_nanos};
 use crate::live_objects::OwnedSurface;
 
 mod deferred_present;
+#[cfg(not(target_os = "android"))]
+mod screen_copy;
 
 use self::deferred_present::{PendingPresent, PresentedImage};
 
@@ -105,6 +107,9 @@ pub(super) struct TargetState {
     last_present_cpu: Option<PresentCpuSplit>,
     /// Показ, ждущий готовности GPU ([`PresentTiming::AfterGpuDone`]); пока он есть, новый кадр не выдаётся.
     pending_present: Option<PendingPresent>,
+    /// Снимок экрана (только ПК, E154): взведён ли, записан ли в кадр, буфер приёма.
+    #[cfg(not(target_os = "android"))]
+    screen_capture: super::screen_capture::ScreenCapture,
 }
 
 /// Результат создания частей до сборки состояния.
@@ -128,6 +133,7 @@ impl TargetState {
             color_depth: config.color_depth,
             display_color: effective_display_color(context, config.display_color),
             requested_size: config.requested_size,
+            image_use: presentation.image_use(),
         };
         let plan = match plan_swapchain(&support, &query.formats, &request)? {
             PlanOutcome::Ready(plan) => plan,
@@ -168,6 +174,8 @@ impl TargetState {
             last_acquire_wait: AcquireWaitSplit::default(),
             last_present_cpu: None,
             pending_present: None,
+            #[cfg(not(target_os = "android"))]
+            screen_capture: super::screen_capture::ScreenCapture::default(),
         }
     }
 
@@ -419,8 +427,12 @@ impl TargetState {
         let mut present_cpu = PresentCpuSplit::default();
         self.last_present_cpu = None;
         let submit_started = Instant::now();
-        LayoutTransition::ColorAttachmentToPresent.record(self.context.device(), frame.command_buffer, frame.image);
+        self.record_end_of_frame(&frame);
         let submitted = self.ring.end_and_submit_with_sync(frame.slot, frame.image_index, sync);
+        #[cfg(not(target_os = "android"))]
+        if submitted.is_err() {
+            self.screen_capture.submit_rejected();
+        }
         present_cpu.submit = submit_started.elapsed();
         self.last_present_cpu = Some(present_cpu);
         let release_signal = match submitted {
@@ -587,6 +599,7 @@ impl TargetState {
             color_depth: self.config.color_depth,
             display_color: effective_display_color(&self.context, self.config.display_color),
             requested_size: self.config.requested_size,
+            image_use: self.presentation.image_use(),
         };
         let plan = match plan_swapchain(&support, &query.formats, &request)? {
             PlanOutcome::Ready(plan) => plan,
@@ -636,6 +649,8 @@ impl TargetState {
             resources,
             surface,
             presentation,
+            #[cfg(not(target_os = "android"))]
+            screen_capture,
             ..
         } = self;
         match wait {
@@ -655,9 +670,18 @@ impl TargetState {
                 std::mem::forget(resources);
                 std::mem::forget(surface);
                 std::mem::forget(ring);
+                // Буфер снимка GPU ещё может писать: он уходит в утечку вместе с кольцом.
+                #[cfg(not(target_os = "android"))]
+                std::mem::forget(screen_capture);
                 Err((error, presentation))
             }
         }
+    }
+
+    /// Завершает запись кадра переходом в показ (телефон: снимка экрана нет; ПК — `screen_copy`).
+    #[cfg(target_os = "android")]
+    fn record_end_of_frame(&mut self, frame: &DisplayFrame) {
+        LayoutTransition::ColorAttachmentToPresent.record(self.context.device(), frame.command_buffer, frame.image);
     }
 
     /// Нужен ли `recreate` (для диагностики и тестов).

@@ -1,0 +1,66 @@
+# Настольная сборка Fasticamera (план flight-recorder, сессия sim-07): приложение камеры на ПК в настоящем окне
+# Wayland. Две оболочки над одним приложением: окно (два окна на одном цикле событий winit — экран телефона и
+# панель egui, FR113) и режим без окна для агента (снимок экрана и нажатия по сокету, FR52).
+#
+# Вне workspace (E155, как DN4 у стенда isp-lab): свой Cargo.lock, оконные библиотеки (winit, egui, eframe,
+# raw-window-handle) в граф продукта и APK не попадают. Крейты продукта — зависимостями по пути. Корневой
+# Cargo.toml исключает этот каталог (`exclude`).
+[package]
+name = "fasticamera-desktop"
+description = "Настольная сборка на ПК: окно экрана телефона и панель на Wayland, режим без окна и сокет агента"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Свой workspace из одного пакета: cargo не ищет корневой workspace репозитория.
+[workspace]
+
+[lib]
+name = "fasticamera_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fasticamera-desktop"
+path = "src/main.rs"
+
+[dependencies]
+# Крейты продукта (их публичный API; своей логики приложения у инструмента нет — E155).
+# Платформенная часть ПК: запуск, управление, мышь и клавиши, профиль экрана, команды агента, журнал заглушек.
+desktop-platform = { path = "../../crates/desktop-platform" }
+# Логи продукта (`install_global_logging`) и фильтр логов из конфига запуска.
+fasticamera-app = { path = "../../crates/fasticamera-app" }
+# Окно платформы (`PlatformWindow`): инструмент отдаёт рендеру `wl_surface` и `wl_display` своего окна.
+shell-contract = { path = "../../crates/shell-contract" }
+# Тип картинки снимка экрана (`ScreenImage`).
+gpu-vulkan = { path = "../../crates/gpu-vulkan" }
+# Те же версии, что у workspace продукта.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+tracing = "0.1"
+# Мост логов библиотек окна (winit, eframe пишут через `log`) в логи процесса.
+log = "0.4"
+# Окно камеры: winit только с Wayland (поверхность продукта — Wayland, X11 не нужен). Версия как у eframe.
+winit = { version = "0.30.13", default-features = false, features = ["wayland", "rwh_06"] }
+# Сырые указатели окна (wl_surface, wl_display) для рендера продукта.
+raw-window-handle = "0.6.2"
+# Панель: egui (emilk) через eframe с рисованием OpenGL (glow), на цикле событий winit окна камеры. Версии и
+# список возможностей — как у стенда isp-lab, но без `x11` (панель тоже только Wayland).
+eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "default_fonts"] }
+egui = { version = "0.37", default-features = false }
+# Запись снимков экрана в PNG (RGBA8). Версия — из Cargo.lock стенда isp-lab.
+png = "0.18.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.dev]
+# Кадр 1080x2412 переписывается и сравнивается на CPU: без оптимизаций это сотни мс.
+opt-level = 1

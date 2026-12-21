@@ -4,8 +4,10 @@
 #   scripts/ci-checks.sh all          — все стадии (независимые идут параллельно), итоговая таблица
 #   scripts/ci-checks.sh <стадия>...  — только перечисленные стадии
 #
-# Стадии: fmt, clippy-host, clippy-android, test, scripts-test, boundaries, module-size, isp-lab, apk.
+# Стадии: fmt, clippy-host, clippy-android, test, scripts-test, boundaries, module-size, isp-lab, desktop, apk.
 # isp-lab — стенд алгоритмов на ПК (tools/isp-lab, вне workspace): формат, clippy и тесты, только для ПК.
+# desktop — настольная сборка (tools/desktop, вне workspace): формат, clippy и тесты; оконные тесты идут во
+#   вложенном kwin_wayland (пропуск: FASTICAMERA_SKIP_WINDOW_TESTS=1, без GPU: FASTICAMERA_SKIP_GPU_TESTS=1).
 # Все выбранные стадии выполняются даже после провала одной — так за один прогон видно всё.
 # Код выхода: 0 — все выбранные стадии прошли, 1 — хотя бы одна упала, 64 — неверный вызов.
 set -uo pipefail
@@ -13,13 +15,14 @@ set -uo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-readonly ALL_STAGES=(fmt clippy-host clippy-android test scripts-test boundaries module-size isp-lab apk)
+readonly ALL_STAGES=(fmt clippy-host clippy-android test scripts-test boundaries module-size isp-lab desktop apk)
 # Стадии, не трогающие корневой target/ и GPU ПК — идут фоном параллельно с основной дорожкой Cargo.
 readonly WAVE1_STAGES=(fmt boundaries module-size scripts-test)
 # Стадии, делящие корневой target/ (и/или GPU ПК в test) — идут строго последовательно.
 readonly CARGO_LANE_STAGES=(clippy-host clippy-android test)
-# Хвостовые тяжёлые стадии после освобождения GPU: isp-lab (свой target/ + GPU) и apk (корневой target/, без GPU ПК).
-readonly TAIL_STAGES=(isp-lab apk)
+# Хвостовые тяжёлые стадии после освобождения GPU: isp-lab и desktop (свои target/ + GPU) и apk (корневой target/,
+# без GPU ПК).
+readonly TAIL_STAGES=(isp-lab desktop apk)
 
 # Предупреждения clippy (в т.ч. unwrap_used/expect_used/panic из workspace.lints) — ошибки.
 readonly CLIPPY_ARGUMENTS=(--workspace --all-targets --all-features --locked -- -D warnings)
@@ -120,6 +123,15 @@ stage_isp_lab() {
         cargo test --manifest-path "$manifest" --locked
 }
 
+# Настольная сборка (план flight-recorder, сессия sim-07): свой Cargo.lock вне workspace (E155), оконные библиотеки в
+# граф продукта не попадают. Только ПК. Тесты: без окна — на GPU ПК, окно — только во вложенном kwin_wayland.
+stage_desktop() {
+    local manifest="$FASTICAMERA_ROOT/tools/desktop/Cargo.toml"
+    cargo fmt --manifest-path "$manifest" --check &&
+        cargo clippy --manifest-path "$manifest" --all-targets --locked -- -D warnings &&
+        cargo test --manifest-path "$manifest" --locked
+}
+
 # Debug-APK включает validation layer (решение 34): сначала убеждаемся, что он скачан и проверен.
 stage_apk() {
     "$FASTICAMERA_ROOT/scripts/fetch-validation-layer.sh" || return $?
@@ -187,7 +199,7 @@ cleanup_ci_logs() {
 
 main() {
     if [[ $# -eq 0 ]]; then
-        sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+        sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
         return "$EXIT_USAGE"
     fi
 
