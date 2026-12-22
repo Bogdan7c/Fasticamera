@@ -18,10 +18,11 @@ use raw_series_recorder::{
     ScenePorts, SceneRecorderConfig, SensorFeed, StopReason, StreamInput, prepare,
 };
 use serde_json::Value;
+use shell_contract::time_source::SharedTimeSource;
 
 use super::camera_side::{CameraSide, WAIT};
 use super::journal::TestJournal;
-use super::ports::{CoolPhone, FakeDescriptions, FakeFreeSpace, FixedClock, TestDir};
+use super::ports::{CoolPhone, FakeDescriptions, FakeFreeSpace, FixedBoottimeTime, FixedDate, TestDir};
 
 /// Камера основного потока и вторая (по желанию).
 pub const MAIN_CAMERA: &str = "2";
@@ -58,6 +59,8 @@ pub struct RigOptions {
     pub frame_rate: u32,
     /// Где лежат сцены; `None` — во временном каталоге системы (бывает `tmpfs`, где `O_DIRECT` ничего не проверяет).
     pub base_directory: Option<std::path::PathBuf>,
+    /// Часы рекордера: тесты сроков подставляют ручные.
+    pub time: SharedTimeSource,
 }
 
 impl Default for RigOptions {
@@ -69,6 +72,7 @@ impl Default for RigOptions {
             with_secondary_camera: false,
             frame_rate: 60,
             base_directory: None,
+            time: Arc::new(FixedBoottimeTime),
         }
     }
 }
@@ -102,6 +106,7 @@ pub struct SceneRig {
     pub free_space: Arc<AtomicU64>,
     pub descriptions: Arc<FakeDescriptions>,
     storage: Arc<dyn FramesStoragePort>,
+    time: SharedTimeSource,
 }
 
 /// Идущая сцена вместе с её журналом.
@@ -144,13 +149,15 @@ impl SceneRig {
             free_space: Arc::new(AtomicU64::new(options.free_space_bytes)),
             descriptions: Arc::new(FakeDescriptions::default()),
             storage: options.storage,
+            time: options.time,
         }
     }
 
     pub fn ports(&self) -> ScenePorts {
         ScenePorts {
             free_space: Arc::new(FakeFreeSpace(Arc::clone(&self.free_space))),
-            clock: Arc::new(FixedClock),
+            time: Arc::clone(&self.time),
+            date: Arc::new(FixedDate),
             frames_storage: Arc::clone(&self.storage),
             stream_loss: Arc::new(self.main.stream.clone()),
             thermal: Arc::new(CoolPhone),

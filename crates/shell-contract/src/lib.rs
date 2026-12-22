@@ -9,6 +9,7 @@
 //!
 //! Раскладка:
 //! * [`clock`] — две шкалы времени Android как разные типы;
+//! * [`time_source`] — порт часов: откуда приложение узнаёт «сейчас»;
 //! * [`event`] и [`event_queue`] — события оболочки и ограниченная очередь с учётом потерь;
 //! * [`surface`] — surface экрана и квитанция её освобождения;
 //! * [`hardware_key`] — аппаратные клавиши (громкость как затвор);
@@ -57,6 +58,7 @@ pub mod system_gesture;
 pub mod text_input;
 pub mod thermal;
 pub mod thermal_policy;
+pub mod time_source;
 pub mod touch;
 pub mod video_probe;
 pub mod video_recorder;

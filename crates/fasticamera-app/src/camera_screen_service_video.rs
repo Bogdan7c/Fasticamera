@@ -18,7 +18,7 @@ use crate::scene_recording::{
     SceneRecordingWiring, SceneWhiteSource,
 };
 use crate::video_control::{AppPresence, VideoControlService, VideoControlTiming, VideoRecorderDriver};
-use crate::video_recording::{ProductVideoRecorder, SystemBoottimeClock, VideoInterruptSignal};
+use crate::video_recording::{ProductVideoRecorder, VideoInterruptSignal};
 
 const LOG_TARGET: &str = "fasticamera::camera_screen";
 const OWN_DSP_AUDIO_OFFSET_NS: i64 = 0;
@@ -194,7 +194,7 @@ fn build_driver(
         Arc::clone(&env.services.haptics),
         shutter_sound,
         env.gpu.render_control(),
-        Arc::new(SystemBoottimeClock),
+        Arc::clone(env.time),
     )
     .with_video_pool_demand_control(env.camera.raw_stream().video_pool_demand_control())
     // Бюджеты задержки стабилизатора — из конфигурации запуска (`stab_budget_*`, сравнение A/B на телефоне).

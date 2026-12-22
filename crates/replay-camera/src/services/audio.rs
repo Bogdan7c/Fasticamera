@@ -2,14 +2,14 @@
 //!
 //! Поток звука непрерывен на часах ПК, как у микрофона: блоки сцены отдаются байт в байт с меткой `leg.to_pc` и не
 //! раньше, чем их можно было бы записать; где звука у сцены нет (дыра, стык витков, замерший последний кадр) — тишина
-//! той же длины, чтобы дорожка записи не сжималась.
+//! той же длины, чтобы дорожка записи не сжималась. На стоп-кадре — тоже тишина.
 //!
 //! Формат — записанный в сцене: другую частоту дискретизации дать нечем (ошибка открытия), число каналов и ширину
 //! отсчёта поток объявляет свои, и звуковая обработка приводит их сама.
 
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use camera_source::NoticeKind;
 use raw_series::scene::{AudioFormat, AudioTimeSource};
@@ -18,14 +18,17 @@ use shell_contract::audio_capture::{
     AudioCaptureStream, AudioInputSource, AudioPlaybackCoexistenceState, AudioReadStatus, AudioRouteInfo,
     AudioSampleEncoding,
 };
+use shell_contract::time_source::TimeSource;
 
 use super::Context;
 use super::audio_track::{TrackBlock, duration_of};
-use super::worker::boottime_now_ns;
-use crate::timeline::{LegId, SceneName};
+use crate::timeline::{LegId, LegKind, SceneName};
 
 /// Как долго чтение спит, прежде чем снова посмотреть на шкалу: столько же реагирует на новый отрезок.
 const READ_POLL: Duration = Duration::from_millis(5);
+/// Дольше этого (по настоящим часам) чтение блока не ждёт: на стоящих или очень медленных часах сцены поток звука
+/// получает пустой ответ и успевает заметить просьбу остановиться.
+const READ_GIVE_UP: Duration = Duration::from_millis(50);
 
 pub(super) struct SceneMicrophone {
     context: Arc<Context>,
@@ -39,7 +42,7 @@ impl SceneMicrophone {
     /// Формат, который записан в том месте сцены, что играет сейчас (или в первой сцене со звуком).
     fn recorded_format(&self) -> Option<AudioFormat> {
         let playing = self.context.current().and_then(|(leg, scene)| {
-            let scene_ns = leg.to_scene(boottime_now_ns().max(leg.pc_start_ns));
+            let scene_ns = leg.to_scene(self.context.time.boottime_ns().max(leg.pc_start_ns));
             scene.audio.as_ref()?.format_at(scene_ns)
         });
         playing.or_else(|| {
@@ -105,7 +108,7 @@ impl AudioCaptureService for SceneMicrophone {
                 device_name: Some("звук сцены".to_owned()),
                 ..AudioRouteInfo::default()
             },
-            next_pc_ns: boottime_now_ns(),
+            next_pc_ns: self.context.time.boottime_ns(),
             position: None,
         }))
     }
@@ -148,6 +151,10 @@ impl SceneMicrophoneStream {
         let Some((leg, scene)) = self.context.current() else {
             return silence;
         };
+        // Мир застыл — и звук тоже: тишина, пока сцена не пойдёт дальше.
+        if matches!(leg.kind, LegKind::Still { .. }) {
+            return silence;
+        }
         let Some(track) = &scene.audio else { return silence };
         let position = match &mut self.position {
             Some(position) if position.leg == leg.id => position,
@@ -228,6 +235,7 @@ impl AudioCaptureStream for SceneMicrophoneStream {
     }
 
     fn read_chunk(&mut self, out_bytes: &mut Vec<u8>) -> Result<AudioReadStatus, AudioCaptureError> {
+        let give_up = Instant::now() + READ_GIVE_UP;
         loop {
             let upcoming = self.upcoming();
             let rate = self.format.sample_rate_hz;
@@ -240,9 +248,19 @@ impl AudioCaptureStream for SceneMicrophoneStream {
             };
             let end_pc_ns = start_pc_ns + nanos(duration_of(frames, rate));
             // Микрофон отдаёт блок, только записав его целиком.
-            let wait_ns = end_pc_ns - boottime_now_ns();
+            let wait_ns = end_pc_ns - self.context.time.boottime_ns();
             if wait_ns > 0 {
-                thread::sleep(READ_POLL.min(Duration::from_nanos(wait_ns.unsigned_abs())));
+                if Instant::now() >= give_up {
+                    out_bytes.clear();
+                    return Ok(AudioReadStatus {
+                        frames_read: 0,
+                        bytes_read: 0,
+                        timestamp_boottime_ns: self.next_pc_ns,
+                        timestamp_available: false,
+                    });
+                }
+                let remaining = Duration::from_nanos(wait_ns.unsigned_abs());
+                thread::sleep(self.context.time.real_wait(remaining).min(READ_POLL));
                 continue;
             }
             let (bytes, time_source) = match &upcoming {

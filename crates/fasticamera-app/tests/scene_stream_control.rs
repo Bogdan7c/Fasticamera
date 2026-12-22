@@ -33,6 +33,7 @@ use raw_series_recorder::SceneRecorderConfig;
 use settings_contract::RawSceneSwitch;
 
 use common::CameraSide;
+use shell_contract::time_source::SystemTimeSource;
 
 fn plan() -> LosslessQueuePlan {
     SceneRecorderConfig::default().queue_plan()
@@ -473,6 +474,7 @@ mod assembly {
             camera_descriptions: Arc::new(FakeDescriptions::default()) as Arc<dyn CameraDescriptionSource>,
             full_result_copy: Arc::new(camera_android::FullResultCopySwitch::new()),
             config_sources,
+            time: SystemTimeSource::shared(),
             denoise_memory: Arc::new(
                 fasticamera::scene_platform::PresetBankDenoiseMemory::from_bank(
                     &denoise_model::DenoisePresetBank::default(),
@@ -551,7 +553,14 @@ mod assembly {
             .expect("место");
         assert!(free > 0, "настоящий statvfs");
         assert!(
-            wiring.platform.recorder_ports.clock.now().boottime.as_nanos() > 0,
+            wiring
+                .platform
+                .recorder_ports
+                .time
+                .boottime()
+                .expect("часы читаются")
+                .as_nanos()
+                > 0,
             "настоящие часы"
         );
         let snapshots = wiring.platform.config.snapshots();

@@ -53,6 +53,7 @@ use gpu_vulkan::context::{GpuContext, GpuContextConfig};
 use gpu_vulkan::device::DeviceProfile;
 use gpu_vulkan::error::GpuInitError;
 use shell_contract::surface::{NativeSurface, SurfaceSize};
+use shell_contract::time_source::{SharedTimeSource, SystemTimeSource};
 
 use crate::backend::{
     AttachError, BackendDiagnostics, BackendError, DisplayBackend, FrameCpuTiming, FrameGpuTiming, FrameTiming,
@@ -68,7 +69,7 @@ use crate::viewfinder::{
     ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderDiagnostics, WhiteBalanceDiagnostics, WhiteLinks,
 };
 use camera::{
-    AutoExposureParts, GpuMaker, ResidualGainLimits, StillDiagnostics, StillEngine, SystemStillClock, UiOverlayState,
+    AutoExposureParts, GpuMaker, PortStillClock, ResidualGainLimits, StillDiagnostics, StillEngine, UiOverlayState,
     ViewfinderSettings, ViewfinderStats, VulkanStillGpu, VulkanStillSettings, WhiteBalanceParts,
 };
 use census::census_by_kind;
@@ -116,6 +117,9 @@ pub struct VulkanDisplayBackend {
     denoise_runtime: ViewfinderDenoiseRuntime,
     /// Общий runtime шумодава для фабрики GPU снимков (не зависит от порядка builder-вызовов).
     shared_still_denoise_runtime: Arc<std::sync::Mutex<ViewfinderDenoiseRuntime>>,
+    /// Часы порта (`attach_time`): их получают сессия камеры каждой новой surface и движок снимков. До выдачи —
+    /// настоящие (стенды без потока рендера).
+    time: SharedTimeSource,
     /// Жизненный сброс памяти шумодава, пришедший пока surface не была прикреплена.
     pending_denoise_reset: Option<denoise_model::MemoryResetCause>,
     /// Откуда шаги видео внутри тика берут «сейчас» (бой — реальные монотонные часы).
@@ -235,6 +239,7 @@ impl VulkanDisplayBackend {
             denoise_runtime: ViewfinderDenoiseRuntime::default(),
             shared_still_denoise_runtime: Arc::new(std::sync::Mutex::new(ViewfinderDenoiseRuntime::default())),
             pending_denoise_reset: None,
+            time: SystemTimeSource::shared(),
             path_timing,
             #[cfg(not(target_os = "android"))]
             screen_snapshots: screen_snapshot::ScreenSnapshotHub::default(),
@@ -305,7 +310,7 @@ impl VulkanDisplayBackend {
                 ResidualGainLimits::of(&self.config.viewfinder.auto_exposure),
                 ring,
                 maker,
-                Box::new(SystemStillClock),
+                Box::new(PortStillClock::new(Arc::clone(&self.time))),
             )
             .with_look_model(std::sync::Arc::new(self.config.viewfinder.look_model.clone()))
             .with_denoise_noise_table(self.denoise_runtime.noise_table.clone()),
@@ -461,6 +466,7 @@ impl DisplayBackend for VulkanDisplayBackend {
             size,
             camera,
             Arc::clone(&self.path_timing),
+            Arc::clone(&self.time),
         )?;
         self.attached = Some(display);
         // Запрос приборов мог пережить предыдущую surface: объекты поднимаем до первого кадра новой.
@@ -650,7 +656,7 @@ impl DisplayBackend for VulkanDisplayBackend {
                     if still.take_burst_viewfinder_bypass()
                         && let Some(display) = self.attached.as_mut()
                     {
-                        display.notify_still_burst_bypass(std::time::Instant::now());
+                        display.notify_still_burst_bypass();
                     }
                     outcome
                 }
@@ -751,6 +757,21 @@ impl DisplayBackend for VulkanDisplayBackend {
         self.attached
             .as_mut()
             .map_or_else(Vec::new, AttachedDisplay::drain_finished_video_commands)
+    }
+
+    fn attach_time(&mut self, time: SharedTimeSource) {
+        // Сессия присоединённой surface уже поставила сроки на прежних часах: подмена на ходу смешала бы две шкалы.
+        if self.attached.is_some() {
+            tracing::error!(
+                target: LOG_TARGET,
+                "часы порта выданы при присоединённой surface и не приняты: поток рендера выдаёт их до первой surface"
+            );
+            return;
+        }
+        if let Some(still) = self.still.as_mut() {
+            still.set_clock(Box::new(PortStillClock::new(Arc::clone(&time))));
+        }
+        self.time = time;
     }
 
     fn attach_render_wake(&mut self, wake: crate::thread::RenderWake) {

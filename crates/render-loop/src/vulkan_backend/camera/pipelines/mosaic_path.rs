@@ -33,6 +33,7 @@ use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 use crate::vulkan_backend::camera::journal::summary_failure::SummaryFailure;
 use crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats;
 use isp_vulkan::viewfinder::front_pass::summary::FrontLevelsCollect;
+use shell_contract::time_source::SharedTimeSource;
 
 mod denoise_summaries;
 
@@ -64,6 +65,7 @@ impl MosaicPathState {
         initial_path: ViewfinderMosaicPath,
         denoise_runtime: ViewfinderDenoiseRuntime,
         initial_denoise_reset: Option<MemoryResetCause>,
+        time: SharedTimeSource,
     ) -> Result<Self, ViewfinderError> {
         let front_config = ViewfinderFrontPassConfig {
             frame_slots: isp_config.frame_slots,
@@ -77,7 +79,7 @@ impl MosaicPathState {
             ViewfinderMosaicPath::Fused => None,
             ViewfinderMosaicPath::CleanedMosaic => Some(ViewfinderFrontPass::new(context, &front_config)?),
         };
-        let denoise = ViewfinderDenoisePass::new(context, &front_config, denoise_runtime, initial_denoise_reset);
+        let denoise = ViewfinderDenoisePass::new(context, &front_config, denoise_runtime, initial_denoise_reset, time);
         Ok(Self {
             front_pass,
             front_config,
@@ -139,8 +141,8 @@ impl MosaicPathState {
         self.denoise.note_awb_statistics(statistics, luminance);
     }
 
-    pub(super) fn notify_still_burst_bypass(&mut self, now: std::time::Instant) {
-        self.denoise.notify_burst(now);
+    pub(super) fn notify_still_burst_bypass(&mut self) {
+        self.denoise.notify_burst();
     }
 
     pub(super) fn denoise_gyro_ring(&self) -> Option<std::sync::Arc<shell_contract::motion::MotionRing>> {
@@ -494,6 +496,7 @@ mod tests {
     use isp_vulkan::normalized_plane::CleanedMosaic;
     use isp_vulkan::quality::StreamGeneration;
     use isp_vulkan::viewfinder::{IspStageSet, ViewfinderGeometry};
+    use shell_contract::time_source::SystemTimeSource;
 
     use super::super::scope_frame_tests::{isp_params_of, stream_passport};
     use super::super::screen_tests::{context_or_skip, rect};
@@ -536,6 +539,7 @@ mod tests {
             None,
             &UiOverlayConfig::default(),
             &ScopesConfig::default(),
+            SystemTimeSource::shared(),
         )
         .expect("конвейеры Fused");
         assert!(fused_pipelines.front_pass().is_none());
@@ -550,6 +554,7 @@ mod tests {
             None,
             &UiOverlayConfig::default(),
             &ScopesConfig::default(),
+            SystemTimeSource::shared(),
         )
         .expect("конвейеры CleanedMosaic");
         assert!(pipelines.front_pass().is_some());

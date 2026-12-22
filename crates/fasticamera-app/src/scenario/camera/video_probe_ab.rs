@@ -16,7 +16,7 @@ use super::video_probe_report::{
 };
 use super::viewfinder_metrics::millis;
 use crate::camera_presentation::CameraPresentation;
-use crate::clock_offset::monotonic_now;
+use crate::clock_offset::system_monotonic_now;
 use crate::power_measurement::config::AbSettings;
 use crate::power_measurement::{AbPowerExperiment, AbStep, Contribution, PowerSettings, StageSetting};
 use crate::scenario::observing::{ScenarioContext, stage_fields};
@@ -95,7 +95,7 @@ impl VideoProbeAbRunner {
             pairs: u32::try_from(probe_cfg.ab_pairs).unwrap_or(2),
             close_grace: scaled_grace,
         };
-        let started_at = monotonic_now().map_err(|e| format!("CLOCK_MONOTONIC: {e}"))?;
+        let started_at = system_monotonic_now().map_err(|e| format!("CLOCK_MONOTONIC: {e}"))?;
         let sampling = context
             .services
             .power
@@ -141,7 +141,7 @@ impl VideoProbeAbRunner {
 
         self.samples.clear();
         self.sampling.drain_samples(&mut self.samples);
-        let now_mono = match monotonic_now() {
+        let now_mono = match system_monotonic_now() {
             Ok(now) => now,
             Err(error) => {
                 self.run_error = Some(format!("CLOCK_MONOTONIC: {error}"));

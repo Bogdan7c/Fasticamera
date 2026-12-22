@@ -297,7 +297,7 @@ fn ab_power_measures_on_vs_off_and_rejects_external_power() {
         // `BatteryCurrent` в контракте всегда в микроамперах (пересчёт единицы делает платформа).
         let microamps = if current_stage_on { -900_000 } else { -500_000 };
         let _ = power_source.push_sample(BatterySample {
-            at: fasticamera::clock_offset::monotonic_now().expect("mono"),
+            at: fasticamera::clock_offset::system_monotonic_now().expect("mono"),
             current: Some(BatteryCurrent::from_raw_microamps(microamps)),
             charge_counter: None,
             charging: ChargingState::Discharging,
@@ -355,7 +355,7 @@ fn ab_power_measures_on_vs_off_and_rejects_external_power() {
     while rig_ac.output.results.lock().expect("r").is_empty() && Instant::now() < deadline_ac {
         rig_ac.render.bump_viewfinder_frame();
         let _ = power_source_ac.push_sample(BatterySample {
-            at: fasticamera::clock_offset::monotonic_now().expect("mono"),
+            at: fasticamera::clock_offset::system_monotonic_now().expect("mono"),
             current: Some(BatteryCurrent::from_raw_microamps(500_000)),
             charge_counter: None,
             charging: ChargingState::Charging,

@@ -22,6 +22,10 @@ crate-а, включая внешние крейты (например, внеш
 строчных комментариев (`// ...`) не считаются. Блочные комментарии `/* */` не
 распознаются: упоминание шаблона в них даст ложное срабатывание (это безопасная сторона).
 
+Третья проверка — прямые чтения часов (`[[clock_rules]]`, sim-09): они разрешены только поимённо и в заданном
+количестве. Разбор нетестового кода и схема правил — в соседнем `clock_rules.py`. Опись всех мест для заполнения
+toml печатает `--list-clock-reads`.
+
 Коды выхода: 0 — чисто, 1 — нарушения, 2 — ошибка конфигурации или запуска.
 """
 
@@ -35,6 +39,9 @@ import tomllib
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from clock_rules import (ClockRule, ClockRuleError, find_clock_violations, format_clock_inventory,
+                         format_clock_violation, parse_clock_rules)
 
 EXIT_OK = 0
 EXIT_VIOLATIONS = 1
@@ -83,6 +90,7 @@ class BoundaryConfig:
     crate_roles: dict[str, str]
     rules: tuple[Rule, ...]
     source_rules: tuple[SourceRule, ...] = ()
+    clock_rules: tuple[ClockRule, ...] = ()
 
 
 @dataclass
@@ -181,7 +189,11 @@ def parse_config(text: str) -> BoundaryConfig:
         raise ToolError("source_rules должен быть массивом таблиц [[source_rules]]")
     source_rules = tuple(_parse_source_rule(raw, index, crate_roles)
                          for index, raw in enumerate(raw_source_rules))
-    return BoundaryConfig(roles, crate_roles, rules, source_rules)
+    try:
+        clock_rules = parse_clock_rules(document.get("clock_rules", []), crate_roles)
+    except ClockRuleError as error:
+        raise ToolError(str(error)) from error
+    return BoundaryConfig(roles, crate_roles, rules, source_rules, clock_rules)
 
 
 def load_config(path: Path) -> BoundaryConfig:
@@ -427,18 +439,27 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--offline", action="store_true", help="передать --offline в cargo")
     parser.add_argument("--metadata-json", type=Path, default=None,
                         help="готовый JSON cargo metadata вместо запуска cargo")
+    parser.add_argument("--list-clock-reads", action="store_true",
+                        help="только напечатать опись чтений часов по [[clock_rules]] и выйти")
     return parser.parse_args(argv)
 
 
 def run(args: argparse.Namespace) -> int:
     config = load_config(args.rules)
     graph = load_graph(args)
+    if args.list_clock_reads:
+        if not config.clock_rules:
+            raise ToolError(f"в {args.rules} нет [[clock_rules]]: описывать нечего")
+        print(format_clock_inventory(config.clock_rules, graph.crate_dirs))
+        return EXIT_OK
 
     problems: list[str] = [format_unclassified(name, args.rules, config.roles)
                            for name in find_unclassified(graph, config)]
     problems += [format_violation(violation) for violation in find_violations(graph, config)]
     problems += [format_source_violation(violation)
                  for violation in find_source_violations(graph, config)]
+    problems += [format_clock_violation(violation)
+                 for violation in find_clock_violations(config.clock_rules, graph.crate_dirs)]
     future_crates = find_future_crates(graph, config)
 
     for problem in problems:
@@ -453,7 +474,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         return run(args)
-    except ToolError as error:
+    except (ToolError, ClockRuleError) as error:
         print(f"ОШИБКА КОНФИГУРАЦИИ: {error}", file=sys.stderr)
         return EXIT_USAGE_ERROR
 

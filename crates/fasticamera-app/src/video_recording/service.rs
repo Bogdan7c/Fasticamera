@@ -16,10 +16,12 @@ use render_loop::thread::RenderStatus;
 use render_loop::viewfinder::{PausedOffset, RecordBoundary, VideoProbeCommand, VideoViewAssistMode};
 use settings_contract::{LockCameraSetting, VideoRecordSoundSetting};
 use shell_contract::audio_capture::AudioCaptureService;
+use shell_contract::clock::BoottimeNanos;
 use shell_contract::haptics::HapticsService;
 use shell_contract::saf_storage::SafStorageService;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::thermal::ThermalStatus;
+use shell_contract::time_source::SharedTimeSource;
 use shell_contract::video_recorder::VideoRecorderService;
 use video_contract::{
     AudioDspSettings, AudioLevelSnapshot, AudioRecordingConfig, AudioRouteStatus, LowSpaceWarningThreshold,
@@ -45,7 +47,7 @@ use super::lifecycle::VideoInterruptSignal;
 use super::pool_demand::VideoPoolPlan;
 use super::render_confirm::{EncoderCloseWait, await_encoder_close, mark_encoder_close};
 use super::still_worker::{
-    VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStillPlatformServices, start_video_still,
+    VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStillPlatformServices, VideoStillShot, start_video_still,
 };
 use crate::flight_recorder::RecordingJournal;
 use crate::gpu_services::RenderStatusSource;
@@ -105,8 +107,9 @@ pub struct ProductVideoRecorder {
     pub(super) loss_watch: EncoderLossWatch,
     /// Надзор за кадрами камеры: камера, замолчавшая посреди записи, останавливает её с причиной.
     pub(super) frames_watch: CameraFramesWatch,
-    /// Часы `CLOCK_BOOTTIME` (те же, что у координатора): границы записи/паузы в метках сенсора.
-    pub(super) clock: Arc<dyn video_output::ClockPort>,
+    /// Часы приложения (те же, что у координатора и рендера): по ним ставятся границы записи и паузы в метках
+    /// сенсора и идёт сторож молчащей камеры.
+    pub(super) time: SharedTimeSource,
     /// Журнал записи («чёрный ящик»): начало при старте, действия на границах, конец после закрытия файла.
     /// По умолчанию журнала нет; рекордер работает как раньше.
     pub(super) journal: RecordingJournal,
@@ -118,13 +121,13 @@ impl ProductVideoRecorder {
         haptics: Arc<dyn HapticsService>,
         shutter_sound: Arc<dyn ShutterSoundService>,
         render: Arc<dyn RenderControl>,
-        clock: Arc<dyn video_output::ClockPort>,
+        time: SharedTimeSource,
     ) -> Self {
         let encoder_port = Arc::new(ShellVideoEncoderPort::new(Arc::clone(&recorder_service)));
         let guard = Arc::new(ShellLifecycleGuard::new(recorder_service, haptics));
         let coordinator = VideoRecordingCoordinator::new(
             Arc::clone(&encoder_port) as Arc<dyn VideoEncoderPort>,
-            Arc::clone(&clock),
+            Arc::clone(&time),
             guard,
         );
         Self {
@@ -146,9 +149,23 @@ impl ProductVideoRecorder {
             live_orientation: Default::default(),
             loss_watch: EncoderLossWatch::default(),
             frames_watch: CameraFramesWatch::new(VideoRecordingConfig::default()),
-            clock,
+            time,
             journal: RecordingJournal::off(),
         }
+    }
+
+    /// Часы приложения, по которым идёт запись: ими же пользуется всё, что отмеряет сроки вокруг рекордера.
+    pub(crate) fn time(&self) -> &SharedTimeSource {
+        &self.time
+    }
+
+    /// «Сейчас» на шкале меток сенсора. Отказ чтения не роняет запись: ноль виден в файле и журнале как явный сбой,
+    /// причина — в логе.
+    pub(super) fn now_boottime(&self) -> BoottimeNanos {
+        self.time.boottime().unwrap_or_else(|error| {
+            tracing::error!(target: LOG_TARGET, %error, "часы CLOCK_BOOTTIME не прочитаны: граница записи нулевая");
+            BoottimeNanos::from_nanos(0)
+        })
     }
 
     /// Задаёт сроки надзора за записью из конфига запуска (`camera.video_recording`).
@@ -397,7 +414,7 @@ impl ProductVideoRecorder {
     /// возвращается наружу.
     pub fn pause(&mut self) -> Result<PauseOutcome, String> {
         let outcome = self.coordinator.pause().map_err(|err| err.to_string())?;
-        let at = RecordBoundary::at(self.clock.now_boottime());
+        let at = RecordBoundary::at(self.now_boottime());
         let delivery = self.render.video_probe(VideoProbeCommand::Pause { at });
         if !matches!(delivery, ControlDelivery::Delivered) {
             if let Err(error) = self.coordinator.resume() {
@@ -419,7 +436,7 @@ impl ProductVideoRecorder {
             video_output::RenderPauseDirective::Resume { paused_offset_ns } => paused_offset_ns,
             video_output::RenderPauseDirective::Pause => 0,
         };
-        let at = RecordBoundary::at(self.clock.now_boottime());
+        let at = RecordBoundary::at(self.now_boottime());
         let delivery = self.render.video_probe(VideoProbeCommand::Resume {
             at,
             paused_offset: PausedOffset::from_nanos(paused_offset_ns),
@@ -477,14 +494,14 @@ impl ProductVideoRecorder {
         let Some((width, height)) = self.active_extent else {
             return Err("видеозапись неактивна".to_owned());
         };
-        let started = start_video_still(
-            services,
-            &self.render,
-            format,
+        let shot = VideoStillShot {
             width,
             height,
-            self.active_orientation_degrees,
-        );
+            rotation_degrees: self.active_orientation_degrees,
+            // Срок снимка рендер считает по своим часам, поэтому момент нажатия берётся у тех же часов приложения.
+            requested_at: self.time.instant(),
+        };
+        let started = start_video_still(services, &self.render, format, shot);
         // Фото во время записи принято в работу: действие человека пишет владелец записи.
         if started.is_ok() {
             self.journal.action(ActionRecord::PhotoInRecording);
@@ -528,7 +545,7 @@ impl ProductVideoRecorder {
                 RecordingState::Paused => FileWriting::Paused,
                 _ => FileWriting::Running,
             };
-            let now = self.clock.now_boottime();
+            let now = self.now_boottime();
             if let Some(reason) = self.frames_watch.check(now, vf.counters.frames_processed, writing) {
                 tracing::error!(target: LOG_TARGET, ?reason, "запись останавливается: камера перестала отдавать кадры");
                 return CoordinatorAction::NeedFinalize(reason);
@@ -608,7 +625,7 @@ impl ProductVideoRecorder {
     fn detach_encoder_and_wait(&self, render_status_source: &dyn RenderStatusSource) -> Option<VideoStopReason> {
         let mark = mark_encoder_close(render_status_source);
         // Граница стопа — момент нажатия в `CLOCK_BOOTTIME`: рендер дописывает хвост до кадра границы.
-        let ends_at = RecordBoundary::at(self.clock.now_boottime());
+        let ends_at = RecordBoundary::at(self.now_boottime());
         let delivery = self.render.video_probe(VideoProbeCommand::DetachEncoder { ends_at });
         if !matches!(delivery, ControlDelivery::Delivered) {
             tracing::warn!(target: LOG_TARGET, ?delivery, "отключение кодера не доставлено рендеру");

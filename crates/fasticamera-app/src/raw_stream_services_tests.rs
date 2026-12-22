@@ -29,7 +29,7 @@ fn counters_follow_the_underlying_source_live() {
     let services = RawStreamServices::new(
         source.clone(),
         CpuAccessProbe::disarmed(),
-        Arc::new(SystemClocks),
+        Arc::new(PortClocks::system()),
         RawFrameStreamConfig::default(),
     );
     assert_eq!(services.counters().frames_offered, 0);
@@ -44,7 +44,7 @@ fn probe_switch_is_shared_with_the_backend_handle_and_can_be_disarmed_twice() {
     let services = RawStreamServices::new(
         Arc::new(NoStreamCounters),
         backend_handle.clone(),
-        Arc::new(SystemClocks),
+        Arc::new(PortClocks::system()),
         RawFrameStreamConfig::default(),
     );
     services.arm_cpu_probe();
@@ -67,7 +67,7 @@ fn pool_plan_upper_bound_follows_the_stream_config() {
     let services = RawStreamServices::new(
         Arc::new(NoStreamCounters),
         CpuAccessProbe::disarmed(),
-        Arc::new(SystemClocks),
+        Arc::new(PortClocks::system()),
         config.clone(),
     );
     let plan = services.pool_plan_upper_bound();
@@ -80,7 +80,7 @@ fn pool_plan_upper_bound_follows_the_stream_config() {
     let with_ring = RawStreamServices::new(
         Arc::new(NoStreamCounters),
         CpuAccessProbe::disarmed(),
-        Arc::new(SystemClocks),
+        Arc::new(PortClocks::system()),
         RawFrameStreamConfig {
             snapshot_ring_budget_bytes: 1,
             ..config
@@ -98,7 +98,7 @@ fn pool_plan_upper_bound_follows_the_stream_config() {
     let defaults = RawStreamServices::new(
         Arc::new(NoStreamCounters),
         CpuAccessProbe::disarmed(),
-        Arc::new(SystemClocks),
+        Arc::new(PortClocks::system()),
         RawFrameStreamConfig::default(),
     )
     .pool_plan_upper_bound();

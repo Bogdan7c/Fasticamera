@@ -8,9 +8,11 @@
 //!
 //! * [`ClockOffset`] — чистое значение с арифметикой, тестируется без телефона;
 //! * [`ClockOffsetSource`] — узкий контракт «дай смещение» (в тестах подставляется fake);
-//! * [`SystemClocks`] — боевая реализация через `clock_gettime` (Linux и Android).
+//! * [`PortClocks`] — боевая реализация поверх часов приложения (порт `shell_contract::time_source`): на телефоне
+//!   за ним `clock_gettime`, в настольной сборке — часы сцены. Своего системного вызова здесь нет (`sim-09`).
 
 use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
+use shell_contract::time_source::{SharedTimeSource, SystemTimeSource, TimeReadError, TimeSource};
 
 /// Смещение `BOOTTIME - MONOTONIC` в наносекундах, измеренное в один момент.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,49 +34,40 @@ impl ClockOffset {
     }
 }
 
-/// Почему часы не удалось прочитать.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("clock_gettime({clock}) отказал, errno {errno}")]
-pub struct ClockReadError {
-    /// Какие часы читали.
-    pub clock: &'static str,
-    pub errno: i32,
-}
-
 /// Источник смещения часов (на телефоне — системные часы, в тестах — fake).
 pub trait ClockOffsetSource: Send + Sync {
     /// Свежее смещение. Ошибка чтения — значение, а не паника: замер задержки тогда честно
     /// сообщает «недоступно».
-    fn sample_offset(&self) -> Result<ClockOffset, ClockReadError>;
+    fn sample_offset(&self) -> Result<ClockOffset, TimeReadError>;
 }
 
-/// Системные часы Linux/Android.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClocks;
-
-impl SystemClocks {
-    /// Текущее время `CLOCK_BOOTTIME` в наносекундах.
-    pub fn now_boottime() -> Result<BoottimeNanos, ClockReadError> {
-        read_clock_nanos(libc::CLOCK_BOOTTIME, "CLOCK_BOOTTIME").map(BoottimeNanos::from_nanos)
-    }
+/// Часы приложения как источник смещения: обе шкалы читаются у одного порта.
+#[derive(Debug, Clone)]
+pub struct PortClocks {
+    time: SharedTimeSource,
 }
 
-/// Одно чтение часов `clock_id` в наносекундах.
-#[expect(
-    clippy::useless_conversion,
-    reason = "на 64-битных целях tv_sec и tv_nsec уже i64, на 32-битных нет: преобразование нужно для переносимости"
-)]
-fn read_clock_nanos(clock_id: libc::clockid_t, clock: &'static str) -> Result<i64, ClockReadError> {
-    let mut reading = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: `reading` — живая локальная переменная нужного типа, `clock_gettime` пишет только в неё.
-    let status = unsafe { libc::clock_gettime(clock_id, &mut reading) };
-    if status != 0 {
-        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
-        return Err(ClockReadError { clock, errno });
+impl PortClocks {
+    pub fn new(time: SharedTimeSource) -> Self {
+        Self { time }
     }
-    Ok(i64::from(reading.tv_sec)
-        .saturating_mul(1_000_000_000)
-        .saturating_add(i64::from(reading.tv_nsec)))
+
+    /// Настоящие часы устройства — для сервисов без приложения (отсоединённый поток кадров, тесты).
+    pub fn system() -> Self {
+        Self::new(SystemTimeSource::shared())
+    }
+
+    /// Одна вилка чтений порта.
+    fn read_bracket(&self) -> Result<ClockBracket, TimeReadError> {
+        let monotonic_before = self.time.monotonic()?.as_nanos();
+        let boottime = self.time.boottime()?.as_nanos();
+        let monotonic_after = self.time.monotonic()?.as_nanos();
+        Ok(ClockBracket {
+            monotonic_before,
+            boottime,
+            monotonic_after,
+        })
+    }
 }
 
 /// Сколько «вилок» `MONOTONIC → BOOTTIME → MONOTONIC` снимать за одно смещение.
@@ -115,8 +108,8 @@ impl ClockBracket {
 /// Ошибка чтения любой вилки — ошибка всего замера (молча не пропускаем).
 fn tightest_bracket_offset(
     attempts: usize,
-    mut read_bracket: impl FnMut() -> Result<ClockBracket, ClockReadError>,
-) -> Result<ClockOffset, ClockReadError> {
+    mut read_bracket: impl FnMut() -> Result<ClockBracket, TimeReadError>,
+) -> Result<ClockOffset, TimeReadError> {
     let mut tightest = read_bracket()?;
     for _ in 1..attempts {
         let candidate = read_bracket()?;
@@ -127,30 +120,19 @@ fn tightest_bracket_offset(
     Ok(tightest.offset())
 }
 
-/// Одна вилка системных часов.
-fn read_system_bracket() -> Result<ClockBracket, ClockReadError> {
-    let monotonic_before = read_clock_nanos(libc::CLOCK_MONOTONIC, "CLOCK_MONOTONIC")?;
-    let boottime = read_clock_nanos(libc::CLOCK_BOOTTIME, "CLOCK_BOOTTIME")?;
-    let monotonic_after = read_clock_nanos(libc::CLOCK_MONOTONIC, "CLOCK_MONOTONIC")?;
-    Ok(ClockBracket {
-        monotonic_before,
-        boottime,
-        monotonic_after,
-    })
-}
-
-impl ClockOffsetSource for SystemClocks {
+impl ClockOffsetSource for PortClocks {
     /// Самая тесная из [`CLOCK_BRACKET_ATTEMPTS`] вилок `MONOTONIC → BOOTTIME → MONOTONIC`,
     /// смещение — по её середине.
-    fn sample_offset(&self) -> Result<ClockOffset, ClockReadError> {
-        tightest_bracket_offset(CLOCK_BRACKET_ATTEMPTS, read_system_bracket)
+    fn sample_offset(&self) -> Result<ClockOffset, TimeReadError> {
+        tightest_bracket_offset(CLOCK_BRACKET_ATTEMPTS, || self.read_bracket())
     }
 }
 
-/// Текущий момент `CLOCK_MONOTONIC` — шкала показаний батареи (`BatterySample::at`) и вход
-/// `on_tick` замеров тока (`power_measurement`).
-pub fn monotonic_now() -> Result<MonotonicNanos, ClockReadError> {
-    read_clock_nanos(libc::CLOCK_MONOTONIC, "CLOCK_MONOTONIC").map(MonotonicNanos::from_nanos)
+/// Текущий момент НАСТОЯЩЕГО `CLOCK_MONOTONIC` — шкала показаний батареи (`BatterySample::at`) и вход `on_tick`
+/// замеров тока (`power_measurement`). Батарея разряжается по настоящему времени, поэтому часы сцены здесь не
+/// применяются намеренно; касания и метки приложения берутся из порта.
+pub fn system_monotonic_now() -> Result<MonotonicNanos, TimeReadError> {
+    SystemTimeSource.monotonic()
 }
 
 #[cfg(test)]

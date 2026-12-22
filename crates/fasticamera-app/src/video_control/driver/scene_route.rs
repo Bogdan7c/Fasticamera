@@ -190,7 +190,7 @@ impl VideoRecorderDriver {
             return;
         };
         facts.recording_state = scene.state();
-        facts.recorded_duration_us = scene.elapsed_us(Instant::now());
+        facts.recorded_duration_us = scene.elapsed_us(self.now());
         facts.raw_scene = scene.facts();
         // Место и носитель видео к сцене не относятся: ни оценки «осталось на видео», ни предупреждений.
         facts.space_estimate = None;

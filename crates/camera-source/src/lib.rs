@@ -6,7 +6,8 @@
 //! * [`FrameMemory`] — память кадра, которую источник заполняет, а видеокарта читает (её даёт настольная сборка);
 //! * [`NoticeBoard`] — доска пометок: чего источник не исполнил, чего у него нет, что с чем несравнимо;
 //! * [`PlaybackTransport`] — управление воспроизведением. Это ВОЗМОЖНОСТЬ источника: у проигрывателя сцены она есть,
-//!   у живой камеры ПК её не будет ([`CameraSource::transport`] вернёт `None`).
+//!   у живой камеры ПК её не будет ([`CameraSource::transport`] вернёт `None`);
+//! * часы источника ([`CameraSource::time`]): все сроки и метки приложения идут по ним.
 //!
 //! Первая реализация — проигрыватель сцены (`replay-camera`). Живой источник встанет за этот же контракт.
 //!
@@ -24,4 +25,7 @@ pub use source::{
     CameraSource, SourceDescription, SourceDevice, SourceEvent, SourceEventListener, SourceFrames, SourceServices,
     SourceSettings,
 };
-pub use transport::{EndOfMaterial, PlaybackState, PlaybackStatus, PlaybackTransport, WarmUpState};
+pub use transport::{
+    EndOfMaterial, InvalidSpeed, PaceOutOfRange, PlaybackPace, PlaybackState, PlaybackStatus, PlaybackTransport,
+    SpeedFactor, WarmUpState,
+};

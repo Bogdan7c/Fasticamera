@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
+use shell_contract::time_source::SharedTimeSource;
 use still_contract::develop::DevelopEvent;
 
 use super::admission::AdmissionTicket;
@@ -22,8 +23,8 @@ pub(super) struct ArrivedAt(pub(super) Instant);
 
 impl ArrivedAt {
     /// Метка «сейчас» (ставится под замком очереди прямо перед отправкой: порядок меток = порядок очереди).
-    fn now() -> Self {
-        Self(Instant::now())
+    fn now(time: &SharedTimeSource) -> Self {
+        Self(time.instant())
     }
 }
 
@@ -52,6 +53,8 @@ pub(super) struct Inbox {
     sender: Sender<Command>,
     queued_events: AtomicUsize,
     event_capacity: usize,
+    /// Часы меток прихода: те же, по которым рабочий поток судит сроки.
+    time: SharedTimeSource,
     /// `true` после [`Inbox::close_for_good`]. Замок держится на время отправки: так «закрыто» и
     /// «команда уже в канале» не могут разойтись (билет не проскочит между последней чисткой и
     /// закрытием).
@@ -59,11 +62,12 @@ pub(super) struct Inbox {
 }
 
 impl Inbox {
-    pub(super) fn new(sender: Sender<Command>, event_capacity: usize) -> Self {
+    pub(super) fn new(sender: Sender<Command>, event_capacity: usize, time: SharedTimeSource) -> Self {
         Self {
             sender,
             queued_events: AtomicUsize::new(0),
             event_capacity,
+            time,
             closed: Mutex::new(false),
         }
     }
@@ -81,7 +85,7 @@ impl Inbox {
             return Err(InboxRejection::Full);
         }
         self.sender
-            .send(Command::Develop(event, ArrivedAt::now()))
+            .send(Command::Develop(event, ArrivedAt::now(&self.time)))
             .map_err(|_| {
                 self.queued_events.fetch_sub(1, Ordering::AcqRel);
                 InboxRejection::Stopped
@@ -100,7 +104,7 @@ impl Inbox {
             return Err(InboxRejection::Stopped);
         }
         self.sender
-            .send(Command::BeginStill(ticket, ArrivedAt::now()))
+            .send(Command::BeginStill(ticket, ArrivedAt::now(&self.time)))
             .map_err(|_| InboxRejection::Stopped)
     }
 

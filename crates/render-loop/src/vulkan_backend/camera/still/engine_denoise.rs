@@ -188,7 +188,7 @@ impl<G: StillGpu> StillEngine<G> {
         };
 
         let layers = resolve_still_layers(&entry.plan.denoise, entry.burst_compressed, is_flash);
-        let now = self.clock.now();
+        let now = self.clock.hardware_now();
         let mut run_state = DenoiseRunState {
             leases: UnsubmittedDenoiseLeases {
                 predecessors: compatible_predecessors,
@@ -340,7 +340,7 @@ impl<G: StillGpu> StillEngine<G> {
             facts: facts.clone(),
             raw: samples,
         });
-        let deadline = self.clock.now() + Duration::from_millis(u64::from(self.config.target_timeout_ms));
+        let deadline = self.clock.hardware_now() + Duration::from_millis(u64::from(self.config.target_timeout_ms));
         entry.stage = Stage::AwaitingTarget {
             deadline,
             inputs: DevelopInputs {
@@ -361,7 +361,7 @@ impl<G: StillGpu> StillEngine<G> {
         let step_sequence = state.next_sequence;
         state.next_sequence = state.next_sequence.saturating_add(1);
         state.step_deadline =
-            self.clock.now() + Duration::from_millis(u64::from(self.config.denoise.denoise_step_timeout_ms));
+            self.clock.hardware_now() + Duration::from_millis(u64::from(self.config.denoise.denoise_step_timeout_ms));
 
         if let Some(pred) = state.leases.predecessors.pop_front() {
             let Ok(pred_cache) = self.resolve_predecessor_params(plan, pred.passport(), state.white, state.gain) else {

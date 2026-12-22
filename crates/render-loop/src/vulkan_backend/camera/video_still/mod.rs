@@ -39,6 +39,7 @@ use gpu_vulkan::one_shot_queue::{CompletedWork, OneShotSubmitter, SubmitError, S
 use gpu_vulkan::rgba8_image::Rgba8StorageImage;
 use gpu_vulkan::test_pattern::SurfaceTransform;
 use shell_contract::surface::NativeSurface;
+use shell_contract::time_source::SharedTimeSource;
 use still_contract::shot::Rgba8Image;
 
 use self::heif_tail::{GpuEncoderAttacher, HeifTail, HeifTailJob, RetiredHeifTarget, TailReport, TailSpawnRefused};
@@ -144,11 +145,13 @@ pub(in crate::vulkan_backend::camera) struct VideoStillCapturer {
     cached: Option<CachedTarget>,
     active: Option<ActiveJob>,
     retired: Vec<RetiredHeifTarget>,
+    /// Часы порта: срок ответа приложению. Ожидания GPU и закрытие идут по настоящим.
+    time: SharedTimeSource,
 }
 
 impl VideoStillCapturer {
     /// Создаёт очередь одноразовой работы для захвата фото из видеопотока.
-    pub(super) fn new(context: &GpuContext) -> Result<Self, String> {
+    pub(super) fn new(context: &GpuContext, time: SharedTimeSource) -> Result<Self, String> {
         let submitter = OneShotSubmitter::new(context, SUBMITTER_CAPACITY)
             .map_err(|error| format!("не удалось создать очередь видеофото: {error}"))?;
         Ok(Self {
@@ -157,6 +160,7 @@ impl VideoStillCapturer {
             cached: None,
             active: None,
             retired: Vec::new(),
+            time,
         })
     }
 
@@ -182,7 +186,7 @@ impl VideoStillCapturer {
         let VideoStillRequest { format, responder, .. } = request;
         // Хвост HEIF, уже ответивший приложению, не должен держать слот до следующего пробуждения: забираем его итог.
         self.reap_finished_tail();
-        if let Some(reason) = queue_wait_refusal(requested_at, Instant::now(), JOB_DEADLINE) {
+        if let Some(reason) = queue_wait_refusal(requested_at, self.time.instant(), JOB_DEADLINE) {
             return reject_with(responder, &reason);
         }
         if self.active.is_some() {
@@ -324,7 +328,7 @@ impl VideoStillCapturer {
         };
         let stage = job.stage_label();
         if let Some(ticket) = job.ticket_mut() {
-            ticket.expire_if_overdue(Instant::now(), JOB_DEADLINE, stage);
+            ticket.expire_if_overdue(self.time.instant(), JOB_DEADLINE, stage);
         }
         match job {
             ActiveJob::JpegReadback {
@@ -401,7 +405,7 @@ impl VideoStillCapturer {
     /// Отдаёт готовую композицию хвосту на рабочем потоке: подключение кодера, показ и ожидание показа — не на потоке
     /// рендера. Не запустившийся поток — отказ с причиной (ответ приложению), а не молчание.
     fn hand_over_to_heif_tail(&mut self, job: HeifTailJob) {
-        match HeifTail::spawn(&self.context, job, GpuEncoderAttacher) {
+        match HeifTail::spawn(&self.context, job, GpuEncoderAttacher, Arc::clone(&self.time)) {
             Ok(tail) => self.active = Some(ActiveJob::HeifTail(tail)),
             Err(TailSpawnRefused { reason, job }) => {
                 tracing::error!(target: LOG_TARGET, %reason, "хвост HEIF видеофото не запущен");

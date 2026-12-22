@@ -7,6 +7,7 @@
     reason = "стенд тестов: падение — сигнал о провале"
 )]
 
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use camera_contract::capture_result::SensorTimestamp;
 use raw_frame_stream::{OfferedFrame, RawFrameStream};
-use render_loop::thread::{MonotonicTimer, SleepUntil, SystemMonotonicTimer, VsyncFrameClock, sleep_until};
+use render_loop::thread::{SleepUntil, VsyncFrameClock, sleep_until};
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::sync_fence::GpuWaitFence;
 use shell_contract::vsync::{FrameTimelines, VsyncSlot, VsyncSubscription, VsyncTick, VsyncTimeline};
@@ -60,7 +61,7 @@ impl Jitter {
 }
 
 pub fn monotonic_now() -> i64 {
-    SystemMonotonicTimer.now().expect("монотонные часы").as_nanos()
+    SystemTimeSource.monotonic().expect("монотонные часы").as_nanos()
 }
 
 /// Спит до момента `target_nanos` (`CLOCK_MONOTONIC`) с коротким активным дожиданием.
@@ -71,7 +72,7 @@ pub fn sleep_to(target_nanos: i64) {
             spin_window: Duration::from_micros(200),
             max_wait: Duration::from_secs(1),
         },
-        &SystemMonotonicTimer,
+        &SystemTimeSource,
     );
 }
 

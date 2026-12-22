@@ -30,6 +30,7 @@ mod video_path_rig;
 mod viewfinder_rig;
 mod vulkan_support;
 
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -280,7 +281,7 @@ type Scenario = fn(JournalSink) -> Option<Run>;
 
 /// Один проход «потока» без повторов: шаги видео и кадр экрана (медленный экран нельзя повторять).
 fn one_pass(bench: &mut ViewfinderBench, tick: u64) {
-    let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
+    let now = SystemTimeSource.monotonic().expect("часы");
     bench.backend.run_video_steps(now);
     let _ = bench.backend.render_and_present(timing(tick));
 }

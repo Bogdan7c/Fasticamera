@@ -7,8 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Окно и часы приходят от инструмента `tools/desktop`: crate оконных библиотек не знает (E155),
-# настоящие часы CLOCK_MONOTONIC подключает тот, кто собирает платформу (порт `MonotonicClock`).
+# Окно приходит от инструмента `tools/desktop`: crate оконных библиотек не знает (E155). Время — из общего порта
+# часов приложения (`shell_contract::time_source`): часы источника кадров или настоящие.
 [dependencies]
 shell-contract.workspace = true
 # Сборка настольного приложения (пакет C): та же общая сборка `assemble_app`, что у телефона, и её контракты.
@@ -47,7 +47,7 @@ video-contract.workspace = true
 # Подставная камера движка и часы `CLOCK_BOOTTIME` (ими же живут тесты живого источника).
 camera-core = { workspace = true, features = ["fake-backend"] }
 frame-journal.workspace = true
-shell-contract = { workspace = true, features = ["fake-power-source", "fake-scene-sensors"] }
+shell-contract = { workspace = true, features = ["fake-power-source", "fake-scene-sensors", "fake-time"] }
 gpu-vulkan = { workspace = true, features = ["test-support"] }
 isp-vulkan.workspace = true
 # Мышь проверяется настоящими распознавателями жестов экрана (щипок, перетаскивание): тест не верит своему

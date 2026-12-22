@@ -45,8 +45,6 @@ use camera_core::white::WhiteFollowState;
 use render_loop::viewfinder::{AutoExposureCounters, StatisticsDiagnostics, WhiteBalanceDiagnostics};
 use serde::Serialize;
 
-use crate::clock_offset::SystemClocks;
-
 /// Объявляет группу накопительных счётчиков: структуру из `u64`-полей и разность `since` с признаком перезапуска.
 ///
 /// Вариант `from <Источник>` дополнительно даёт `from_source`, который разбирает источник ИСЧЕРПЫВАЮЩЕЙ
@@ -440,12 +438,7 @@ pub struct ThreeASnapshot {
 }
 
 impl ThreeASnapshot {
-    /// Снимок «сейчас»: показание и текущее `CLOCK_BOOTTIME`.
-    pub fn take(reading: ThreeAReading) -> Self {
-        Self::at(reading, SystemClocks::now_boottime().ok().map(|time| time.as_nanos()))
-    }
-
-    /// Снимок с заданным временем (для проверок и для `take`).
+    /// Снимок тика: `boottime_ns` — время тика по часам приложения (`TickObs::boottime_ns`).
     pub fn at(reading: ThreeAReading, boottime_ns: Option<i64>) -> Self {
         Self {
             boottime_ns,

@@ -10,6 +10,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -42,6 +43,7 @@ fn start_rig() -> Rig {
     let probe = Probe::new(Arc::clone(&journal));
     let (clock, clock_stop) = FakeClock::new();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig {
             preferred_frame_rate_hz: 120.0,
             // Опрос диагностики на каждом пробуждении: тест не ждёт четверть секунды между публикациями.

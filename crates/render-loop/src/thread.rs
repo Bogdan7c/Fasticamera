@@ -11,7 +11,6 @@
 mod adpf;
 mod frame_clock;
 mod latch_sleep;
-mod monotonic_clock;
 mod present_depth;
 mod present_target;
 mod present_target_control;
@@ -28,13 +27,13 @@ use std::thread::{self, JoinHandle};
 
 use shell_contract::commands::ShellCommands;
 use shell_contract::performance_hint::PerformanceHintService;
+use shell_contract::time_source::SharedTimeSource;
 
 pub use adpf::{
     AdpfCommand, AdpfCommandLog, AdpfCommandOutcome, AdpfDiagnostics, AdpfSessionState, VideoStepHintStatus,
 };
 pub use frame_clock::{FrameClock, FrameTick, FrameWait};
 pub use latch_sleep::{SleepUntil, SleepUntilOutcome, sleep_until};
-pub use monotonic_clock::{ClockReadError, MonotonicTimer, SystemMonotonicTimer};
 pub use present_target::{FrameCostEstimate, GpuCostSource};
 pub use present_target_control::{
     PresentTargetCommand, PresentTargetCommandLog, PresentTargetCommandOutcome, PresentTargetCommandRecord,
@@ -63,6 +62,10 @@ pub struct RenderLoopParts<B: DisplayBackend, C: FrameClock> {
     pub config: RenderLoopConfig,
     pub backend: B,
     pub clock: C,
+    /// Часы порта (`sim-09`): все сроки и метки потока и бэкенда. На телефоне — настоящие
+    /// (`SystemTimeSource`), в настольной сборке — часы сцены; забыть нельзя, поэтому поле обязательно.
+    /// Поток отдаёт их бэкенду через `DisplayBackend::attach_time` до первой surface.
+    pub time: SharedTimeSource,
     /// Команды оболочки (поток просит частоту кадров).
     pub commands: Arc<dyn ShellCommands>,
     /// Служба подсказок производительности (ADPF): поток сам создаёт на ней сессию для себя, если
@@ -99,6 +102,7 @@ impl RenderLoop {
             parts.config,
             parts.backend,
             parts.clock,
+            parts.time,
             receiver,
             Arc::clone(&shared_status),
             horizon_board.clone(),

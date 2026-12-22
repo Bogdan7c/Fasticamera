@@ -11,6 +11,7 @@
 
 mod support;
 
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -24,8 +25,8 @@ use render_loop::config::{
 };
 use render_loop::mailbox::InboxDelivery;
 use render_loop::thread::{
-    FrameClock, FrameTick, FrameWait, MonotonicTimer, PresentTargetCommand, PresentTargetCommandOutcome,
-    PresentTargetSelection, RenderLoop, RenderLoopHandle, RenderLoopParts, RenderStatus, SystemMonotonicTimer,
+    FrameClock, FrameTick, FrameWait, PresentTargetCommand, PresentTargetCommandOutcome, PresentTargetSelection,
+    RenderLoop, RenderLoopHandle, RenderLoopParts, RenderStatus,
 };
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::surface::{NativeSurface, SurfaceGeneration, SurfaceSize};
@@ -116,7 +117,7 @@ struct TimelineClock;
 
 impl TimelineClock {
     fn timelines_from_now() -> FrameTimelines {
-        let now = SystemMonotonicTimer.now().expect("часы").as_nanos();
+        let now = SystemTimeSource.monotonic().expect("часы").as_nanos();
         FrameTimelines::from_platform_list(TIMELINE_COUNT, PREFERRED_INDEX, |index| {
             let periods = i64::try_from(index).expect("индекс") + 1;
             VsyncTimeline {
@@ -156,6 +157,7 @@ fn start(present_target: PresentTargetConfig) -> Rig {
     let journal = Arc::new(Journal::default());
     let received = Arc::new(Received::default());
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig {
             preferred_frame_rate_hz: 60.0,
             // Частый опрос: снимок учёта линий попадает в статус при опросе диагностики.

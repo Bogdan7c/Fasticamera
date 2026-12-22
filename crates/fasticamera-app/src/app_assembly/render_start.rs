@@ -16,6 +16,7 @@ use render_loop::viewfinder::AutoExposureLinks;
 use render_loop::vulkan_backend::{ViewfinderDenoiseRuntime, VulkanBackendConfig};
 use shell_contract::commands::ShellCommands;
 use shell_contract::performance_hint::PerformanceHintService;
+use shell_contract::time_source::SharedTimeSource;
 use shell_contract::vsync::VsyncSource;
 
 use super::platform_parts::DisplayPlatform;
@@ -40,6 +41,8 @@ pub(super) struct RenderStart<'start> {
     pub initial_look: LookRecipe,
     pub pipeline_cache: SharedPipelineCacheStore,
     pub journal: JournalSink,
+    /// Часы приложения: по ним поток рендера отмеряет сроки и метит кадры.
+    pub time: SharedTimeSource,
 }
 
 /// Поднимает GPU, vsync и поток рендера. Любой отказ — `RenderRuntime::unavailable` с причиной: приложение живёт,
@@ -70,6 +73,7 @@ fn try_start_render(start: RenderStart<'_>) -> Result<RenderRuntime, String> {
         initial_look,
         pipeline_cache,
         journal,
+        time,
     } = start;
     let RenderLinks { white, auto_exposure } = links;
     let backend_config = VulkanBackendConfig::from_render_config(render_config, validation.clone())
@@ -106,6 +110,7 @@ fn try_start_render(start: RenderStart<'_>) -> Result<RenderRuntime, String> {
         config: render_config.clone(),
         backend,
         clock: VsyncFrameClock::new(subscription),
+        time,
         commands,
         // ADPF: поток рендера сам создаст сессию на себя, если `render.adpf.mode = enabled`
         // (по умолчанию выключено) или его включит команда сценария.

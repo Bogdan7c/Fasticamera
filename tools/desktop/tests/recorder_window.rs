@@ -24,7 +24,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use desktop_platform::app::camera::absent_camera_importer_factory;
-use desktop_platform::app::system_clock::SystemMonotonicClock;
 use desktop_platform::event_link::EventLink;
 use desktop_platform::run_journal::RunJournal;
 use desktop_platform::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
@@ -35,7 +34,6 @@ use gpu_vulkan::validation::ValidationMode;
 use raw_frame_stream::{RawFrameStream, RawFrameStreamConfig};
 use render_loop::backend::DisplayBackend;
 use render_loop::config::RenderLoopConfig;
-use render_loop::thread::{MonotonicTimer, SystemMonotonicTimer};
 use render_loop::viewfinder::{
     DualCamArm, EncoderAttachRequest, RecordBoundary, StabilizationMarginCells, StabilizationRequest, VideoArmSpec,
     VideoPathPhase, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome,
@@ -44,6 +42,7 @@ use render_loop::viewfinder::{
 use render_loop::vulkan_backend::{VulkanBackendConfig, VulkanDisplayBackend};
 use shell_contract::event_queue::{ShellQueueConfig, shell_event_channel};
 use shell_contract::surface::{NativeSurface, SurfaceGeneration, SurfaceSize};
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use shell_contract::video_recorder::{
     VideoAudioTrackSpec, VideoCodecKind, VideoOutputTarget, VideoRecorderColor, VideoRecorderService, VideoRecorderSpec,
 };
@@ -111,7 +110,7 @@ fn pump_until(event_loop: &mut EventLoop<()>, host: &mut WindowHost, what: &str,
 }
 
 fn run_video_steps(backend: &mut VulkanDisplayBackend) -> VideoProbeSinkDiagnostics {
-    let now = SystemMonotonicTimer.now().expect("монотонные часы");
+    let now = SystemTimeSource.monotonic().expect("монотонные часы");
     backend.run_video_steps(now);
     backend.diagnostics().viewfinder.expect("видоискатель").video_probe
 }
@@ -152,7 +151,7 @@ fn recorder_spec() -> VideoRecorderSpec {
 /// Тело дочернего процесса: экран в окне, взвод, подключение кодера приёмника, отключение, остановка записи.
 fn record_in_window() {
     let data = ScratchDir::new("recorder-window-run").expect("временная папка");
-    let journal = RunJournal::open(data.path(), Arc::new(SystemMonotonicClock::default())).expect("журнал");
+    let journal = RunJournal::open(data.path(), SystemTimeSource::shared()).expect("журнал");
     let (sender, _events) = shell_event_channel(ShellQueueConfig::default()).expect("очередь");
     let refusals = CommandRefusals::new(journal, EventLink::new(sender), PlatformFailureCounter::new());
     let recorder = DesktopVideoRecorder::new(refusals);
@@ -221,7 +220,7 @@ fn record_in_window() {
         "кодер не подключился: {accepted:?} {probe:?}"
     );
 
-    let now = SystemMonotonicTimer.now().expect("монотонные часы");
+    let now = SystemTimeSource.monotonic().expect("монотонные часы");
     backend.apply_video_probe_command(VideoProbeCommand::DetachEncoder {
         ends_at: RecordBoundary::from_nanos(now.as_nanos()),
     });

@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use frame_journal::boottime_ns;
 use shell_contract::commands::CommandOutcome;
 use shell_contract::surface::NativeSurface;
+use shell_contract::time_source::SharedTimeSource;
 use shell_contract::video_recorder::{
     ForegroundMicUsage, VideoAudioTrackSpec, VideoEncodedPacket, VideoOutputTarget, VideoPacketPoll, VideoPauseUpdate,
     VideoRecorderFailure, VideoRecorderRuntimeState, VideoRecorderService, VideoRecorderSession, VideoRecorderSpec,
@@ -49,15 +49,18 @@ pub struct PcVideoRecorder {
     clip: Arc<HevcClip>,
     output_directory: PathBuf,
     log: Arc<Mutex<RecorderLog>>,
+    /// Часы приложения: ими метятся пакеты, как метит кодер телефона кадры камеры.
+    time: SharedTimeSource,
 }
 
 impl PcVideoRecorder {
     /// `output_directory` — куда кладутся файлы записей (у каждого приложения теста свой).
-    pub fn new(clip: Arc<HevcClip>, output_directory: PathBuf) -> Self {
+    pub fn new(clip: Arc<HevcClip>, output_directory: PathBuf, time: SharedTimeSource) -> Self {
         Self {
             clip,
             output_directory,
             log: Arc::new(Mutex::new(RecorderLog::default())),
+            time,
         }
     }
 
@@ -151,6 +154,7 @@ impl VideoRecorderService for PcVideoRecorder {
                 frames_sent: 0,
                 next_packet_at: Instant::now(),
                 log: Arc::clone(&self.log),
+                time: Arc::clone(&self.time),
             }),
             end_of_stream_signaled: AtomicBool::new(false),
         }))
@@ -172,6 +176,7 @@ struct Emission {
     frames_sent: usize,
     next_packet_at: Instant,
     log: Arc<Mutex<RecorderLog>>,
+    time: SharedTimeSource,
 }
 
 impl Emission {
@@ -197,7 +202,7 @@ impl Emission {
             is_config: false,
             is_keyframe: frame.is_key_frame,
             // Метка пакета — «сейчас» на BOOTTIME в микросекундах, как у кодера телефона.
-            pts_us: i64::try_from(boottime_ns() / 1_000).unwrap_or(i64::MAX),
+            pts_us: self.time.boottime().expect("часы читаются").as_nanos() / 1_000,
             payload: frame.annex_b.clone(),
         })
     }

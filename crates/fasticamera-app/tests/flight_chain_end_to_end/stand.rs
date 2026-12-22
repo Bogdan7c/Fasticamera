@@ -57,6 +57,7 @@ use super::flight_journal_rig::{JournalFile, JournalProbe};
 use super::support::Journal;
 use super::video_path_rig::{RenderWithVideoSteps as _, arm, arm_spec, disarm_and_settle};
 use super::vulkan_support::assert_presented_or_skipped;
+use shell_contract::time_source::SystemTimeSource;
 
 /// Сколько ждём реакции движка (он живёт на своём потоке).
 const WAIT: Duration = Duration::from_secs(10);
@@ -280,6 +281,7 @@ impl ChainStand {
                 raw_stream: RawStreamServices::detached(),
             },
             links,
+            SystemTimeSource::shared(),
         );
         Some(Self {
             rig,

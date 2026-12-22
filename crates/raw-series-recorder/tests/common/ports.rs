@@ -5,16 +5,15 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use camera_contract::ids::CameraId;
 use camera_contract::raw_metadata::{CameraDescriptionSource, DescriptionError};
 use raw_frame_stream::RawFrameLease;
-use raw_series_recorder::{
-    ClockPort, ClockReading, FrameBytes, FrameBytesPort, FrameReadFailure, FreeSpaceError, FreeSpacePort,
-};
-use shell_contract::clock::BoottimeNanos;
+use raw_series_recorder::{DatePort, FrameBytes, FrameBytesPort, FrameReadFailure, FreeSpaceError, FreeSpacePort};
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
 use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, ThermalSourceError, ThermalStatus};
+use shell_contract::time_source::{SystemTimeSource, TimeReadError, TimeSource};
 
 use super::camera::{BufferRegistry, ROW_STRIDE_BYTES};
 
@@ -169,18 +168,37 @@ impl FreeSpacePort for FakeFreeSpace {
     }
 }
 
-/// Часы, которые всегда показывают одно и то же: метка начала сцены известна заранее.
-pub struct FixedClock;
+/// Дата, которая всегда одна и та же: метка начала сцены известна заранее.
+pub struct FixedDate;
 
 pub const CLOCK_BOOTTIME_NANOS: i64 = 9_000_000_000;
 pub const CLOCK_UNIX_MILLIS: i64 = 1_795_000_000_000;
 
-impl ClockPort for FixedClock {
-    fn now(&self) -> ClockReading {
-        ClockReading {
-            boottime: BoottimeNanos::from_nanos(CLOCK_BOOTTIME_NANOS),
-            unix_millis: CLOCK_UNIX_MILLIS,
-        }
+impl DatePort for FixedDate {
+    fn unix_millis(&self) -> i64 {
+        CLOCK_UNIX_MILLIS
+    }
+}
+
+/// Часы стенда по умолчанию: сроки идут по настоящим часам, а метка `BOOTTIME` начала сцены известна заранее.
+#[derive(Debug)]
+pub struct FixedBoottimeTime;
+
+impl TimeSource for FixedBoottimeTime {
+    fn instant(&self) -> Instant {
+        SystemTimeSource.instant()
+    }
+
+    fn monotonic(&self) -> Result<MonotonicNanos, TimeReadError> {
+        SystemTimeSource.monotonic()
+    }
+
+    fn boottime(&self) -> Result<BoottimeNanos, TimeReadError> {
+        Ok(BoottimeNanos::from_nanos(CLOCK_BOOTTIME_NANOS))
+    }
+
+    fn real_wait(&self, remaining: Duration) -> Duration {
+        remaining
     }
 }
 

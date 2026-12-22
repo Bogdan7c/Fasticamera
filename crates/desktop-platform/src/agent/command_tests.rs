@@ -1,7 +1,9 @@
 //! Разбор команд агента: верные строки дают ровно ту команду, неверные — названную ошибку, а не догадку.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
+use camera_source::{PlaybackPace, SpeedFactor};
 use shell_contract::orientation::DeviceOrientation;
 use shell_contract::touch::SurfacePoint;
 
@@ -111,4 +113,51 @@ fn wrong_lines_name_what_is_wrong() {
             ..
         })
     ));
+}
+
+#[test]
+fn tempo_commands_parse_into_their_meaning() {
+    let frames = |count| NonZeroU32::new(count).expect("не ноль");
+    let speed = |factor| PlaybackPace::Speed(SpeedFactor::new(factor).expect("темп"));
+    let cases = [
+        ("pause", AgentCommand::Pause),
+        ("resume", AgentCommand::Resume),
+        ("step", AgentCommand::StepStill(frames(1))),
+        ("step 12", AgentCommand::StepStill(frames(12))),
+        ("speed 0.25", AgentCommand::Speed(speed(0.25))),
+        ("speed 4", AgentCommand::Speed(speed(4.0))),
+        ("speed max", AgentCommand::Speed(PlaybackPace::Unlimited)),
+        ("freeze", AgentCommand::FreezeTime),
+        ("unfreeze", AgentCommand::UnfreezeTime),
+        ("step-exact", AgentCommand::StepExact),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(AgentCommand::parse(line), Ok(expected), "строка «{line}»");
+    }
+}
+
+#[test]
+fn a_tempo_that_means_nothing_is_refused() {
+    for line in [
+        "speed 0",
+        "speed -1",
+        "speed inf",
+        "speed NaN",
+        "speed быстро",
+        "step 0",
+        "step 1.5",
+    ] {
+        assert!(
+            matches!(AgentCommand::parse(line), Err(CommandParseError::Argument { .. })),
+            "строка «{line}»: {:?}",
+            AgentCommand::parse(line)
+        );
+    }
+    for line in ["speed", "step 1 2", "pause now"] {
+        assert!(
+            matches!(AgentCommand::parse(line), Err(CommandParseError::Usage { .. })),
+            "строка «{line}»: {:?}",
+            AgentCommand::parse(line)
+        );
+    }
 }

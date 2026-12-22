@@ -10,7 +10,6 @@
 use std::time::{Duration, Instant};
 
 use super::super::frame_clock::FrameClock;
-use super::super::monotonic_clock::{MonotonicTimer, SystemMonotonicTimer};
 use super::{LOG_TARGET, RenderWorker};
 use crate::backend::{DisplayBackend, VideoStepHintReporting};
 use crate::path_timing::LoopStage;
@@ -24,7 +23,8 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             return;
         }
         let started = Instant::now();
-        let now = match SystemMonotonicTimer.now() {
+        // Шаги решают по времени (метки файла, сроки хвоста и заполнителя): часы порта.
+        let now = match self.time.monotonic() {
             Ok(now) => now,
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, %error, "часы рендера не прочитаны: шаги видео отложены");

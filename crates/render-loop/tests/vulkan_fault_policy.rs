@@ -13,6 +13,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -102,6 +103,7 @@ fn start_with_backend(
     probe_setup(&probe);
     let (clock, _stop) = FakeClock::new();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config,
         backend: wrap(FakeBackend::new(Arc::clone(&probe))),
         clock,

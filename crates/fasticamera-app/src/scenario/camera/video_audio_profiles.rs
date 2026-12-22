@@ -32,7 +32,7 @@ use crate::gpu_services::{RenderObservation, ValidationState};
 use crate::scenario::observing::{
     ObservedEvent, ObservingScenario, ScenarioContext, ScenarioStep, failed, stage_fields,
 };
-use crate::video_recording::{ProductVideoRecorder, SystemBoottimeClock, VideoStopOutcome};
+use crate::video_recording::{ProductVideoRecorder, VideoStopOutcome};
 
 const AUDIO_PERMISSION_TIMEOUT: Duration = Duration::from_secs(60);
 const CODEC_FINISH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -176,7 +176,7 @@ impl ObservingScenario for VideoAudioProfilesScenario {
             Arc::clone(&context.services.haptics),
             shutter_sound,
             context.gpu.render_control(),
-            Arc::new(SystemBoottimeClock),
+            Arc::clone(context.time),
         )
         .with_camera(running.handle().clone())
         // Журнал «чёрный ящик» (E16): запуск сценария с `-e flight_recorder on` снимает журнал без нажатий.

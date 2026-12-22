@@ -25,7 +25,6 @@ use video_contract::{
     VideoCodec, VideoColorProfile, VideoDeviceLimits, VideoFps, VideoProfileRequest, VideoResolution, VideoStopReason,
     WindFilterHpf, resolve_video_profile,
 };
-use video_output::ClockPort;
 
 use super::audio_fakes::{FakeAudioCaptureService, FakeAudioPcmQueue};
 use super::fakes::{FakeClock, FakeRender, FakeShellPlatform, fake_native_surface};
@@ -328,7 +327,7 @@ fn owndsp_wav24_mov_pipeline_produces_valid_mov_with_va5_levels_and_ffprobe() {
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_audio_capture(audio_capture);
 
@@ -423,7 +422,7 @@ fn missing_usbc_mic_falls_back_to_built_in_and_bt_emits_hfp_warning() {
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_audio_capture(audio_capture);
 
@@ -532,7 +531,7 @@ fn first_signal_sample_of_recorded_mov(tag: &str, requested_start_ns: i64, audio
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_audio_capture(audio_capture);
 

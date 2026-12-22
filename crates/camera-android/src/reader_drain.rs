@@ -20,6 +20,7 @@ use std::time::Instant;
 
 use camera_contract::capture_result::SensorTimestamp;
 use raw_frame_stream::{OfferOutcome, OfferedFrame, ProducerFrame, RawFrameProducer, StreamEpoch};
+use shell_contract::time_source::TimeSource;
 
 use crate::callback_gate::{CallbackGate, GateAdmission};
 use crate::cpu_access_probe::CpuAccessProbe;
@@ -48,13 +49,6 @@ pub trait ReaderOps {
     /// Отладочная проба: настоящая CPU-копия первой строки кадра (`lock` → копия → `unlock`).
     /// `Ok` — сколько байт скопировано; `Err` — статус отказа `lock`/`unlock`.
     fn copy_first_row(&self, frame: &dyn ProducerFrame) -> Result<usize, i32>;
-}
-
-/// Часы `CLOCK_BOOTTIME` — той же шкалы, что `SENSOR_TIMESTAMP` при `TIMESTAMP_SOURCE_REALTIME`.
-/// Нужны, чтобы измерить возраст кадра в момент прихода в reader.
-pub trait BoottimeClock: Send + Sync {
-    /// Текущее время; `None` — часы не прочитались (сбой считается, а не глотается).
-    fn now(&self) -> Option<SensorTimestamp>;
 }
 
 /// Что слушателю нужно от потока кадров (узкая часть [`RawFrameProducer`]).
@@ -101,7 +95,9 @@ pub struct DrainPorts<'a, Ops, Offers> {
     pub epoch: StreamEpoch,
     pub probe: &'a CpuAccessProbe,
     /// Часы для замера возраста кадра (`now − SENSOR_TIMESTAMP`) при приходе в reader.
-    pub clock: &'a dyn BoottimeClock,
+    /// Часы приложения: по ним поток кадров отсчитывает ожидание пары (те же, что у рендера), и по их шкале
+    /// `BOOTTIME` (той же, что `SENSOR_TIMESTAMP` при `TIMESTAMP_SOURCE_REALTIME`) меряется возраст кадра.
+    pub time: &'a dyn TimeSource,
 }
 
 /// Забирает все доступные кадры и предлагает их потоку, удерживая ворота на всё время работы с NDK.
@@ -133,7 +129,7 @@ pub fn drain_available_frames<Ops: ReaderOps, Offers: FrameOffers>(
                 record_arrival_age(ports, frame.sensor_timestamp);
                 run_cpu_probe_if_armed(ports, &frame);
                 let timestamp: SensorTimestamp = frame.sensor_timestamp;
-                let outcome = ports.offers.offer_frame(ports.epoch, frame, Instant::now());
+                let outcome = ports.offers.offer_frame(ports.epoch, frame, ports.time.instant());
                 tracing::trace!(target: LOG_TARGET, ?timestamp, ?outcome, "кадр предложен потоку");
                 frames += 1;
             }
@@ -145,10 +141,13 @@ pub fn drain_available_frames<Ops: ReaderOps, Offers: FrameOffers>(
 /// считаются отдельными счётчиками и выборки не дают.
 fn record_arrival_age<Ops, Offers>(ports: &DrainPorts<'_, Ops, Offers>, sensor_timestamp: SensorTimestamp) {
     let counters = ports.diagnostics.reader();
-    let Some(now) = ports.clock.now() else {
-        counters.record_arrival_clock_failure();
-        tracing::warn!(target: LOG_TARGET, "часы CLOCK_BOOTTIME не прочитались: возраст кадра не измерен");
-        return;
+    let now = match ports.time.boottime() {
+        Ok(now) => SensorTimestamp::from_nanos(now.as_nanos()),
+        Err(error) => {
+            counters.record_arrival_clock_failure();
+            tracing::warn!(target: LOG_TARGET, %error, "часы CLOCK_BOOTTIME не прочитались: возраст кадра не измерен");
+            return;
+        }
     };
     match now.duration_since(sensor_timestamp) {
         Some(age) => counters.record_arrival_age(age),

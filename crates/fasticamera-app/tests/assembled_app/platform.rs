@@ -6,6 +6,7 @@ use std::sync::Arc;
 use camera_core::fake::FakeBackendControl;
 use fasticamera::app_assembly::{PerformanceHintSupport, PlatformParts};
 use shell_contract::event_queue::{ShellEventSender, ShellQueueConfig, shell_event_channel};
+use shell_contract::time_source::SharedTimeSource;
 
 use super::audio_fakes::FakeAudioCaptureService;
 use super::calls::CallLog;
@@ -25,6 +26,8 @@ pub struct PlatformOptions {
     pub clip: Arc<HevcClip>,
     /// `Some(причина)` — оболочка отказывается встать.
     pub shell_refusal: Option<String>,
+    /// Часы приложения: те же получают подставные камера, кодер и экран (как метки у настоящего HAL).
+    pub time: SharedTimeSource,
 }
 
 /// Ручки теста: то, что остаётся у него, когда части платформы уходят в сборку.
@@ -46,7 +49,7 @@ pub fn pc_platform(options: PlatformOptions) -> (PlatformParts, PlatformHandles)
         shell_event_channel(ShellQueueConfig::default()).expect("очередь событий создаётся");
     let (scenario_output, output) = collecting_output();
     let operator = CameraOperator::new(FakeBackendControl::new());
-    let recorder = PcVideoRecorder::new(options.clip, options.video_output_directory);
+    let recorder = PcVideoRecorder::new(options.clip, options.video_output_directory, Arc::clone(&options.time));
     let recorder_reader = recorder.reader();
     let display = DisplayProbe::default();
     let parts = PlatformParts {
@@ -57,6 +60,7 @@ pub fn pc_platform(options: PlatformOptions) -> (PlatformParts, PlatformHandles)
             // (старт записи), темп — реальный. Отсчёт от сборки платформы ставил куски раньше начала видео, и
             // муксер отбрасывал их как `dropped_negative_pts`: под нагрузкой — все, и в файле не было звука.
             microphone: Arc::new(FakeAudioCaptureService::live()),
+            time: Arc::clone(&options.time),
             still: PcStillPorts::default(),
             refusal: options.shell_refusal,
             calls: calls.clone(),
@@ -71,6 +75,7 @@ pub fn pc_platform(options: PlatformOptions) -> (PlatformParts, PlatformHandles)
         }),
         performance_hints: PerformanceHintSupport::Absent,
         scenario_output: Box::new(scenario_output),
+        time: options.time,
     };
     (
         parts,

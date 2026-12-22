@@ -155,15 +155,24 @@ fn pause_with_an_armed_video_preview_releases_the_camera_only_after_the_service_
 
 #[test]
 fn grace_expiry_releases_the_camera_even_if_the_recorder_never_settles() {
-    let (mut harness, recording, _signal) = recording_harness(Duration::from_millis(30));
+    const GRACE: Duration = Duration::from_millis(30);
+    let (mut harness, recording, _signal) = recording_harness(GRACE);
+    let time = manual_time(&mut harness);
     recording.set(RecordingState::Stopping);
 
     harness.deliver(ShellEvent::Paused);
     assert!(harness.rig().control.is_device_open());
 
-    std::thread::sleep(Duration::from_millis(40));
+    // Настоящего времени прошло вдвое больше льготы, а часы приложения стоят: камеру держим.
+    std::thread::sleep(GRACE * 2);
     idle_tick(&mut harness);
+    time.advance(GRACE - Duration::from_nanos(1));
+    idle_tick(&mut harness);
+    assert_eq!(harness.router.pause_sequence_counters().released_by_grace_expiry, 0);
+    assert!(harness.rig().control.is_device_open());
 
+    time.advance(Duration::from_nanos(1));
+    idle_tick(&mut harness);
     let counters = harness.router.pause_sequence_counters();
     assert_eq!(counters.released_by_grace_expiry, 1);
     assert_eq!(counters.released_after_recording_settled, 0);

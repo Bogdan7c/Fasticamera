@@ -22,10 +22,9 @@ pub use mov_muxer::{
     WrittenVideoSample, build_aac_lc_audio_specific_config,
 };
 pub use ports::{
-    ActiveVideoEncoder, AudioGuardMode, ClockPort, ContainerCheckpoint, ContainerSinkError, ContainerTrackId,
-    ContainerTrackKind, EncodedPacket, EncoderFinishStats, EncoderHealth, EncoderPauseState, InMemoryContainerSink,
-    LifecycleGuardPort, StoragePortError, VideoContainerSink, VideoEncoderPort, VideoEncoderPortError,
-    VideoSessionOpenRequest,
+    ActiveVideoEncoder, AudioGuardMode, ContainerCheckpoint, ContainerSinkError, ContainerTrackId, ContainerTrackKind,
+    EncodedPacket, EncoderFinishStats, EncoderHealth, EncoderPauseState, InMemoryContainerSink, LifecycleGuardPort,
+    StoragePortError, VideoContainerSink, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
 pub use sample_clock::VideoSampleClock;
 pub use storage::{

@@ -27,7 +27,6 @@ use render_loop::viewfinder::{
     VideoProbeCommandLog, VideoProbeCommandOutcome, VideoStabilizationAttachConfig, VideoStillCaptureResult,
     VideoStillFormat, VideoStillKind, VideoStillPixels, ViewfinderCommand, ViewfinderCommandLog,
 };
-use shell_contract::clock::BoottimeNanos;
 use shell_contract::commands::{CommandOutcome, FrameRate, FrameRateOutcome, ScreenWake, ShellCommands};
 use shell_contract::haptics::{
     HapticOutcome, HapticPattern, HapticRealizationKind, HapticRecordingMode, HapticsService,
@@ -38,8 +37,12 @@ use shell_contract::video_recorder::{
     ForegroundMicUsage, VideoOutputTarget, VideoPauseUpdate, VideoRecorderFailure, VideoRecorderRuntimeState,
     VideoRecorderService, VideoRecorderSession, VideoRecorderSpec, VideoRecorderStats,
 };
-use video_output::ClockPort;
 use video_stabilization::VideoOrientationHint;
+
+// Путь задан явно: `fakes.rs` подключают и соседние тестовые программы через `#[path]`.
+#[path = "fake_clock.rs"]
+mod fake_clock;
+pub use fake_clock::FakeClock;
 
 pub struct DummyWindow;
 impl PlatformWindow for DummyWindow {
@@ -50,24 +53,6 @@ impl PlatformWindow for DummyWindow {
 
 pub fn fake_native_surface(generation: u64) -> NativeSurface {
     NativeSurface::new(SurfaceGeneration::new(generation), Box::new(DummyWindow))
-}
-
-pub struct FakeClock(AtomicU64);
-
-impl FakeClock {
-    pub fn new(start_ns: i64) -> Self {
-        Self(AtomicU64::new(start_ns as u64))
-    }
-
-    pub fn advance_ms(&self, ms: u64) {
-        self.0.fetch_add(ms * 1_000_000, Ordering::SeqCst);
-    }
-}
-
-impl ClockPort for FakeClock {
-    fn now_boottime(&self) -> BoottimeNanos {
-        BoottimeNanos::from_nanos(self.0.load(Ordering::SeqCst) as i64)
-    }
 }
 
 /// Как фейк отвечает на вопрос «сколько свободного места» (это же — проверка носителя и опрос во время записи).

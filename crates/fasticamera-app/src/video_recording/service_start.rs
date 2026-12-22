@@ -303,7 +303,7 @@ impl ProductVideoRecorder {
         };
         // Активность записи держит только защёлку `Torch Auto` и `Lock Camera` (D1 §2); картинку не трогает.
         self.tell_camera_recording_started();
-        let starts_at = RecordBoundary::at(self.clock.now_boottime());
+        let starts_at = RecordBoundary::at(self.now_boottime());
         if let Err(failure) = self.send_attach(EncoderAttachRequest {
             surface,
             expected,
@@ -336,7 +336,7 @@ impl ProductVideoRecorder {
         self.loss_watch
             .begin(viewfinder.map(|viewfinder| &viewfinder.video_probe));
         let frames_processed = viewfinder.map_or(0, |viewfinder| viewfinder.counters.frames_processed);
-        self.frames_watch.begin(self.clock.now_boottime(), frames_processed);
+        self.frames_watch.begin(self.now_boottime(), frames_processed);
     }
 
     /// Отдаёт поверхность кодера рендеру и ждёт его итога (если есть статус).
@@ -399,7 +399,7 @@ impl ProductVideoRecorder {
     /// цель, привяжет её к закрытой `Surface` и останется в `Recording`, а следующий старт получит `AlreadyAttached`.
     /// `DetachEncoder` отменяет подключение в полёте (или штатно закрывает уже установленное). Граница — «сейчас».
     fn cancel_late_attach(&self) {
-        let ends_at = RecordBoundary::at(self.clock.now_boottime());
+        let ends_at = RecordBoundary::at(self.now_boottime());
         let delivery = self.render.video_probe(VideoProbeCommand::DetachEncoder { ends_at });
         if !matches!(delivery, ControlDelivery::Delivered) {
             tracing::error!(target: LOG_TARGET, ?delivery, "опоздавшее подключение кодера не отменено: рендер не принял команду");

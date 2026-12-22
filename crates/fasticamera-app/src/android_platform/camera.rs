@@ -16,12 +16,14 @@ impl CameraPlatform for AndroidCameraPlatform {
             lens_shading,
             primary_frames,
             secondary_frames,
+            time,
         } = request;
         let parts = camera_android::backend_factory_with_secondary(
             config.android.clone(),
             lens_shading,
             primary_frames,
             Some(secondary_frames),
+            time,
         );
         CameraPlatformParts {
             factory: parts.factory,

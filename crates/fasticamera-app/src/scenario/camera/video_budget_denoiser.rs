@@ -43,8 +43,6 @@ use render_loop::config::ViewfinderDenoiseMode;
 use render_loop::viewfinder::{VideoProbeSinkDiagnostics, ViewfinderCounters, ViewfinderDenoiseDiagnostics};
 use serde::Serialize;
 
-use crate::clock_offset::SystemClocks;
-
 /// Накопительные счётчики шумодава, плана зума и параметров кадра из статуса рендера.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct DenoiserCounters {
@@ -234,12 +232,7 @@ impl Default for DenoiserSnapshot {
 }
 
 impl DenoiserSnapshot {
-    /// Снимок «сейчас»: показание рендера и текущее `CLOCK_BOOTTIME`.
-    pub fn take(reading: DenoiserReading) -> Self {
-        Self::at(reading, SystemClocks::now_boottime().ok().map(|time| time.as_nanos()))
-    }
-
-    /// Снимок с заданным временем (для проверок и для `take`).
+    /// Снимок тика: `boottime_ns` — время тика по часам приложения (`TickObs::boottime_ns`).
     pub fn at(reading: DenoiserReading, boottime_ns: Option<i64>) -> Self {
         Self {
             boottime_ns,

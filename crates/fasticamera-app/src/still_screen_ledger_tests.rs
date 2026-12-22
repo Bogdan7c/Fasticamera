@@ -12,6 +12,7 @@ use still_contract::phase::SavedStill;
 
 use super::*;
 use crate::camera_screen_input::{ScreenInput, ScreenInputReceiver, screen_input_channel};
+use shell_contract::time_source::SystemTimeSource;
 
 /// Таблица с подключённым экраном (эпоха 1).
 fn ledger_with_screen(capacity: usize) -> (StillScreenLedger, Arc<CaptureCompletionSlot>, ScreenInputReceiver) {
@@ -20,7 +21,8 @@ fn ledger_with_screen(capacity: usize) -> (StillScreenLedger, Arc<CaptureComplet
     slot.attach(sender.injector());
     // Писатель не нужен после выдачи адреса, но его канал должен жить: держим получателя.
     drop(sender);
-    (StillScreenLedger::new(Arc::clone(&slot), capacity), slot, receiver)
+    let ledger = StillScreenLedger::new(Arc::clone(&slot), capacity, SystemTimeSource::shared());
+    (ledger, slot, receiver)
 }
 
 fn drain(receiver: &mut ScreenInputReceiver) -> Vec<ScreenInput> {

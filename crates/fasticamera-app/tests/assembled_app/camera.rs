@@ -23,10 +23,10 @@ use camera_core::request_controls::ExposurePlan;
 use fasticamera::app_assembly::{
     CameraPlatform, CameraPlatformParts, CameraPlatformRequest, DualCameraSupport, SceneCameraSupport,
 };
-use frame_journal::boottime_ns;
 use raw_frame_stream::{OfferedFrame, ProducerFrame, RawFrameProducer, ReleaseFences, StreamEpoch};
 use shell_contract::hardware_buffer::BorrowedHardwareBuffer;
 use shell_contract::sync_fence::GpuWaitFence;
+use shell_contract::time_source::SharedTimeSource;
 
 use super::calls::{CallLog, names};
 use super::scene::{capture_color_hints, passport_arc};
@@ -50,6 +50,8 @@ struct OperatorCounters {
 pub struct CameraOperator {
     counters: Arc<OperatorCounters>,
     stop: Arc<AtomicBool>,
+    /// Камера замолчала: сессия открыта, а кадры и результаты не идут (для сторожа «камера молчит»).
+    silent: Arc<AtomicBool>,
     thread: Arc<Mutex<Option<JoinHandle<()>>>>,
     control: Arc<FakeBackendControl>,
 }
@@ -59,6 +61,7 @@ impl CameraOperator {
         Self {
             counters: Arc::new(OperatorCounters::default()),
             stop: Arc::new(AtomicBool::new(false)),
+            silent: Arc::new(AtomicBool::new(false)),
             thread: Arc::new(Mutex::new(None)),
             control,
         }
@@ -90,13 +93,19 @@ impl CameraOperator {
         }
     }
 
-    fn start(&self, producer: RawFrameProducer) {
+    /// Перестать отдавать кадры, не закрывая поток.
+    pub fn fall_silent(&self) {
+        self.silent.store(true, Ordering::Release);
+    }
+
+    fn start(&self, producer: RawFrameProducer, time: SharedTimeSource) {
+        let silent = Arc::clone(&self.silent);
         let counters = Arc::clone(&self.counters);
         let stop = Arc::clone(&self.stop);
         let control = Arc::clone(&self.control);
         let spawned = thread::Builder::new()
             .name("pc-test-camera-operator".to_owned())
-            .spawn(move || run_operator(&producer, &control, &counters, &stop))
+            .spawn(move || run_operator(&producer, &control, &counters, &stop, &silent, &time))
             .expect("поток оператора камеры создаётся");
         *self.thread.lock().unwrap_or_else(PoisonError::into_inner) = Some(spawned);
     }
@@ -112,7 +121,7 @@ impl CameraPlatform for PcCameraPlatform {
     fn backend_parts(self: Box<Self>, request: CameraPlatformRequest<'_>) -> CameraPlatformParts {
         self.calls.note(names::CAMERA_BACKEND_PARTS);
         // Кадры основной камеры оператор кладёт в основной поток; вторичный (фронталка Dual-Cam) ему не нужен.
-        self.operator.start(request.primary_frames);
+        self.operator.start(request.primary_frames, request.time);
         CameraPlatformParts {
             factory: self.operator.control.factory(),
             diagnostics: Arc::new(BackendDiagnostics::new(4)),
@@ -150,6 +159,8 @@ fn run_operator(
     control: &Arc<FakeBackendControl>,
     counters: &Arc<OperatorCounters>,
     stop: &AtomicBool,
+    silent: &AtomicBool,
+    time: &SharedTimeSource,
 ) {
     // Эпоха потока и поколение сессии, для которой она начата.
     let mut stream: Option<(camera_core::backend::SessionGeneration, StreamEpoch)> = None;
@@ -181,10 +192,13 @@ fn run_operator(
         let Some(standing) = standing_request(control) else {
             continue;
         };
-        let sensor_ts = i64::try_from(boottime_ns()).unwrap_or(i64::MAX);
+        if silent.load(Ordering::Acquire) {
+            continue;
+        }
+        let sensor_ts = time.boottime().expect("часы читаются").as_nanos();
         frame_number += 1;
         let details = frame_details(frame_number, sensor_ts, &standing);
-        offer_to_stream(producer, epoch, details, sensor_ts, counters);
+        offer_to_stream(producer, epoch, details, sensor_ts, time.instant(), counters);
         // Движок получает результат кадра теми же данными, что поток кадров (так у настоящего колбэка бэкенда).
         control.send_event(BackendEvent::CaptureCompleted {
             session,
@@ -244,9 +258,9 @@ fn offer_to_stream(
     epoch: StreamEpoch,
     details: FrameCaptureDetails,
     sensor_ts: i64,
+    now: Instant,
     counters: &Arc<OperatorCounters>,
 ) {
-    let now = Instant::now();
     producer.offer_frame(
         epoch,
         OfferedFrame {

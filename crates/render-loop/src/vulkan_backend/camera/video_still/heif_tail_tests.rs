@@ -16,6 +16,7 @@ use gpu_vulkan::device::DeviceProfile;
 use gpu_vulkan::one_shot_queue::{OneShotSubmitter, WorkStatus};
 use gpu_vulkan::validation::ValidationMode;
 use shell_contract::surface::{NativeSurface, PlatformWindow, SurfaceGeneration};
+use shell_contract::time_source::SystemTimeSource;
 
 use super::*;
 use crate::viewfinder::{StillResponder, VideoStillAnswer};
@@ -160,7 +161,8 @@ fn the_encoder_attach_runs_on_the_worker_thread_while_the_caller_is_free() {
     let (attacher, entered_on, gate) = gated_attacher(leave_target_as_is);
 
     let before_spawn = Instant::now();
-    let tail = HeifTail::spawn(&context, job, attacher).unwrap_or_else(|refused| panic!("{}", refused.reason));
+    let tail = HeifTail::spawn(&context, job, attacher, SystemTimeSource::shared())
+        .unwrap_or_else(|refused| panic!("{}", refused.reason));
     assert!(
         before_spawn.elapsed() < SPAWN_BUDGET,
         "вызывающий поток вернулся из spawn без ожидания подключения кодера: {:?}",
@@ -211,7 +213,8 @@ fn the_encoder_attach_runs_on_the_worker_thread_while_the_caller_is_free() {
 fn a_failed_encoder_attach_answers_a_refusal_naming_the_attach_stage() {
     let Some(context) = context_or_skip() else { return };
     let (job, answers) = tail_job(&context);
-    let tail = HeifTail::spawn(&context, job, RefusingAttacher).unwrap_or_else(|refused| panic!("{}", refused.reason));
+    let tail = HeifTail::spawn(&context, job, RefusingAttacher, SystemTimeSource::shared())
+        .unwrap_or_else(|refused| panic!("{}", refused.reason));
     let refusal = answers
         .recv_timeout(EVENTUALLY)
         .expect("ответ пришёл")
@@ -230,7 +233,8 @@ fn cancelling_a_tail_stuck_in_the_encoder_attach_returns_within_its_wait() {
     let Some(context) = context_or_skip() else { return };
     let (job, answers) = tail_job(&context);
     let (attacher, entered_on, gate) = gated_attacher(leave_target_as_is);
-    let tail = HeifTail::spawn(&context, job, attacher).unwrap_or_else(|refused| panic!("{}", refused.reason));
+    let tail = HeifTail::spawn(&context, job, attacher, SystemTimeSource::shared())
+        .unwrap_or_else(|refused| panic!("{}", refused.reason));
     entered_on.recv_timeout(EVENTUALLY).expect("подключение началось");
 
     let wait = Duration::from_millis(60);
@@ -264,7 +268,8 @@ fn a_presentation_that_cannot_be_polled_is_answered_and_handed_over_for_the_owne
     let (job, answers) = tail_job(&context);
     let (attacher, _entered_on, gate) = gated_attacher(EncoderInputTarget::force_device_wide_wait_for_test);
     gate.send(()).expect("ворота открыты заранее");
-    let tail = HeifTail::spawn(&context, job, attacher).unwrap_or_else(|refused| panic!("{}", refused.reason));
+    let tail = HeifTail::spawn(&context, job, attacher, SystemTimeSource::shared())
+        .unwrap_or_else(|refused| panic!("{}", refused.reason));
 
     let captured = answers
         .recv_timeout(EVENTUALLY)

@@ -35,6 +35,7 @@ use crate::video_path_rig::{
     stop_and_disarm, wake_until_viewfinder_queue_is_empty,
 };
 use crate::viewfinder_rig::{ViewfinderBench, flush_encoder_presents, frame_timestamp, neutral_gray, offer, timing};
+use fasticamera::flight_recorder::JournalTime;
 
 /// Цель подставного кодера: размер клипа HEVC.
 pub const ENCODER_EXTENT: VideoProbeTargetExtent = VideoProbeTargetExtent {
@@ -326,7 +327,7 @@ impl MovStand {
             sample_rate_hz: 48_000,
             channel_count: 2,
             audio_kind: RustMuxAudioKind::None,
-            packet_journal: MuxPacketJournal::new(sink, MuxerBackend::RustMov),
+            packet_journal: MuxPacketJournal::new(sink, MuxerBackend::RustMov, JournalTime::default()),
         };
         let mut stall_probe = None;
         let encoder = match writer.storage {

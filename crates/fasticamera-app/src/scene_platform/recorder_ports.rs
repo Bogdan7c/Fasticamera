@@ -1,4 +1,4 @@
-//! Порты рекордера сцены, зависящие от ОС: свободное место накопителя и часы. Остальные порты рекордера
+//! Порты рекордера сцены, зависящие от ОС: свободное место накопителя и стенная дата. Остальные порты рекордера
 //! (накопитель кадров, потери потока, нагрев, описания камер) берутся готовыми у их владельцев.
 
 use std::ffi::CString;
@@ -6,10 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use raw_series_recorder::{ClockPort, ClockReading, FreeSpaceError, FreeSpacePort};
-use shell_contract::clock::BoottimeNanos;
-
-use crate::clock_offset::SystemClocks;
+use raw_series_recorder::{DatePort, FreeSpaceError, FreeSpacePort};
 
 const LOG_TARGET: &str = "fasticamera::scene_platform";
 
@@ -48,25 +45,18 @@ impl FreeSpacePort for StatvfsFreeSpace {
     }
 }
 
-/// Часы сцены: единая шкала `CLOCK_BOOTTIME` (по ней идут кадры, датчики и звук) и стенное время для манифеста.
+/// Стенное время для имени сцены и даты манифеста. Ход времени сцены (метка `BOOTTIME`, таймер) идёт не отсюда, а из
+/// часов приложения: дата — это «когда снимали» для человека и при остановленных часах приложения не замирает.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemSceneClock;
 
-impl ClockPort for SystemSceneClock {
-    fn now(&self) -> ClockReading {
-        let boottime = SystemClocks::now_boottime().unwrap_or_else(|error| {
-            // Без шкалы сцены ничего не склеить, но сам вызов не падает: ноль заметен в манифесте как явный сбой.
-            tracing::error!(target: LOG_TARGET, %error, "часы CLOCK_BOOTTIME не прочитаны: время сцены нулевое");
-            BoottimeNanos::from_nanos(0)
-        });
+impl DatePort for SystemSceneClock {
+    fn unix_millis(&self) -> i64 {
         let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_else(|error| {
             tracing::error!(target: LOG_TARGET, %error, "системные часы раньше эпохи Unix");
             std::time::Duration::ZERO
         });
-        ClockReading {
-            boottime,
-            unix_millis: i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX),
-        }
+        i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX)
     }
 }
 
@@ -86,16 +76,8 @@ mod tests {
     }
 
     #[test]
-    fn scene_clock_gives_a_boottime_that_advances_and_a_plausible_unix_time() {
-        let first = SystemSceneClock.now();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let second = SystemSceneClock.now();
-        assert!(
-            second.boottime.as_nanos() > first.boottime.as_nanos(),
-            "шкала идёт вперёд"
-        );
-        assert!(first.boottime.as_nanos() > 0, "часы прочитались");
-        // 2025-01-01 в миллисекундах Unix.
-        assert!(first.unix_millis > 1_735_689_600_000);
+    fn scene_date_is_a_plausible_unix_time() {
+        // 2025-01-01 в миллисекундах Unix: дата читается, а не подменяется нулём.
+        assert!(SystemSceneClock.unix_millis() > 1_735_689_600_000);
     }
 }

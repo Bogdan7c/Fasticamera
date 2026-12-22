@@ -1,9 +1,10 @@
 //! Тесты журнала прогона: что реально лежит в файле, что считают счётчики, что происходит при отказе записи.
 
 use std::io::Write;
+use std::time::Duration;
 
 use super::*;
-use crate::test_support::{ManualClock, TempDir, read_json_lines};
+use crate::test_support::{TempDir, manual_time, read_json_lines};
 
 /// Приёмник, который всегда отказывает: имитация переполненного диска.
 struct FailingSink;
@@ -32,11 +33,11 @@ fn all_services_have_distinct_indexes_and_names() {
 #[test]
 fn record_writes_one_json_line_with_all_fields() {
     let dir = TempDir::new("journal-line");
-    let clock = ManualClock::starting_at(42_000);
+    let clock = manual_time(42_000);
     let journal = RunJournal::open(dir.path(), clock.clone()).expect("журнал открывается");
 
     journal.record(StubService::Haptics, "play", "selection_tick", StubOutcome::Unsupported);
-    clock.advance(1_000);
+    clock.advance(Duration::from_nanos(1_000));
     journal.record(
         StubService::Gallery,
         "open_system_gallery",
@@ -61,7 +62,7 @@ fn record_writes_one_json_line_with_all_fields() {
 #[test]
 fn detail_with_quotes_and_newlines_stays_one_valid_line() {
     let dir = TempDir::new("journal-escape");
-    let journal = RunJournal::open(dir.path(), ManualClock::starting_at(0)).expect("журнал открывается");
+    let journal = RunJournal::open(dir.path(), manual_time(0)).expect("журнал открывается");
     let tricky = "имя \"с кавычками\"\nи переводом строки\\";
 
     journal.record(StubService::OperatorPrompt, "show", tricky, StubOutcome::Accepted);
@@ -75,7 +76,7 @@ fn detail_with_quotes_and_newlines_stays_one_valid_line() {
 #[test]
 fn counters_are_per_service_and_shared_between_clones() {
     let dir = TempDir::new("journal-counters");
-    let journal = RunJournal::open(dir.path(), ManualClock::starting_at(0)).expect("журнал открывается");
+    let journal = RunJournal::open(dir.path(), manual_time(0)).expect("журнал открывается");
     let clone = journal.clone();
 
     journal.record(StubService::Haptics, "play", "a", StubOutcome::Unsupported);
@@ -98,11 +99,11 @@ fn counters_are_per_service_and_shared_between_clones() {
 #[test]
 fn opening_existing_journal_appends_instead_of_truncating() {
     let dir = TempDir::new("journal-append");
-    let first = RunJournal::open(dir.path(), ManualClock::starting_at(0)).expect("журнал открывается");
+    let first = RunJournal::open(dir.path(), manual_time(0)).expect("журнал открывается");
     first.record(StubService::Haptics, "play", "", StubOutcome::Unsupported);
     drop(first);
 
-    let second = RunJournal::open(dir.path(), ManualClock::starting_at(0)).expect("журнал открывается");
+    let second = RunJournal::open(dir.path(), manual_time(0)).expect("журнал открывается");
     second.record(StubService::Haptics, "play", "", StubOutcome::Unsupported);
 
     assert_eq!(read_json_lines(&dir.path().join(JOURNAL_FILE_NAME)).len(), 2);
@@ -113,7 +114,7 @@ fn missing_run_directory_is_a_typed_error_with_the_path() {
     let dir = TempDir::new("journal-missing");
     let missing = dir.path().join("нет-такой-папки");
 
-    let error = RunJournal::open(&missing, ManualClock::starting_at(0)).expect_err("папки нет");
+    let error = RunJournal::open(&missing, manual_time(0)).expect_err("папки нет");
 
     let JournalError::Open { path, .. } = &error;
     assert_eq!(path, &missing.join(JOURNAL_FILE_NAME));
@@ -122,7 +123,7 @@ fn missing_run_directory_is_a_typed_error_with_the_path() {
 
 #[test]
 fn write_failure_is_counted_but_service_counters_keep_working() {
-    let journal = RunJournal::from_writer(Box::new(FailingSink), ManualClock::starting_at(0));
+    let journal = RunJournal::from_writer(Box::new(FailingSink), manual_time(0));
 
     journal.record(StubService::Haptics, "play", "", StubOutcome::Unsupported);
     journal.record(StubService::Haptics, "play", "", StubOutcome::Unsupported);
@@ -139,7 +140,7 @@ fn write_failure_is_counted_but_service_counters_keep_working() {
 #[test]
 fn concurrent_records_keep_file_order_equal_to_sequence_order() {
     let dir = TempDir::new("journal-threads");
-    let journal = RunJournal::open(dir.path(), ManualClock::starting_at(0)).expect("журнал открывается");
+    let journal = RunJournal::open(dir.path(), manual_time(0)).expect("журнал открывается");
     let handles: Vec<_> = (0..4)
         .map(|worker| {
             let journal = journal.clone();

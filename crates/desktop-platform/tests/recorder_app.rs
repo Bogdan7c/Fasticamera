@@ -60,13 +60,11 @@ mod vsync;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use app_config::{LegacyWhiteSource, SettingsStore};
 use camera_core::fake::FakeBackendControl;
 use camera_source::NoticeBoard;
-use desktop_platform::clock::MonotonicClock;
 use desktop_platform::event_link::EventLink;
 use desktop_platform::run_journal::RunJournal;
 use desktop_platform::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
@@ -79,10 +77,10 @@ use fasticamera::flight_recorder::{FlightRecorder, RecorderIdentity};
 use fasticamera::runtime_config::RuntimeConfig;
 use fasticamera::scenario::Scenario;
 use settings_contract::{DebugLayer, LayerSwitch, SettingChange};
-use shell_contract::clock::MonotonicNanos;
 use shell_contract::event::ShellEvent;
 use shell_contract::event_queue::{ShellQueueConfig, shell_event_channel};
 use shell_contract::surface::{SurfaceGeneration, SurfaceSize};
+use shell_contract::time_source::SystemTimeSource;
 
 use audio_fakes::FakeAudioCaptureService;
 use calls::CallLog;
@@ -116,14 +114,6 @@ const EXPECTED_VIOLATION: &str = "пустой видеофайл";
 /// Гонка самого сценария, не записи: фото HEIF он просит на первом же такте записи, и на медленном ПК метаданные
 /// первого живого кадра ещё могут не дойти.
 const SCENARIO_RACE_VIOLATION: &str = "HEIF видеофото: метаданные живого кадра";
-
-struct TestClock(AtomicI64);
-
-impl MonotonicClock for TestClock {
-    fn now(&self) -> MonotonicNanos {
-        MonotonicNanos::from_nanos(self.0.fetch_add(1, Ordering::Relaxed))
-    }
-}
 
 /// Что осталось после прогона приложения.
 struct RunOutcome {
@@ -178,7 +168,7 @@ fn run_scenario(scenario: &str) -> Option<RunOutcome> {
 
     let calls = CallLog::default();
     let (sender, receiver) = shell_event_channel(ShellQueueConfig::default()).expect("очередь");
-    let run_journal = RunJournal::open(&run_path, Arc::new(TestClock(AtomicI64::new(1)))).expect("журнал прогона");
+    let run_journal = RunJournal::open(&run_path, SystemTimeSource::shared()).expect("журнал прогона");
     let link = EventLink::new(sender.clone());
     let refusals = CommandRefusals::new(run_journal, link.clone(), PlatformFailureCounter::new());
     let notices = NoticeBoard::default();
@@ -196,6 +186,7 @@ fn run_scenario(scenario: &str) -> Option<RunOutcome> {
             events: receiver,
             video_recorder: Arc::new(recorder),
             microphone: Arc::new(FakeAudioCaptureService::live()),
+            time: SystemTimeSource::shared(),
             still: PcStillPorts::default(),
             refusal: None,
             calls: calls.clone(),
@@ -210,6 +201,7 @@ fn run_scenario(scenario: &str) -> Option<RunOutcome> {
         }),
         performance_hints: PerformanceHintSupport::Absent,
         scenario_output: Box::new(scenario_output),
+        time: SystemTimeSource::shared(),
     };
     let app = assemble_app(
         AppLaunch {

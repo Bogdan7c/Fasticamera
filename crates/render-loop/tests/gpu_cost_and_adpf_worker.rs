@@ -12,6 +12,7 @@
 
 mod support;
 
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,8 +26,8 @@ use render_loop::backend::{
 use render_loop::config::{AdpfConfig, AdpfMode, PresentTargetConfig, PresentTimelinePolicy, RenderLoopConfig};
 use render_loop::mailbox::InboxDelivery;
 use render_loop::thread::{
-    AdpfCommand, AdpfCommandOutcome, AdpfSessionState, FrameClock, FrameTick, FrameWait, GpuCostSource, MonotonicTimer,
-    RENDER_THREAD_NAME, RenderLoop, RenderLoopHandle, RenderLoopParts, RenderStatus, SystemMonotonicTimer,
+    AdpfCommand, AdpfCommandOutcome, AdpfSessionState, FrameClock, FrameTick, FrameWait, GpuCostSource,
+    RENDER_THREAD_NAME, RenderLoop, RenderLoopHandle, RenderLoopParts, RenderStatus,
 };
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::performance_hint::fake::{FakeHintBehavior, FakePerformanceHints};
@@ -114,7 +115,7 @@ struct TimelineClock;
 impl FrameClock for TimelineClock {
     fn wait_next_frame(&mut self, timeout: Duration) -> FrameWait {
         thread::sleep(timeout.min(Duration::from_nanos(PERIOD_NANOS.unsigned_abs())));
-        let now = SystemMonotonicTimer.now().expect("часы").as_nanos();
+        let now = SystemTimeSource.monotonic().expect("часы").as_nanos();
         let timelines = FrameTimelines::from_platform_list(TIMELINE_COUNT, PREFERRED_INDEX, |index| {
             let periods = i64::try_from(index).expect("индекс") + 1;
             VsyncTimeline {
@@ -152,6 +153,7 @@ fn start(
     let gpu_nanos = Arc::new(AtomicU64::new(u64::try_from(gpu.as_nanos()).expect("нс")));
     let frames = Arc::new(Mutex::new(Vec::new()));
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig {
             preferred_frame_rate_hz: 60.0,
             diagnostics_poll_interval_ms: 5,

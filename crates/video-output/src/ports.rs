@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use shell_contract::clock::BoottimeNanos;
 use shell_contract::surface::NativeSurface;
 use thiserror::Error;
 use video_contract::{
@@ -157,12 +156,6 @@ pub trait VideoEncoderPort: Send + Sync {
 
     /// Открывает кодер/муксер и возвращает активную сессию.
     fn open(&self, request: &VideoSessionOpenRequest) -> Result<Box<dyn ActiveVideoEncoder>, VideoEncoderPortError>;
-}
-
-/// Источник времени `CLOCK_BOOTTIME`.
-pub trait ClockPort: Send + Sync {
-    /// Текущее время в наносекундах.
-    fn now_boottime(&self) -> BoottimeNanos;
 }
 
 /// Режим микрофона для `ForegroundService` на Android 14+.

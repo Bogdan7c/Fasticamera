@@ -22,7 +22,6 @@ use video_contract::{
     PipScale, StabilizationMode, StorageDestination, VideoCameraRole, VideoCodec, VideoColorProfile, VideoDeviceLimits,
     VideoFps, VideoProfileRequest, VideoResolution, VideoStopReason, resolve_video_profile,
 };
-use video_output::ClockPort;
 
 use super::fakes::{FakeClock, FakeRender, FakeShellPlatform, RecordingPlatformBridge};
 use super::lens_zoom_flip::start_fake_camera_streaming;
@@ -42,7 +41,7 @@ fn dual_cam_single_file_live_pip_updates_and_cold_ultrawide_switch_keep_front_st
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_camera(handle.clone())
     .with_lock_camera(LockCameraSetting::Off);

@@ -28,6 +28,7 @@ use shell_contract::power::fake::FakePowerSource;
 use shell_contract::raw_sensor::fake::FakeSceneSensorSource;
 use shell_contract::text_input::{TextInputService, TextRequest};
 use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, ThermalSourceError, ThermalStatus};
+use shell_contract::time_source::SharedTimeSource;
 use shell_contract::video_recorder::VideoRecorderService;
 
 use super::audio_fakes::FakeAudioCaptureService;
@@ -150,6 +151,8 @@ pub struct PcShellPlatform {
     pub video_recorder: Arc<dyn VideoRecorderService>,
     /// Микрофон, чей источник времени согласован с кадрами камеры.
     pub microphone: Arc<FakeAudioCaptureService>,
+    /// Часы приложения: по ним метит такты подставной экран.
+    pub time: SharedTimeSource,
     /// Службы снимков и фото во время записи.
     pub still: PcStillPorts,
     /// `Some(причина)` — оболочка отказывается встать (проверка «обязательная часть отказала»).
@@ -177,6 +180,7 @@ impl ShellPlatform for PcShellPlatform {
             video_recorder,
             microphone,
             still,
+            time,
             ..
         } = *self;
         let still_ports = still.ports(Arc::new(NothingToSweep));
@@ -189,7 +193,7 @@ impl ShellPlatform for PcShellPlatform {
                 motion: services.clone(),
                 thermal: services.clone(),
                 diagnostics: services.clone(),
-                vsync: Arc::new(TickingVsync),
+                vsync: Arc::new(TickingVsync { time }),
                 facts: services.clone(),
                 power,
                 video_probe: None,

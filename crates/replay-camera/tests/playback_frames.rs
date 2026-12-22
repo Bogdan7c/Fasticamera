@@ -67,19 +67,31 @@ fn every_recorded_frame_arrives_once_bit_for_bit_with_its_own_answer() {
         })
         .collect();
     let arrived: Vec<i64> = seen.iter().map(|frame| frame.timestamp_ns).collect();
-    assert_eq!(completed, arrived, "движок получил ответ каждого кадра с той же меткой");
+    // Конец без повтора — стоп-кадр: его повторы тоже кадры камеры, поэтому сверяются первые по числу кадров сцены.
+    assert_eq!(
+        completed[..arrived.len()],
+        arrived,
+        "движок получил ответ каждого кадра с той же меткой"
+    );
 
     let transport = rig.source.transport().expect("у сцены есть управление");
     wait_for("замерший конец", || {
         (transport.status().state == PlaybackState::HoldingLastFrame).then_some(())
     });
-    assert!(take(&rig.primary.viewfinder()).is_none(), "после конца кадров нет");
+    let held = frames(&rig.primary.viewfinder(), 2);
+    assert!(
+        held.iter().all(|frame| frame.bytes == seen[23].bytes),
+        "после конца повторяется последний кадр"
+    );
     assert_eq!(transport.status().frame, 23);
     assert_eq!(transport.status().frames_total, 24);
 
     let journal = rig.finish();
     assert_eq!(journal[0]["kind"], "raw_scene");
-    let delivered = lines(&journal, "frame");
+    let delivered: Vec<_> = lines(&journal, "frame")
+        .into_iter()
+        .filter(|line| line["repeat"].is_null())
+        .collect();
     assert_eq!(delivered.len(), written.len());
     assert!(delivered.iter().all(|line| line["outcome"] == "delivered"));
     assert!(delivered.iter().all(|line| line["scene_stream"] == "main"));
@@ -142,6 +154,7 @@ fn a_recording_pause_starts_a_new_stream_and_is_named() {
     ];
     let scene = scene("pause", acts);
     let mut rig = Rig::new(&scene);
+    let started = Instant::now();
     rig.start("2");
 
     let seen = frames(&rig.primary.viewfinder(), 12);
@@ -150,9 +163,13 @@ fn a_recording_pause_starts_a_new_stream_and_is_named() {
         seen[5].stream, seen[6].stream,
         "память алгоритмов через паузу не переносится"
     );
-    // Секунда паузы записи не играется вживую.
-    let across = Duration::from_nanos(u64::try_from(seen[6].timestamp_ns - seen[5].timestamp_ns).unwrap());
-    assert!(across < Duration::from_millis(500), "{across:?}");
+    // Секунда паузы записи вживую не ждётся (часы перепрыгивают её), а метки остаются записанными.
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(800), "{took:?}");
+    let written = recorded(&scene.truth, SceneStream::Main);
+    for (frame, original) in seen.iter().zip(&written) {
+        assert_eq!(frame.timestamp_ns, original.header.frame.sensor_timestamp.as_nanos());
+    }
     assert!(
         rig.source
             .notices()
@@ -271,13 +288,23 @@ fn the_end_holds_the_last_frame_until_told_to_start_over() {
 
     let first = frames(&viewfinder, 8);
     wait_for("конец", || {
+        take(&viewfinder);
         (transport.status().state == PlaybackState::HoldingLastFrame).then_some(())
     });
-    std::thread::sleep(Duration::from_millis(60));
-    assert!(take(&viewfinder).is_none());
+    let held = frames(&viewfinder, 3);
+    assert!(
+        held.iter()
+            .all(|frame| frame.bytes == first[7].bytes && frame.stream == first[7].stream),
+        "конец — стоп-кадр того же потока"
+    );
 
     transport.restart();
-    let second = frames(&viewfinder, 8);
+    // Повторы, уже стоявшие в очереди на момент команды, принадлежат прежнему потоку и сбрасываются вместе с ним.
+    let second_start = wait_for("новый виток", || {
+        take(&viewfinder).filter(|frame| frame.stream != first[0].stream)
+    });
+    let mut second = vec![second_start];
+    second.extend(frames(&viewfinder, 7));
 
     assert_eq!(second[0].bytes, first[0].bytes);
     assert_ne!(second[0].stream, first[0].stream);

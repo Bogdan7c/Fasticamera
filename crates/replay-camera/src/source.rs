@@ -11,6 +11,7 @@ use camera_source::{
     SourceFrames, SourceServices, SourceSettings,
 };
 use scene_inputs::SceneStream;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::backend::ReplayCameraBackend;
 use crate::config::ReplayConfig;
@@ -18,7 +19,8 @@ use crate::device::{DeviceError, DeviceProblem, VirtualDevice, VirtualDevicePlan
 use crate::journal::{Record, RunJournal};
 use crate::material::SceneMaterial;
 use crate::playback::stage::{Notices, Stage};
-use crate::playback::transport::SceneTransport;
+use crate::playback::transport::{SceneTransport, TransportSetup};
+use crate::scene_time::SceneTime;
 use crate::services::{ReplayServices, ServiceScene, ServicesError};
 use crate::timeline::PlaybackTimeline;
 
@@ -47,6 +49,8 @@ struct ReplaySceneSource {
     device: Arc<VirtualDevice>,
     config: ReplayConfig,
     notices: Notices,
+    /// Часы сцены: общие для подачи, датчиков, журнала и приложения.
+    time: Arc<SceneTime>,
     timeline: PlaybackTimeline,
     transport: Arc<SceneTransport>,
     services: ReplayServices,
@@ -56,12 +60,16 @@ struct ReplaySceneSource {
 impl ReplaySceneSource {
     fn open(plan: &VirtualDevicePlan, config: ReplayConfig) -> Result<Self, SourceError> {
         let device = Arc::new(VirtualDevice::resolve(plan)?);
-        let journal = RunJournal::create(&config.run_journal_path, config.journal_queue_lines).map_err(|source| {
-            SourceError::Journal {
+        let time = SceneTime::new(
+            first_scene_ns(device.primary()),
+            config.clock_lead_in,
+            config.clock_recheck_step,
+        );
+        let journal = RunJournal::create(&config.run_journal_path, config.journal_queue_lines, Arc::clone(&time))
+            .map_err(|source| SourceError::Journal {
                 path: config.run_journal_path.clone(),
                 source,
-            }
-        })?;
+            })?;
         let notices = Notices {
             board: NoticeBoard::default(),
             journal,
@@ -86,6 +94,7 @@ impl ReplaySceneSource {
             &service_scenes,
             timeline.clone(),
             notices.board.clone(),
+            Arc::clone(&time),
             config.services,
         )?;
 
@@ -99,15 +108,19 @@ impl ReplaySceneSource {
             .runs(SceneStream::Main)
             .first()
             .map_or(0.0, |run| f64::from(run.recorded_fps()));
-        let transport = Arc::new(SceneTransport::new(
-            config.at_end,
-            u64::try_from(frames_total).unwrap_or(u64::MAX),
+        let transport = Arc::new(SceneTransport::new(TransportSetup {
+            at_end: config.at_end,
+            frames_total: u64::try_from(frames_total).unwrap_or(u64::MAX),
             recorded_fps,
-        ));
+            speed_limits: config.speed_limits.clone(),
+            time: Arc::clone(&time),
+            journal: notices.journal.clone(),
+        }));
         Ok(Self {
             device,
             config,
             notices,
+            time,
             timeline,
             transport,
             services,
@@ -117,6 +130,10 @@ impl ReplaySceneSource {
 }
 
 impl CameraSource for ReplaySceneSource {
+    fn time(&self) -> SharedTimeSource {
+        Arc::clone(&self.time) as SharedTimeSource
+    }
+
     fn describe(&self) -> SourceDescription {
         SourceDescription {
             kind: "raw_scene",
@@ -142,6 +159,7 @@ impl CameraSource for ReplaySceneSource {
         let device = Arc::clone(&self.device);
         let config = self.config.clone();
         let notices = self.notices.clone();
+        let time = Arc::clone(&self.time);
         let timeline = self.timeline.clone();
         let transport = Arc::clone(&self.transport);
         Box::new(move |events| {
@@ -160,7 +178,7 @@ impl CameraSource for ReplaySceneSource {
                 secondary,
                 memory,
             } = frames;
-            let stage = Stage::new(config, notices, timeline, transport, memory, events)
+            let stage = Stage::new(config, notices, time, timeline, transport, memory, events)
                 .map_err(|error| failure(format!("потоки проигрывателя не запустились: {error}")))?;
             let backend: Box<dyn CameraBackend> =
                 Box::new(ReplayCameraBackend::new(device, Arc::new(stage), primary, secondary));
@@ -179,6 +197,14 @@ impl CameraSource for ReplaySceneSource {
     fn transport(&self) -> Option<Arc<dyn PlaybackTransport>> {
         Some(Arc::clone(&self.transport) as Arc<dyn PlaybackTransport>)
     }
+}
+
+/// Метка первого кадра основной сцены: от неё отсчитываются часы прогона.
+fn first_scene_ns(material: &SceneMaterial) -> i64 {
+    [SceneStream::Main, SceneStream::Secondary]
+        .into_iter()
+        .find_map(|stream| material.runs(stream).iter().find_map(|run| run.frames().next()))
+        .map_or(0, |frame| frame.scene_ns)
 }
 
 /// Все сцены устройства без повторов, основная первой.

@@ -10,7 +10,8 @@
 //! * Только чтение извне и только запись таблицы: журнал не влияет на доставку фаз экрану.
 //! * Ограничен: переполнение вытесняет самые старые записи, а читатель ВИДИТ потерю ([`PhaseBatch::lost_entries`]).
 //! * Номера записей сквозные и растут на 1: курсор читателя — «последний виденный номер».
-//! * Время — [`Instant`] момента записи (часы процесса): сценарий сравнивает его со своим же `Instant` нажатия.
+//! * Время — [`Instant`] момента записи по часам приложения (порт времени): сценарий сравнивает его с моментом
+//!   нажатия, взятым у тех же часов, и разность не смешивает две шкалы.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -18,6 +19,7 @@ use std::time::Instant;
 
 use camera_screen::shutter::ShotRequestId;
 use serde::Serialize;
+use shell_contract::time_source::SharedTimeSource;
 use still_contract::phase::StillPhase;
 use still_contract::plan::StillId;
 
@@ -80,14 +82,16 @@ struct LogState {
 /// Ограниченный журнал фаз.
 pub struct StillPhaseLog {
     capacity: usize,
+    time: SharedTimeSource,
     state: Mutex<LogState>,
 }
 
 impl StillPhaseLog {
-    /// Журнал на `capacity` записей (не меньше 1).
-    pub fn new(capacity: usize) -> Self {
+    /// Журнал на `capacity` записей (не меньше 1) с моментами по часам `time`.
+    pub fn new(capacity: usize, time: SharedTimeSource) -> Self {
         Self {
             capacity: capacity.max(1),
+            time,
             state: Mutex::default(),
         }
     }
@@ -120,7 +124,7 @@ impl StillPhaseLog {
             seq: state.last_seq,
             still,
             request,
-            at: Instant::now(),
+            at: self.time.instant(),
             kind,
         };
         if state.entries.len() >= self.capacity {

@@ -222,7 +222,7 @@ fn samples_over_the_limit_and_clock_failures_are_visible() {
         &[shown(1, 10_030_000_000), shown(2, 10_050_000_000)],
         offset(),
     );
-    sampler.note_clock_failure(&crate::clock_offset::ClockReadError {
+    sampler.note_clock_failure(&shell_contract::time_source::TimeReadError {
         clock: "CLOCK_BOOTTIME",
         errno: 22,
     });

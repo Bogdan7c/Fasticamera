@@ -25,8 +25,8 @@ impl ResponderChoice {
         self,
         pressed_at: shell_contract::clock::MonotonicNanos,
     ) -> still_contract::frame_choice::FrameChoice {
-        use crate::clock_offset::{ClockOffsetSource, SystemClocks};
-        let offset = SystemClocks.sample_offset().expect("системные часы читаются");
+        use crate::clock_offset::{ClockOffsetSource, PortClocks};
+        let offset = PortClocks::system().sample_offset().expect("системные часы читаются");
         let sensor_timestamp = camera_contract::capture_result::SensorTimestamp::from_nanos(
             offset.monotonic_to_boottime(pressed_at).as_nanos() - self.latency_ms * 1_000_000,
         );

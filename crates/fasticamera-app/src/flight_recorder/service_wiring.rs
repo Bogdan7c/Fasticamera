@@ -20,6 +20,7 @@ use render_loop::config::VideoPerformanceHint;
 use settings_contract::DebugSettings;
 use shell_contract::power::{BatterySampleSource, BatteryStateSource};
 use shell_contract::thermal_policy::ThermalPolicy;
+use shell_contract::time_source::SharedTimeSource;
 
 use super::battery_current::{
     BatteryCurrentCounters, BatteryCurrentSampler, BatteryCurrentSettings, DeviceCurrentConvention,
@@ -27,6 +28,7 @@ use super::battery_current::{
 use super::control::{ControlHandle, ControlOutcome, JournalControl, PostOutcome};
 use super::environment::EnvironmentSampler;
 use super::environment_mapping::performance_hint_mode_of;
+use super::journal_time::{JournalTime, JournalTimeAttachment};
 use super::launch::FlightRecorderLaunch;
 use super::recording_journal::RecordingJournal;
 use super::start_environment::StartEnvironmentSource;
@@ -82,6 +84,8 @@ struct Running {
     environment: StartEnvironmentSource,
     /// Ток и напряжение батареи раз в секунду; источник подключается позже журнала (`attach_battery_current`).
     battery_current: BatteryCurrentSampler,
+    /// Часы меток службы; часы приложения привязываются сборкой (`attach_time`).
+    time: JournalTime,
 }
 
 enum LinkState {
@@ -131,6 +135,19 @@ impl FlightRecorderLink {
         }
     }
 
+    /// Привязывает часы приложения: все метки записей (и границы, и пакеты файла) идут с той же шкалы, что и кадры.
+    /// Зовёт общая сборка приложения первым шагом; повторная привязка отклоняется и пишется в лог.
+    pub fn attach_time(&self, time: SharedTimeSource) -> JournalTimeAttachment {
+        let LinkState::Running(running) = &*self.state else {
+            return JournalTimeAttachment::Unavailable;
+        };
+        let attachment = running.time.attach(time);
+        if attachment == JournalTimeAttachment::AlreadyAttached {
+            tracing::warn!(target: LOG_TARGET, "часы журнала уже привязаны: новые не взяты, шкала меток прежняя");
+        }
+        attachment
+    }
+
     /// Передаёт журналу группу настроек Debug целиком (тумблер, слои, сетка): желаемое состояние = настройки с учётом
     /// переопределений запуска (`launch_override`, слои и сетка из конфига запуска сильнее настроек). Не ждёт:
     /// просьба уходит управляющему потоку (см. `control.rs`).
@@ -176,6 +193,7 @@ impl FlightRecorderLink {
                 running.sink.clone(),
                 running.identity.clone(),
                 running.environment.clone(),
+                running.time.clone(),
             ),
             LinkState::Unavailable { .. } => RecordingJournal::off(),
         }
@@ -312,7 +330,9 @@ impl FlightRecorder {
             Some(run) => service.with_simulator_run(run.clone()),
             None => service,
         };
-        let service = Arc::new(service);
+        // Часы меток — связка: приложение привяжет к ней свои часы позже (`FlightRecorderLink::attach_time`).
+        let time = JournalTime::default();
+        let service = Arc::new(service.with_clock(Arc::new(time.clone())));
         let sink = service.sink();
         let environment = StartEnvironmentSource::new(EnvironmentSampler::new(sink.clone()));
         // Журнал включился (желаемое состояние применено) — выборка питания греет кэш батареи на СВОЁМ потоке: так
@@ -337,6 +357,7 @@ impl FlightRecorder {
             sink,
             identity,
             launch: launch.clone(),
+            time,
         };
         Ok(Self {
             link: FlightRecorderLink {

@@ -12,6 +12,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -122,6 +123,7 @@ fn start_with_outcome(workload: VideoWorkload, outcome: PresentOutcome) -> Rig {
     let video_step_calls = Arc::new(AtomicU64::new(0));
     let (clock, _stop) = FakeClock::new();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig {
             diagnostics_poll_interval_ms: 10,
             video_steps: VideoStepsConfig {

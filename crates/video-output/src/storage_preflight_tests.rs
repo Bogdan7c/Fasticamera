@@ -6,6 +6,7 @@
     reason = "в тестах падение и есть сигнал о провале"
 )]
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::{Arc, Mutex};
 
 use shell_contract::thermal::ThermalStatus;
@@ -18,7 +19,7 @@ use video_contract::{
 use super::*;
 use crate::coordinator::{CoordinatorAction, CoordinatorError, VideoRecordingCoordinator};
 use crate::ports::{
-    ActiveVideoEncoder, AudioGuardMode, ClockPort, LifecycleGuardPort, VideoEncoderPortError, VideoSessionOpenRequest,
+    ActiveVideoEncoder, AudioGuardMode, LifecycleGuardPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -51,13 +52,6 @@ impl VideoEncoderPort for ScriptedStoragePort {
     }
 }
 
-struct FixedClock;
-impl ClockPort for FixedClock {
-    fn now_boottime(&self) -> shell_contract::clock::BoottimeNanos {
-        shell_contract::clock::BoottimeNanos::from_nanos(1_000)
-    }
-}
-
 struct NoGuard;
 impl LifecycleGuardPort for NoGuard {
     fn begin_recording_guard(&self, _mode: AudioGuardMode) {}
@@ -83,7 +77,7 @@ fn usb() -> StorageDestination {
 fn coordinator(port: &Arc<ScriptedStoragePort>) -> VideoRecordingCoordinator {
     VideoRecordingCoordinator::new(
         Arc::clone(port) as Arc<dyn VideoEncoderPort>,
-        Arc::new(FixedClock),
+        SystemTimeSource::shared(),
         Arc::new(NoGuard),
     )
 }

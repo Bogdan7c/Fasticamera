@@ -14,6 +14,7 @@ use denoise_model::{
 };
 use isp_model::exposure::LuminanceWeights;
 use isp_model::statistics::{AwbStatistics, QUANT_SCALE};
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 
@@ -71,9 +72,13 @@ pub(in crate::vulkan_backend::camera) struct PolicyTelemetrySnapshot {
     pub last_shadow_fraction: Option<f32>,
 }
 
-/// Оболочка над [`ViewfinderPolicyTracker`] с единой точкой времени `Instant` и кэшем последней статистики теней.
+/// Оболочка над [`ViewfinderPolicyTracker`] с одними часами порта и кэшем последней статистики теней.
+///
+/// Начало отсчёта и «сейчас» берутся из одного источника внутри контроллера: снаружи подать момент с чужой шкалы
+/// (и тем растянуть или оборвать паузу серии) нечем.
 pub(in crate::vulkan_backend::camera) struct ViewfinderDenoisePolicyController {
     tracker: ViewfinderPolicyTracker,
+    time: SharedTimeSource,
     clock_origin: Instant,
     context: DenoiseContext,
     last_policy: ViewfinderDenoisePolicy,
@@ -83,11 +88,16 @@ pub(in crate::vulkan_backend::camera) struct ViewfinderDenoisePolicyController {
 }
 
 impl ViewfinderDenoisePolicyController {
-    pub(super) fn new(policy_config: DenoisePolicyConfig, initial_policy: ViewfinderDenoisePolicy) -> Self {
+    pub(super) fn new(
+        policy_config: DenoisePolicyConfig,
+        initial_policy: ViewfinderDenoisePolicy,
+        time: SharedTimeSource,
+    ) -> Self {
         let tracker = ViewfinderPolicyTracker::new(policy_config).unwrap_or_default();
         Self {
             tracker,
-            clock_origin: Instant::now(),
+            clock_origin: time.instant(),
+            time,
             context: DenoiseContext::Viewfinder,
             last_policy: initial_policy,
             last_shadows: ShadowObservation::Unavailable,
@@ -101,8 +111,10 @@ impl ViewfinderDenoisePolicyController {
         }
     }
 
-    fn now_ns(&self, now: Instant) -> u64 {
-        u64::try_from(now.saturating_duration_since(self.clock_origin).as_nanos()).unwrap_or(u64::MAX)
+    /// Наносекунды от создания контроллера по часам порта.
+    fn now_ns(&self) -> u64 {
+        let elapsed = self.time.instant().saturating_duration_since(self.clock_origin);
+        u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
     }
 
     /// Обновляет сводку теней по готовой статистике AWB/AE кадра.
@@ -116,8 +128,8 @@ impl ViewfinderDenoisePolicyController {
     }
 
     /// Переводит видоискатель во временный bypass на время быстрой серии фото (`StillBurst`).
-    pub(in crate::vulkan_backend::camera) fn notify_burst(&mut self, now: Instant) {
-        let now_ns = self.now_ns(now);
+    pub(in crate::vulkan_backend::camera) fn notify_burst(&mut self) {
+        let now_ns = self.now_ns();
         self.tracker.notify_burst(now_ns);
     }
 
@@ -140,10 +152,9 @@ impl ViewfinderDenoisePolicyController {
         effective_mode: ViewfinderDenoiseMode,
         configured_alignment: ViewfinderDenoiseAlignment,
         passport: Option<&RawFramePassport>,
-        now: Instant,
     ) -> ViewfinderPolicyDecision {
         self.last_policy = policy;
-        let now_ns = self.now_ns(now);
+        let now_ns = self.now_ns();
         if let Some(iso) = passport.and_then(extract_iso) {
             self.last_iso = Some(iso);
         }
@@ -267,5 +278,51 @@ mod tests {
         let summary = compute_shadow_histogram(&stats, w, 0.025);
         assert_eq!(summary.usable_tiles, 3);
         assert!((summary.deep_shadow_fraction - (2.0 / 3.0)).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod port_time_tests {
+    use std::time::Duration;
+
+    use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
+    use shell_contract::time_source::fake::ManualTimeSource;
+
+    use super::*;
+
+    /// Пауза шумодава на время быстрой серии длится по часам порта: на стоящих часах не кончается, сколько бы
+    /// настоящего времени ни прошло, и кончается ровно в срок.
+    #[test]
+    fn a_burst_pause_lasts_port_time_not_wall_time() {
+        let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(0), BoottimeNanos::from_nanos(0));
+        let config = DenoisePolicyConfig::default();
+        let pause = Duration::from_millis(u64::from(config.burst_viewfinder_bypass_ms));
+        let policy = ViewfinderDenoisePolicy::default();
+        let mut controller = ViewfinderDenoisePolicyController::new(config, policy, time.clone());
+        let state = |controller: &mut ViewfinderDenoisePolicyController| {
+            controller
+                .evaluate(
+                    policy,
+                    ViewfinderDenoiseMode::default(),
+                    ViewfinderDenoiseAlignment::default(),
+                    None,
+                )
+                .state
+        };
+
+        controller.notify_burst();
+        assert_eq!(state(&mut controller), ViewfinderPolicyState::BurstBypass);
+        time.advance(pause - Duration::from_nanos(1));
+        assert_eq!(
+            state(&mut controller),
+            ViewfinderPolicyState::BurstBypass,
+            "за 1 нс до срока"
+        );
+        time.advance(Duration::from_nanos(1));
+        assert_ne!(
+            state(&mut controller),
+            ViewfinderPolicyState::BurstBypass,
+            "ровно в срок"
+        );
     }
 }

@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 use camera_contract::frame_passport::StreamPassport;
 use camera_contract::ids::CameraId;
 use camera_core::backend::{BackendEvent, DeviceErrorKind};
 use camera_source::NoticeKind;
 use raw_frame_stream::{RawFrameProducer, StandbyBegin, StreamEpoch};
+use shell_contract::time_source::TimeSource;
 
 use super::director::Position;
 use super::feeder::{Feeder, IDLE_WAIT, Live};
@@ -18,7 +18,7 @@ use super::stage::Stage;
 use super::transport::lock_director;
 use crate::journal::{StreamRole, StreamStartCause};
 use crate::material::MaterialGap;
-use crate::services::boottime_now_ns;
+use crate::timeline::LegKind;
 
 impl Feeder {
     /// Перед кадром запись сцены стояла на паузе, и об этом ещё не сказано: память алгоритмов через паузу не
@@ -51,7 +51,7 @@ impl Feeder {
         if room.occupied == 0 {
             return true;
         }
-        let now = Instant::now();
+        let now = self.stage.time.instant();
         let since = *self.blocked_since.get_or_insert(now);
         if now.saturating_duration_since(since) >= self.stage.config.stall_restart {
             return true;
@@ -142,7 +142,7 @@ impl Feeder {
         if let Some(leg) = self.anchor.take()
             && self.role == StreamRole::Primary
         {
-            self.stage.timeline.end_leg(leg.id, boottime_now_ns());
+            self.stage.timeline.end_leg(leg.id, self.stage.time.boottime_ns());
         }
         self.stage.events.deliver(BackendEvent::DeviceError {
             device: self.device,
@@ -155,7 +155,16 @@ impl Feeder {
         let previous = self.anchor.take();
         if cause != StreamStartCause::SceneSegment {
             // Отсчёт начинается заново: набранное отставание прежнему потоку и осталось.
+            self.last_pc_ns = None;
             self.forget_lag();
+            return;
+        }
+        // Шаг со стоп-кадра на другой отрезок съёмки: продолжение считает первый кадр нового отрезка.
+        if previous
+            .as_ref()
+            .is_some_and(|leg| matches!(leg.kind, LegKind::Still { .. }))
+        {
+            self.anchor = previous;
             return;
         }
         if self.role != StreamRole::Primary {

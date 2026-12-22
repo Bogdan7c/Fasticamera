@@ -27,6 +27,7 @@ use photo_output::service::{
     StillServiceStats, WallClock,
 };
 use shell_contract::still_media::{HeifEncoderService, JpegCompressor, MediaStoreService, ShutterSoundService};
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::camera_screen_capture::{CaptureCompletionSlot, CaptureService};
 use crate::camera_screen_config::CameraScreenConfig;
@@ -56,6 +57,8 @@ pub struct StillRuntimeDeps {
     pub jpeg: Arc<dyn JpegCompressor>,
     pub formats: Arc<dyn StillFileFormats>,
     pub clock: Arc<dyn WallClock>,
+    /// Часы приложения: сроки службы снимков и моменты фаз. Настенная дата снимка — отдельно (`clock`).
+    pub time: SharedTimeSource,
     pub cameras: Arc<dyn CameraCatalog>,
     /// Шов к потоку рендера (команды снимка и цель основной картинки).
     pub render: Arc<dyn StillRenderPort>,
@@ -83,6 +86,7 @@ impl StillRuntime {
         let ledger = Arc::new(StillScreenLedger::new(
             Arc::clone(&completion_slot),
             config.ledger_capacity(),
+            Arc::clone(&deps.time),
         ));
         let service = StillService::start(
             config.service.clone(),
@@ -92,6 +96,7 @@ impl StillRuntime {
                 jpeg: deps.jpeg,
                 formats: deps.formats,
                 clock: deps.clock,
+                time: deps.time,
                 cameras: deps.cameras,
                 phases: Arc::clone(&ledger) as Arc<dyn photo_output::service::StillPhaseSink>,
                 targets: Arc::new(RenderTargetRoute::new(Arc::clone(&deps.render))),

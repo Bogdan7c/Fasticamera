@@ -17,6 +17,7 @@
 
 mod support;
 mod video_path_rig;
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
@@ -30,7 +31,6 @@ use render_loop::config::{
     DisplayColorConfig, EncoderImageCount, RenderLoopConfig, VideoPathAbConfig, ViewfinderConfig, WhiteBalanceConfig,
 };
 use render_loop::path_timing::VideoPathTiming;
-use render_loop::thread::{MonotonicTimer, SystemMonotonicTimer};
 use render_loop::viewfinder::{
     GpuWorkSuppression, RecordBoundary, SuppressibleGpuWork, VideoArmSpec, VideoProbeChainMode, VideoProbeColorMode,
     VideoProbeCommandOutcome, VideoProbeTargetExtent,
@@ -483,7 +483,7 @@ fn the_encoder_image_count_request_reaches_the_real_surface_and_its_facts_land_i
 
 /// Кадр показа с планом позднего захвата «через `ahead` от сейчас» и заданным режимом.
 fn timing_with_latch(frame_index: u64, mode: LateLatchMode, ahead: Duration) -> FrameTiming {
-    let now = SystemMonotonicTimer.now().expect("часы");
+    let now = SystemTimeSource.monotonic().expect("часы");
     let mut frame = timing(frame_index);
     frame.target.latch = FrameLatchPlan {
         latch_at: shell_contract::clock::MonotonicNanos::from_nanos(

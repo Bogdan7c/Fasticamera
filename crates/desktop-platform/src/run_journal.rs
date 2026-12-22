@@ -21,8 +21,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use shell_contract::clock::MonotonicNanos;
+use shell_contract::time_source::SharedTimeSource;
 
-use crate::clock::MonotonicClock;
+use crate::clock::MonotonicReader;
 
 /// Имя файла журнала внутри папки прогона.
 pub const JOURNAL_FILE_NAME: &str = "platform-calls.jsonl";
@@ -235,7 +236,7 @@ struct JournalState {
 }
 
 struct JournalShared {
-    clock: Arc<dyn MonotonicClock>,
+    clock: MonotonicReader,
     state: Mutex<JournalState>,
 }
 
@@ -258,21 +259,21 @@ impl fmt::Debug for RunJournal {
 
 impl RunJournal {
     /// Открывает (создаёт или дописывает) `platform-calls.jsonl` в папке прогона `run_dir`.
-    pub fn open(run_dir: &Path, clock: Arc<dyn MonotonicClock>) -> Result<Self, JournalError> {
+    pub fn open(run_dir: &Path, time: SharedTimeSource) -> Result<Self, JournalError> {
         let path = run_dir.join(JOURNAL_FILE_NAME);
         let file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .map_err(|source| JournalError::Open { path, source })?;
-        Ok(Self::from_writer(Box::new(file), clock))
+        Ok(Self::from_writer(Box::new(file), time))
     }
 
     /// Журнал поверх любого приёмника строк (тесты подставляют отказывающий).
-    pub(crate) fn from_writer(sink: Box<dyn Write + Send>, clock: Arc<dyn MonotonicClock>) -> Self {
+    pub(crate) fn from_writer(sink: Box<dyn Write + Send>, time: SharedTimeSource) -> Self {
         Self {
             shared: Arc::new(JournalShared {
-                clock,
+                clock: MonotonicReader::new(time),
                 state: Mutex::new(JournalState {
                     sink,
                     next_seq: 1,

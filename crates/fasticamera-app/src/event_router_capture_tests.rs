@@ -142,7 +142,7 @@ impl LiveRing {
             let mut live_frames = 0_u64;
             while !thread_stop.load(Ordering::SeqCst) {
                 let status = handle.status();
-                let Ok(now) = monotonic_now() else {
+                let Ok(now) = system_monotonic_now() else {
                     thread::sleep(Duration::from_millis(1));
                     continue;
                 };
@@ -224,6 +224,7 @@ struct RenderBehaviour {
 }
 
 use super::capture_support::ResponderChoice;
+use shell_contract::time_source::SystemTimeSource;
 
 struct StillResponder {
     stop: Arc<AtomicBool>,
@@ -293,7 +294,7 @@ impl Drop for StillResponder {
 // ---- Стенд ---------------------------------------------------------------------------------------------------
 
 fn ui_frame(harness: &Harness) {
-    let Ok(now) = monotonic_now() else {
+    let Ok(now) = system_monotonic_now() else {
         return;
     };
     let request = UiFrameRequest {
@@ -351,6 +352,7 @@ fn real_stand() -> Stand {
             jpeg: Arc::new(FakeJpeg),
             formats: Arc::new(FakeFormats),
             clock: Arc::new(TickingWallClock::default()),
+            time: SystemTimeSource::shared(),
             cameras: Arc::new(AnyCameraCatalog),
             render: port.clone(),
             shutter_sound: Arc::new(CountingSound::default()),

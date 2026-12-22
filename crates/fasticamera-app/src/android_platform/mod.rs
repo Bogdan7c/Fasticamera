@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use android_shell::android::AndroidPerformanceHints;
 use android_shell::package_name::PackageName;
+use shell_contract::time_source::SystemTimeSource;
 
 use crate::app_assembly::{PerformanceHintSupport, PlatformParts};
 use crate::event_router::LogcatScenarioOutput;
@@ -26,5 +27,7 @@ pub(crate) fn android_platform_parts(package_name: PackageName) -> PlatformParts
         // ADPF: поток рендера сам создаст сессию на себя, если её включит конфиг или команда сценария.
         performance_hints: PerformanceHintSupport::Platform(Arc::new(AndroidPerformanceHints::new())),
         scenario_output: Box::new(LogcatScenarioOutput::default()),
+        // На телефоне часы настоящие: сроки и метки приложения идут так же, как до порта.
+        time: SystemTimeSource::shared(),
     }
 }

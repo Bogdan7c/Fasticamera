@@ -559,6 +559,7 @@ fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
             .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(VideoStillRequest::new(
                 VideoStillFormat::Jpeg,
                 StillResponder::new(jpeg_tx),
+                std::time::Instant::now(),
             ))),
         VideoProbeCommandOutcome::Applied
     );
@@ -587,6 +588,7 @@ fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
                     surface: fake_surface(&journal, 21),
                 },
                 StillResponder::new(heif_tx),
+                std::time::Instant::now(),
             ))),
         VideoProbeCommandOutcome::Applied
     );

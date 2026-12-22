@@ -12,6 +12,7 @@
 
 mod support;
 mod video_path_rig;
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
@@ -21,7 +22,6 @@ use std::time::{Duration, Instant};
 
 use render_loop::backend::DisplayBackend;
 use render_loop::config::{DisplayColorConfig, RenderLoopConfig, ViewfinderConfig, WhiteBalanceConfig};
-use render_loop::thread::{MonotonicTimer, SystemMonotonicTimer};
 use render_loop::viewfinder::{
     RecordBoundary, VideoArmSpec, VideoPathPhase, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand,
     VideoProbeCommandOutcome, VideoProbeTargetExtent,
@@ -99,7 +99,7 @@ fn record_three_frames_and_stop_with_an_unreachable_boundary(
 }
 
 fn wake(bench: &mut ViewfinderBench) -> Duration {
-    let now = SystemMonotonicTimer.now().expect("монотонные часы читаются");
+    let now = SystemTimeSource.monotonic().expect("монотонные часы читаются");
     let started = Instant::now();
     bench.backend.run_video_steps(now);
     started.elapsed()

@@ -10,6 +10,8 @@ use serde_json::Value;
 use super::scenes::{SceneSpec, write_scene_from};
 use super::{InProcessApp, start_headless_configured};
 
+/// Сколько настоящего времени даётся остановке приложения.
+const STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Затвор (в видео — старт и стоп записи).
 pub const SHUTTER: (u32, u32) = (540, 2033);
 /// Пауза и продолжение записи.
@@ -24,6 +26,8 @@ pub const VIDEO_TAB: (u32, u32) = (339, 2268);
 pub const PHOTO_TAB_FROM_VIDEO: (u32, u32) = (738, 2268);
 /// Вкладка калибровки из режима фото.
 pub const CALIBRATION_TAB: (u32, u32) = (745, 2268);
+/// Кнопка меню (три точки) справа от затвора в режиме фото.
+pub const CONTROLS_MENU: (u32, u32) = (939, 2031);
 /// Середина видоискателя: точка колеса.
 pub const VIEWFINDER_CENTER: (u32, u32) = (540, 1180);
 
@@ -112,6 +116,22 @@ pub fn notice(app: &InProcessApp, key: &str) -> Option<String> {
         .iter()
         .find(|line| line["key"] == key)
         .map(|line| line["text"].as_str().expect("текст").to_owned())
+}
+
+/// Кадры сцены, отданные приложению на основную камеру, по порядку журнала прогона.
+pub fn delivered_frames(app: &InProcessApp) -> Vec<Value> {
+    replay_journal(app)
+        .into_iter()
+        .filter(|line| line["kind"] == "frame" && line["outcome"] == "delivered" && line["role"] == "primary")
+        .collect()
+}
+
+/// Останавливает приложение: без сбоев и быстро, в каком бы темпе ни шла сцена.
+pub fn stop_quickly(app: InProcessApp) {
+    let started = std::time::Instant::now();
+    assert_eq!(app.stop(), Vec::<String>::new());
+    let took = started.elapsed();
+    assert!(took < STOP_LIMIT, "остановка тянулась {took:?}");
 }
 
 /// Строки журнала прогона `replay.jsonl` этого запуска.

@@ -9,13 +9,14 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use shell_contract::clock::MonotonicNanos;
+use shell_contract::time_source::{SharedTimeSource, TimeSource};
 
 use crate::camera_diagnostics::CameraStreamDiagnostics;
 use crate::config::LateLatchMode;
 use crate::path_timing::BackendPathTiming;
 use crate::still::{StillCommand, StillCommandOutcome, StillWorkload};
 use crate::still_diagnostics::StillDiagnostics;
-use crate::thread::{SleepUntil, SleepUntilOutcome, SystemMonotonicTimer, sleep_until};
+use crate::thread::{SleepUntil, SleepUntilOutcome, sleep_until};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
 use crate::viewfinder::{VideoProbeCommand, VideoProbeCommandOutcome};
 use crate::viewfinder::{ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderDiagnostics};
@@ -101,7 +102,7 @@ impl PresentTarget {
 /// рендера. Повторный вызов после `latch_at` возвращается сразу — двойное ожидание безвредно.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameLatchPlan {
-    /// Самый поздний момент опроса камеры (`CLOCK_MONOTONIC`).
+    /// Самый поздний момент опроса камеры (шкала `CLOCK_MONOTONIC` часов порта).
     pub latch_at: MonotonicNanos,
     /// Последние столько ожидания — активно, без сна (`present_target.latch_spin_us`).
     pub spin_window: Duration,
@@ -112,15 +113,15 @@ pub struct FrameLatchPlan {
 }
 
 impl FrameLatchPlan {
-    /// Ждёт до `latch_at` по системным монотонным часам (сон, затем активное ожидание).
-    pub fn wait_until_latch(&self) -> SleepUntilOutcome {
+    /// Ждёт до `latch_at` по часам порта `time` (сон, затем активное ожидание): на той же шкале, что тики экрана.
+    pub fn wait_until_latch(&self, time: &dyn TimeSource) -> SleepUntilOutcome {
         sleep_until(
             SleepUntil {
                 target: self.latch_at,
                 spin_window: self.spin_window,
                 max_wait: self.max_wait,
             },
-            &SystemMonotonicTimer,
+            time,
         )
     }
 }
@@ -369,6 +370,13 @@ pub struct BackendDiagnostics {
 /// Бэкенд показа. Все методы вызываются из одного потока рендера (но сам объект может быть
 /// создан в другом — отсюда `Send`).
 pub trait DisplayBackend: Send + 'static {
+    /// Выдаёт часы порта (`sim-09`): по ним бэкенд ставит все сроки и метки своих решений. Поток зовёт метод
+    /// один раз при старте, до первой surface и до [`Self::attach_render_wake`]; бэкенд переживает с ними
+    /// пересоздание цепочки показа. Бэкенды без сроков (fake, тестовый паттерн) часы не берут.
+    fn attach_time(&mut self, time: SharedTimeSource) {
+        let _ = time;
+    }
+
     /// Принимает surface и создаёт цепочку показа заданного размера. При ошибке — см.
     /// [`AttachError`]: бэкенд ничего не удерживает.
     fn attach(&mut self, surface: NativeSurface, size: SurfaceSize) -> Result<(), AttachError>;

@@ -21,6 +21,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 camera-contract = { workspace = true, features = ["fixtures"] }
+shell-contract = { workspace = true, features = ["fake-time"] }
 serde_json.workspace = true
 
 [lints]

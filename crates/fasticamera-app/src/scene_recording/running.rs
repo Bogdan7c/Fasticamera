@@ -16,6 +16,7 @@ use raw_series::scene::{
 };
 use raw_series_recorder::{PauseError, PreparedScene, StopReason};
 use render_loop::viewfinder::{SceneMemoryResetEvent, SceneMemoryStream, SceneRequestId};
+use shell_contract::time_source::SharedTimeSource;
 
 use super::closing_report::{RecorderClosing, SceneClosingReport, SummaryOutcome};
 use super::facts::{end_reason_of, facts_of};
@@ -54,6 +55,8 @@ pub struct RunningScene {
     request: SceneRequestId,
     warm_up: Duration,
     stopwatch: SceneStopwatch,
+    /// Часы приложения: таймер сцены идёт по ним же, что и метки её границ.
+    time: SharedTimeSource,
     /// Событие сброса памяти основной камеры уже записано в сцену.
     memory_recorded: bool,
     /// Событие сброса памяти второй камеры уже записано в сцену (приходит отдельно и позже основного; без второй
@@ -67,13 +70,15 @@ impl RunningScene {
         resources: SceneResources,
         request: SceneRequestId,
         warm_up: Duration,
+        time: SharedTimeSource,
     ) -> Self {
         Self {
             prepared,
             resources,
             request,
             warm_up,
-            stopwatch: SceneStopwatch::started_at(Instant::now()),
+            stopwatch: SceneStopwatch::started_at(time.instant()),
+            time,
             memory_recorded: false,
             secondary_memory_recorded: false,
         }
@@ -108,7 +113,7 @@ impl RunningScene {
     /// Пауза: кадры не пишутся, датчики и звук идут дальше (их строки встанут между сегментами).
     pub fn pause(&mut self, at: shell_contract::clock::BoottimeNanos) -> Result<(), PauseError> {
         self.prepared.pause(at)?;
-        self.stopwatch.pause_at(Instant::now());
+        self.stopwatch.pause_at(self.time.instant());
         self.resources.journal.action(ActionRecord::RecordPause {
             boundary_ns: Some(at.as_nanos()),
         });
@@ -118,7 +123,7 @@ impl RunningScene {
     /// Продолжение: каждый поток открывает новый сегмент с пометкой «после паузы».
     pub fn resume(&mut self, at: shell_contract::clock::BoottimeNanos) -> Result<(), PauseError> {
         self.prepared.resume(at)?;
-        self.stopwatch.resume_at(Instant::now());
+        self.stopwatch.resume_at(self.time.instant());
         self.resources.journal.action(ActionRecord::RecordResume {
             boundary_ns: Some(at.as_nanos()),
         });

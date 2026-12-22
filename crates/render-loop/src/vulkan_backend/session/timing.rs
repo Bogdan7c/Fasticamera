@@ -3,20 +3,25 @@
 use std::time::Duration;
 
 use shell_contract::clock::MonotonicNanos;
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 
 use super::LOG_TARGET;
 use crate::backend::{FrameLatchPlan, LatchWaitResult};
 use crate::config::LateLatchMode;
-use crate::thread::{MonotonicTimer, SleepUntilOutcome, SystemMonotonicTimer};
+use crate::thread::SleepUntilOutcome;
 
 /// Ждёт момента позднего захвата перед опросом камеры, если это включено в плане и камера опрашивается на этом
 /// тике (`camera_polled_on_tick`; тестовому паттерну и взведённому видеопути свежесть кадра на тике не нужна).
-/// Только ожидание CPU, не GPU.
-pub(super) fn wait_for_latch(plan: &FrameLatchPlan, camera_polled_on_tick: bool) -> LatchWaitResult {
+/// Только ожидание CPU, не GPU. `time` — часы порта, на чьей шкале задан `plan.latch_at`.
+pub(super) fn wait_for_latch(
+    plan: &FrameLatchPlan,
+    camera_polled_on_tick: bool,
+    time: &dyn TimeSource,
+) -> LatchWaitResult {
     if plan.mode != LateLatchMode::BeforeCameraPoll || !camera_polled_on_tick {
         return LatchWaitResult::NotRequested;
     }
-    match plan.wait_until_latch() {
+    match plan.wait_until_latch(time) {
         SleepUntilOutcome::Reached { .. } | SleepUntilOutcome::AlreadyPassed { .. } => LatchWaitResult::Waited,
         SleepUntilOutcome::RefusedTooFar { remaining } => {
             // Не warn на каждый кадр: при `Preferred` с далёкой линией это штатно, отказы
@@ -29,6 +34,16 @@ pub(super) fn wait_for_latch(plan: &FrameLatchPlan, camera_polled_on_tick: bool)
             );
             LatchWaitResult::RefusedBeyondBudget
         }
+        // Часы порта стоят (пауза сцены): поток прождал предел и вернулся к командам. Итог тот же, что у отказа
+        // по пределу, — камера опрошена без ожидания момента захвата.
+        SleepUntilOutcome::Stalled { remaining } => {
+            tracing::debug!(
+                target: LOG_TARGET,
+                remaining_us = remaining.as_micros(),
+                "часы порта стоят: поздний захват прерван по пределу настоящего времени"
+            );
+            LatchWaitResult::RefusedBeyondBudget
+        }
         SleepUntilOutcome::ClockFailed(error) => {
             tracing::warn!(target: LOG_TARGET, %error, "поздний захват без ожидания: часы не прочитались");
             LatchWaitResult::ClockFailed
@@ -36,10 +51,11 @@ pub(super) fn wait_for_latch(plan: &FrameLatchPlan, camera_polled_on_tick: bool)
     }
 }
 
-/// «Сейчас» по монотонным часам; сбой чтения логируется и даёт `None` (замер пропускается).
+/// «Сейчас» по настоящим монотонным часам ДЛЯ ЗАМЕРА длительности CPU кадра (не для решений: у них часы порта);
+/// сбой чтения логируется и даёт `None` (замер пропускается).
 pub(super) fn read_monotonic_clock() -> Option<MonotonicNanos> {
-    SystemMonotonicTimer
-        .now()
+    SystemTimeSource
+        .monotonic()
         .inspect_err(|error| tracing::warn!(target: LOG_TARGET, %error, "замер CPU кадра пропущен"))
         .ok()
 }

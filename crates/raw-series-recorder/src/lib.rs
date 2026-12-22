@@ -69,8 +69,8 @@ pub use frames_file::DIRECT_IO_BLOCK_BYTES;
 pub use gate::{GateError, GateStatus, PauseError};
 pub use parts::{ConfigSnapshot, SceneParts, ScenePorts, StreamInput};
 pub use ports::{
-    ClockPort, ClockReading, FileFramesStorage, FrameBytes, FrameBytesPort, FrameReadFailure, FramesStoragePort,
-    FreeSpaceError, FreeSpacePort, StreamLossPort, StreamLossTotals,
+    DatePort, FileFramesStorage, FrameBytes, FrameBytesPort, FrameReadFailure, FramesStoragePort, FreeSpaceError,
+    FreeSpacePort, StreamLossPort, StreamLossTotals,
 };
 pub use prepare::prepare;
 pub use refusal::PrepareRefusal;

@@ -22,7 +22,7 @@ use ui_draw::geometry::PxSize;
 use super::*;
 use crate::camera_screen_config::CameraScreenConfig;
 use crate::camera_screen_service::CameraScreenService;
-use crate::clock_offset::monotonic_now;
+use crate::clock_offset::system_monotonic_now;
 
 const SURFACE_WIDTH_PX: u32 = 1440;
 const SURFACE_HEIGHT_PX: u32 = 3216;
@@ -83,7 +83,7 @@ impl ContinuityMirror {
                     }
                     shown_camera = active.clone();
                 }
-                let Ok(now) = monotonic_now() else {
+                let Ok(now) = system_monotonic_now() else {
                     thread::sleep(Duration::from_millis(1));
                     continue;
                 };
@@ -182,7 +182,7 @@ impl Drop for ContinuityMirror {
 
 /// Кадр UI на часах MONOTONIC: та же шкала, что у кольца кадров и меток действий сценария.
 fn ui_frame(harness: &Harness) {
-    let Ok(now) = monotonic_now() else {
+    let Ok(now) = system_monotonic_now() else {
         return;
     };
     let request = UiFrameRequest {
@@ -282,7 +282,7 @@ fn flip_to_front_before_the_scenario(harness: &mut Harness) {
         .input_injector()
         .expect("экран установлен");
     let flip = ScreenAction::FlipCameraRequested {
-        at: monotonic_now().expect("часы"),
+        at: system_monotonic_now().expect("часы"),
     };
     assert_eq!(injector.inject(flip), crate::camera_screen_input::InputDelivery::Queued);
     assert!(
@@ -556,7 +556,7 @@ fn a_tap_on_a_lens_that_cannot_open_gives_one_attempt_one_failure_and_a_snap_bac
         .expect("экран установлен");
     let tap = ScreenAction::ZoomStopTapped {
         stop: ultra_wide_stop,
-        at: monotonic_now().expect("часы"),
+        at: system_monotonic_now().expect("часы"),
     };
     assert_eq!(injector.inject(tap), crate::camera_screen_input::InputDelivery::Queued);
 

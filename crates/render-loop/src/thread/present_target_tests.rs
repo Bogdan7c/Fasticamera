@@ -201,9 +201,13 @@ struct FrozenTimer {
     waited: std::cell::Cell<bool>,
 }
 
-impl crate::thread::monotonic_clock::MonotonicTimer for FrozenTimer {
-    fn now(&self) -> Result<MonotonicNanos, crate::thread::monotonic_clock::ClockReadError> {
+impl super::super::latch_sleep::LatchTimer for FrozenTimer {
+    fn now(&self) -> Result<MonotonicNanos, shell_contract::time_source::TimeReadError> {
         Ok(MonotonicNanos::from_nanos(self.now_nanos))
+    }
+
+    fn real_wait(&self, remaining: Duration) -> Duration {
+        remaining
     }
 
     fn sleep(&self, _duration: Duration) {
@@ -242,7 +246,7 @@ fn latch_wait_never_exceeds_one_vsync_period_minus_the_spin_window() {
         now_nanos: NOW,
         waited: std::cell::Cell::new(false),
     };
-    let outcome = super::super::latch_sleep::sleep_until(
+    let outcome = super::super::latch_sleep::sleep_until_with(
         super::super::latch_sleep::SleepUntil {
             target: target.latch.latch_at,
             spin_window: target.latch.spin_window,

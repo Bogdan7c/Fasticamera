@@ -17,6 +17,7 @@ use crate::still_test_support::{
     AnyCameraCatalog, CountingSound, FakeFormats, FakeJpeg, FakeRenderPort, FakeStore, FixedClock, FixedSweep,
     RefusingHeif, RenderMode, shot,
 };
+use shell_contract::time_source::SystemTimeSource;
 
 fn screen_config() -> CameraScreenConfig {
     CameraScreenConfig {
@@ -33,6 +34,7 @@ fn deps() -> StillRuntimeDeps {
         jpeg: Arc::new(FakeJpeg),
         formats: Arc::new(FakeFormats),
         clock: Arc::new(FixedClock),
+        time: SystemTimeSource::shared(),
         cameras: Arc::new(AnyCameraCatalog),
         render: FakeRenderPort::new(RenderMode::Accepting),
         shutter_sound: Arc::new(CountingSound::default()),

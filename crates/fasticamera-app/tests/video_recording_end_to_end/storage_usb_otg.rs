@@ -23,9 +23,7 @@ use video_contract::{
     StorageDestination, UriRef, VideoCodec, VideoColorProfile, VideoDeviceLimits, VideoFps, VideoProfileRequest,
     VideoResolution, VideoStopReason, resolve_video_profile,
 };
-use video_output::{
-    ActiveVideoEncoder, ClockPort, CoordinatorAction, EncoderHealth, SeekableFdWriter, VideoEncoderPortError,
-};
+use video_output::{ActiveVideoEncoder, CoordinatorAction, EncoderHealth, SeekableFdWriter, VideoEncoderPortError};
 
 use super::fakes::{FakeClock, FakeRender, FakeShellPlatform};
 use super::storage_fakes::{
@@ -188,7 +186,7 @@ fn space_budget_and_a1_reserve_trigger_clean_moov_finalization() {
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_saf_storage(Arc::clone(&saf) as Arc<dyn SafStorageService>)
     .with_audio_capture(Arc::new(FakeSimpleAudioCapture {
@@ -425,7 +423,7 @@ fn runtime_mp4_muxer_switch_routes_system_and_rust_isom_with_aac_lc_verified_by_
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_saf_storage(saf)
     .with_audio_capture(audio_capture);

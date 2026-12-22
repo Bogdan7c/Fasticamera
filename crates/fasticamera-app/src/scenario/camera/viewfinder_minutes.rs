@@ -6,7 +6,7 @@
 
 use shell_contract::power::{BatterySample, PowerSampling};
 
-use crate::clock_offset::monotonic_now;
+use crate::clock_offset::system_monotonic_now;
 use crate::power_measurement::{EnduranceRecorder, EnduranceStep, MinuteObservation, PowerSettings, ThermalSnapshot};
 use crate::scenario::observing::ScenarioContext;
 
@@ -21,7 +21,7 @@ pub struct MinuteLog {
 impl MinuteLog {
     /// Начало прогона «сейчас». Ошибка — не прочитались часы `CLOCK_MONOTONIC`.
     pub fn start(context: &ScenarioContext<'_>, settings: &PowerSettings) -> Result<Self, String> {
-        let started_at = monotonic_now().map_err(|error| format!("часы CLOCK_MONOTONIC: {error}"))?;
+        let started_at = system_monotonic_now().map_err(|error| format!("часы CLOCK_MONOTONIC: {error}"))?;
         let (sampling, power_unavailable) = match context.services.power.start_sampling(settings.sampling) {
             Ok(sampling) => (Some(sampling), None),
             Err(error) => (None, Some(error.to_string())),
@@ -46,7 +46,7 @@ impl MinuteLog {
         if let Some(sampling) = &self.sampling {
             sampling.drain_samples(&mut self.samples);
         }
-        let now = monotonic_now().map_err(|error| format!("часы CLOCK_MONOTONIC: {error}"))?;
+        let now = system_monotonic_now().map_err(|error| format!("часы CLOCK_MONOTONIC: {error}"))?;
         Ok(self.recorder.on_tick(now, &self.samples, observe))
     }
 

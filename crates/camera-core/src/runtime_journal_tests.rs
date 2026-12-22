@@ -43,6 +43,7 @@ fn the_engine_thread_writes_the_stream_degradation_into_the_journal_it_was_spawn
         wiring,
         LensWiring::new(camera_contract::zoom::LensIntentChannel::new()),
         probe.sink(),
+        SystemTimeSource::shared(),
     )
     .expect("поток камеры запускается");
 

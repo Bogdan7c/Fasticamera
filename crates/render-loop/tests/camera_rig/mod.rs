@@ -8,6 +8,7 @@
     reason = "стенд тестов: падение — сигнал о провале"
 )]
 
+use shell_contract::time_source::SystemTimeSource;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -441,6 +442,7 @@ fn start_rig_wired(
     let context = backend.context().clone();
     let awb = backend.awb_statistics();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: render_config,
         backend,
         clock: vsync_clock_at_120_hz(),

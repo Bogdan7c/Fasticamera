@@ -18,11 +18,12 @@ use super::director::Director;
 use super::playlist::Playlist;
 use super::session::{FeedSource, Session, SessionStart};
 use super::stage::{Notices, Stage};
-use super::transport::SceneTransport;
+use super::transport::{SceneTransport, TransportSetup};
 use crate::config::ReplayConfig;
 use crate::journal::{RunJournal, StreamRole};
 use crate::material::{MaterialGap, SceneMaterial};
-use crate::timeline::PlaybackTimeline;
+use crate::scene_time::SceneTime;
+use crate::timeline::{LegKind, PlaybackTimeline};
 
 #[path = "../../tests/playback_support/heap.rs"]
 mod heap;
@@ -51,20 +52,30 @@ fn a_recorder_gap_is_named_with_its_reason_until_the_lap_ends() {
         EndOfMaterial::HoldLastFrame,
     )));
     let journal_path = root.join("replay.jsonl");
-    let journal = RunJournal::create(&journal_path, 64).expect("журнал");
+    let mut config = ReplayConfig::new(&journal_path);
+    config.delivery_delay = Duration::from_millis(1);
+    let time = SceneTime::new(5_000_000_000, config.clock_lead_in, config.clock_recheck_step);
+    let journal = RunJournal::create(&journal_path, 64, Arc::clone(&time)).expect("журнал");
     let notices = Notices {
         board: NoticeBoard::default(),
         journal: journal.clone(),
     };
-    let mut config = ReplayConfig::new(&journal_path);
-    config.delivery_delay = Duration::from_millis(1);
+    let transport = SceneTransport::new(TransportSetup {
+        at_end: EndOfMaterial::HoldLastFrame,
+        frames_total: 8,
+        recorded_fps: 60.0,
+        speed_limits: config.speed_limits.clone(),
+        time: Arc::clone(&time),
+        journal: journal.clone(),
+    });
     let timeline = PlaybackTimeline::default();
     let stage = Arc::new(
         Stage::new(
             config,
             notices.clone(),
+            time,
             timeline.clone(),
-            Arc::new(SceneTransport::new(EndOfMaterial::HoldLastFrame, 8, 60.0)),
+            Arc::new(transport),
             Arc::new(heap::HeapMemory::default()),
             BackendEventSink::new(Arc::new(Ignored)),
         )
@@ -112,16 +123,24 @@ fn a_recorder_gap_is_named_with_its_reason_until_the_lap_ends() {
         assert!(Instant::now() < deadline, "пришло только {frames}");
         std::thread::sleep(Duration::from_micros(500));
     }
-    // Материал замер: отрезок времени кончился один раз и его конец не ползёт за часами.
-    let ended = loop {
-        if let Some(end) = timeline.current().and_then(|leg| leg.pc_end_ns) {
-            break end;
+    // Материал кончился: дальше идёт стоп-кадр — отрезок, на котором время сцены стоит на последнем кадре.
+    let still = loop {
+        if let Some(leg) = timeline
+            .current()
+            .filter(|leg| matches!(leg.kind, LegKind::Still { .. }))
+        {
+            break leg;
         }
-        assert!(Instant::now() < deadline, "отрезок не кончился");
+        assert!(Instant::now() < deadline, "стоп-кадр не начался");
         std::thread::sleep(Duration::from_millis(1));
     };
     std::thread::sleep(Duration::from_millis(30));
-    assert_eq!(timeline.current().and_then(|leg| leg.pc_end_ns), Some(ended));
+    let later = timeline.current().expect("отрезок");
+    assert_eq!(
+        (later.id, later.scene_start_ns, later.pc_end_ns),
+        (still.id, still.scene_start_ns, None),
+        "стоп-кадр один и тот же"
+    );
     drop(session);
     journal.flush();
 

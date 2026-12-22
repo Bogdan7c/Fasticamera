@@ -15,8 +15,10 @@ use camera_contract::lens_shading::LensShadingCalibrations;
 use camera_contract::raw_format::RawFormat;
 use camera_contract::stream::{FrameRateMechanism, ReadoutAspect, ResolvedStream, TargetFrameRate};
 use raw_frame_stream::{RawFrameStream, RawFrameStreamConfig, ReleaseFences, ViewfinderPacing, ViewfinderPoll};
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
 use shell_contract::hardware_buffer::BorrowedHardwareBuffer;
 use shell_contract::sync_fence::GpuWaitFence;
+use shell_contract::time_source::fake::ManualTimeSource;
 
 use super::*;
 use crate::stream_passport::build_stream_passport;
@@ -72,12 +74,12 @@ impl ReaderOps for ScriptedReader {
     }
 }
 
-struct SteadyClock;
-
-impl BoottimeClock for SteadyClock {
-    fn now(&self) -> Option<SensorTimestamp> {
-        Some(SensorTimestamp::from_nanos(FIRST + 1_000 * STEP))
-    }
+/// Стоящие часы: `BOOTTIME` заведомо позже меток всех кадров сценария.
+fn steady_clock() -> Arc<ManualTimeSource> {
+    ManualTimeSource::starting_at(
+        MonotonicNanos::from_nanos(0),
+        BoottimeNanos::from_nanos(FIRST + 1_000 * STEP),
+    )
 }
 
 /// Поток с видоискателем «самый свежий» без кольца: каждый кадр сразу виден потребителю.
@@ -122,7 +124,7 @@ fn drain_into(producer: &RawFrameProducer, epoch: StreamEpoch, reader: &Scripted
         offers: producer,
         epoch,
         probe: &probe,
-        clock: &SteadyClock,
+        time: steady_clock().as_ref(),
     })
 }
 

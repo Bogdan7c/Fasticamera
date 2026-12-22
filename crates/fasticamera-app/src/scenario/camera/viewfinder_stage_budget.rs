@@ -44,7 +44,7 @@ use super::viewfinder_stage_budget_report::{
 use crate::camera_presentation::CameraPresentation;
 use crate::camera_screen_service::CameraScreenPolicy;
 use crate::camera_service::{CameraServices, RunningCamera};
-use crate::clock_offset::monotonic_now;
+use crate::clock_offset::system_monotonic_now;
 use crate::power_measurement::{AbPowerExperiment, AbStep, Contribution, PowerSettings, StageSetting, ThermalSnapshot};
 use crate::scenario::observing::{
     ObservedEvent, ObservingScenario, ScenarioContext, ScenarioStep, failed, stage_fields,
@@ -293,7 +293,7 @@ impl BudgetRun {
         let Some(row) = self.config.stage_budget.rows.get(self.next_row).copied() else {
             return RunStep::Finish(None);
         };
-        let started_at = match monotonic_now() {
+        let started_at = match system_monotonic_now() {
             Ok(now) => now,
             Err(error) => {
                 self.power_refusal = Some(format!("часы CLOCK_MONOTONIC не прочитаны: {error}"));
@@ -324,7 +324,7 @@ impl BudgetRun {
         };
         self.samples.clear();
         sampling.drain_samples(&mut self.samples);
-        let now = match monotonic_now() {
+        let now = match system_monotonic_now() {
             Ok(now) => now,
             Err(error) => {
                 self.power_refusal = Some(format!("часы CLOCK_MONOTONIC не прочитаны: {error}"));

@@ -24,6 +24,7 @@ use frame_journal::JournalSink;
 use look_contract::LookWhiteStopsBoard;
 use render_loop::viewfinder::WhiteLinks;
 use scope_contract::ScopeLabelsBoard;
+use shell_contract::time_source::{SharedTimeSource, SystemTimeSource};
 
 use crate::auto_exposure_link::{
     AutoExposureLink, AutoExposureRenderEnd, EngineBinding, ExposureControllerChoice, ExposureControllerKind,
@@ -126,20 +127,23 @@ impl CameraLinks {
 /// приложение: возвращается сервис «камера недоступна: причина».
 ///
 /// Ящики связи здесь свои и никем не читаются: так запускают тесты и стенды без рендера. Боевой корень
-/// композиции зовёт [`start_camera_with_links`].
+/// композиции зовёт [`start_camera_with_links`]. Часы здесь настоящие: управляемое время есть только у сборки
+/// приложения.
 pub fn start_camera(config: &CameraConfig, backend: CameraBackendParts) -> CameraServices {
-    start_camera_with_links(config, backend, CameraLinks::default())
+    start_camera_with_links(config, backend, CameraLinks::default(), SystemTimeSource::shared())
 }
 
 /// Запускает движок камеры, отдавая ему **камерную** половину ящиков связи с рендером (решения 64, 08a).
 ///
-/// Ни движок, ни рендер не знают друг о друге: между ними только нейтральные ящики из `camera-contract`.
+/// Ни движок, ни рендер не знают друг о друге: между ними только нейтральные ящики из `camera-contract`. `time` —
+/// часы приложения: по ним поток камеры отмеряет свои сроки.
 pub fn start_camera_with_links(
     config: &CameraConfig,
     backend: CameraBackendParts,
     links: CameraLinks,
+    time: SharedTimeSource,
 ) -> CameraServices {
-    let services = spawn_engine(config, backend, links);
+    let services = spawn_engine(config, backend, links, time);
     start_product_viewfinder(services, config)
 }
 
@@ -176,7 +180,12 @@ fn three_a_wiring(config: &CameraConfig, links: &CameraLinks, effective: Exposur
 }
 
 /// Запуск потока движка; отказ — сервис «камера недоступна: причина».
-fn spawn_engine(config: &CameraConfig, backend: CameraBackendParts, links: CameraLinks) -> CameraServices {
+fn spawn_engine(
+    config: &CameraConfig,
+    backend: CameraBackendParts,
+    links: CameraLinks,
+    time: SharedTimeSource,
+) -> CameraServices {
     if let Err(error) = config.validate() {
         return CameraServices::unavailable(format!("неверные настройки камеры: {error}"), config.scenarios.clone());
     }
@@ -221,6 +230,7 @@ fn spawn_engine(config: &CameraConfig, backend: CameraBackendParts, links: Camer
         wiring,
         LensWiring::new(lens_intents.clone()),
         links.journal.clone(),
+        time,
     ) {
         Ok((runtime, handle)) => {
             tracing::info!(

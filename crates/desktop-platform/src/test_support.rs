@@ -1,16 +1,15 @@
-//! Общая поддержка тестов crate-а: временные каталоги и ручные часы.
+//! Общая поддержка тестов crate-а: временные каталоги и ручные часы порта.
 //!
 //! `tempfile` в рабочем наборе нет, а новая зависимость ради тестов не нужна: каталог создаётся
 //! под `std::env::temp_dir()` с уникальным именем и удаляется при `Drop`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use shell_contract::clock::MonotonicNanos;
-
-use crate::clock::MonotonicClock;
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
+use shell_contract::time_source::fake::ManualTimeSource;
 
 /// Номер временного каталога внутри процесса: тесты идут параллельно и не должны делить имя.
 static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
@@ -51,28 +50,9 @@ impl Drop for TempDir {
     }
 }
 
-/// Ручные часы: время стоит, пока тест его не сдвинет.
-#[derive(Debug, Default)]
-pub struct ManualClock {
-    nanos: AtomicI64,
-}
-
-impl ManualClock {
-    pub fn starting_at(nanos: i64) -> Arc<Self> {
-        Arc::new(Self {
-            nanos: AtomicI64::new(nanos),
-        })
-    }
-
-    pub fn advance(&self, nanos: i64) {
-        self.nanos.fetch_add(nanos, Ordering::SeqCst);
-    }
-}
-
-impl MonotonicClock for ManualClock {
-    fn now(&self) -> MonotonicNanos {
-        MonotonicNanos::from_nanos(self.nanos.load(Ordering::SeqCst))
-    }
+/// Ручные часы порта с обеими шкалами от `nanos`: время стоит, пока тест его не сдвинет.
+pub fn manual_time(nanos: i64) -> Arc<ManualTimeSource> {
+    ManualTimeSource::starting_at(MonotonicNanos::from_nanos(nanos), BoottimeNanos::from_nanos(nanos))
 }
 
 /// Читает все строки JSON Lines файла как значения JSON.
@@ -81,27 +61,4 @@ pub fn read_json_lines(path: &Path) -> Vec<serde_json::Value> {
     text.lines()
         .map(|line| serde_json::from_str(line).expect("каждая строка журнала — JSON"))
         .collect()
-}
-
-/// Настоящие монотонные часы для тестов с потоками: время идёт от создания, как `Instant`.
-///
-/// Начало отсчёта сдвинуто на час, чтобы «время минус период» не уходило в отрицательные числа.
-#[derive(Debug)]
-pub struct InstantClock {
-    origin: Instant,
-}
-
-impl InstantClock {
-    const OFFSET_NANOS: i64 = 3_600_000_000_000;
-
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self { origin: Instant::now() })
-    }
-}
-
-impl MonotonicClock for InstantClock {
-    fn now(&self) -> MonotonicNanos {
-        let elapsed = i64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(i64::MAX);
-        MonotonicNanos::from_nanos(Self::OFFSET_NANOS + elapsed)
-    }
 }

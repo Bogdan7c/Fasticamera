@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use camera_source::{EndOfMaterial, SourceDescription};
+use camera_source::{EndOfMaterial, PaceOutOfRange, PlaybackPace, SourceDescription};
 use desktop_platform::app::agent_hooks::AgentHooks;
 use desktop_platform::app::control::{ControlError, DesktopControl};
 use desktop_platform::app::display::{DesktopSurfaceKind, HeadlessWindow};
@@ -59,6 +59,9 @@ pub enum HostError {
     /// Настройки панели не прочитаны или не записаны.
     #[error(transparent)]
     Settings(#[from] SettingsError),
+    /// Скорость из командной строки вне пределов источника.
+    #[error(transparent)]
+    Pace(#[from] PaceOutOfRange),
     /// У источника нет перемотки и повтора.
     #[error("у источника нет перемотки и повтора: сцена не открыта или камера живая")]
     NoTransport,
@@ -112,6 +115,8 @@ pub struct HostConfig {
     pub scenes_root: PathBuf,
     /// Повтор из командной строки; `None` — как запомнено.
     pub repeat: Option<EndOfMaterial>,
+    /// Темп из командной строки; `None` — как записана.
+    pub pace: Option<PlaybackPace>,
 }
 
 #[derive(Default)]
@@ -124,6 +129,14 @@ struct State {
     stopped: bool,
 }
 
+impl State {
+    /// Темп идущей сцены: следующая открывается с ним же.
+    fn current_pace(&self) -> Option<PlaybackPace> {
+        let transport = self.session.as_ref()?.hooks.transport.as_ref()?;
+        Some(transport.status().pace)
+    }
+}
+
 /// Запущенное приложение и смена сцен.
 pub struct AppHost {
     launch: DesktopLaunchOptions,
@@ -132,6 +145,8 @@ pub struct AppHost {
     pub scenes_root: PathBuf,
     /// Папка первого запуска: там сокет агента и снимки.
     pub run_dir: PathBuf,
+    /// Темп из командной строки: для сцены, открытой после запуска без камеры.
+    pace: Option<PlaybackPace>,
     state: Mutex<State>,
     switch_turn: Mutex<()>,
     /// Журнал последнего запуска: нужен для итога после остановки.
@@ -148,6 +163,10 @@ impl AppHost {
         };
         let run_dir = directories.create_run_dir()?;
         let app = build_app(&config.launch, &run_dir, plan.as_ref(), at_end)?;
+        if let Err(error) = apply_pace(&app, config.pace) {
+            stop_app_logged(app);
+            return Err(error.into());
+        }
         let session = Arc::new(session_of(&app, 1, plan));
         Ok(Arc::new(Self {
             last_journal: Mutex::new(app.journal.clone()),
@@ -162,6 +181,7 @@ impl AppHost {
             directories,
             scenes_root: config.scenes_root,
             run_dir,
+            pace: config.pace,
             switch_turn: Mutex::new(()),
         }))
     }
@@ -262,11 +282,12 @@ impl AppHost {
         let at_end = self.state().at_end.unwrap_or(EndOfMaterial::Repeat);
         let run_dir = self.directories.create_run_dir()?;
         let source = open_scene_source(&plan, replay_config(&run_dir, at_end))?;
-        let (old, generation) = {
+        let (old, generation, pace) = {
             let mut state = self.state();
+            let pace = state.current_pace().or(self.pace);
             state.session = None;
             state.generation += 1;
-            (state.app.take(), state.generation)
+            (state.app.take(), state.generation, pace)
         };
         let was_shown = old.as_ref().is_some_and(|app| app.control.is_screen_shown());
         if let Some(app) = old {
@@ -285,6 +306,9 @@ impl AppHost {
                 (launch_desktop_app_in(&self.launch, run_dir)?, None, Some(error))
             }
         };
+        // Темп уже проверен у прежней сцены или при запуске; отказ новой называется, а не роняет приложение.
+        let pace_refused = apply_pace(&app, pace).err();
+        let failure = failure.map(HostError::from).or(pace_refused.map(HostError::from));
         let session = Arc::new(session_of(&app, generation, plan));
         *lock(&self.last_journal) = app.journal.clone();
         {
@@ -297,7 +321,7 @@ impl AppHost {
         if was_shown && self.launch.surface == DesktopSurfaceKind::Headless {
             session.control.show_screen(Box::new(HeadlessWindow))?;
         }
-        failure.map_or(Ok(()), |error| Err(error.into()))
+        failure.map_or(Ok(()), Err)
     }
 
     /// Останавливает приложение: убирает экран (если он показан), ждёт отпускания поверхности и останавливает
@@ -334,6 +358,21 @@ fn replay_config(run_dir: &Path, at_end: EndOfMaterial) -> ReplayConfig {
     config.at_end = at_end;
     config.build_revision = Some(BUILD_REVISION.to_owned());
     config
+}
+
+/// Ставит темп сцены; у приложения без перематываемого источника делать нечего.
+fn apply_pace(app: &DesktopApp, pace: Option<PlaybackPace>) -> Result<(), PaceOutOfRange> {
+    match (app.transport(), pace) {
+        (Some(transport), Some(pace)) => transport.set_pace(pace),
+        _ => Ok(()),
+    }
+}
+
+/// Останавливает приложение, которое так и не стало сеансом, и называет сбои.
+fn stop_app_logged(app: DesktopApp) {
+    for problem in stop_app(app) {
+        tracing::warn!(%problem, "сбой остановки при откате запуска");
+    }
 }
 
 /// Приложение в готовой папке прогона: со сценой по плану или без камеры.

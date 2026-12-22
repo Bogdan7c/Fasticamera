@@ -10,8 +10,6 @@
 //! Теперь следующий кадр просматривается в очереди без выдачи, заполнитель отрабатывает, а место выбирается после него.
 //! Если заполнитель занял всё кольцо, кадр ждёт в очереди до следующего пробуждения и не теряется.
 
-use std::time::Instant;
-
 use camera_contract::frame_passport::RawFramePassport;
 use frame_journal::record::ActionRecord;
 use raw_frame_stream::ViewfinderPeek;
@@ -47,7 +45,7 @@ impl CameraSession {
         if !self.video_path.filler_awaits_first_live_frame() {
             return FirstLiveFrame::StepMayFollow;
         }
-        match self.frames.peek_for_vsync(Instant::now()) {
+        match self.frames.peek_for_vsync(self.time.instant()) {
             ViewfinderPeek::NextFrame(passport) => {
                 // Кадр серии или вспышки — не видео: шаг его отпустит, границей заполнителя он не служит.
                 if viewfinder_frame_role(&passport).is_shown() {

@@ -12,6 +12,7 @@ use super::reaper::Reaper;
 use super::transport::SceneTransport;
 use crate::config::ReplayConfig;
 use crate::journal::{Record, RunJournal};
+use crate::scene_time::SceneTime;
 use crate::timeline::PlaybackTimeline;
 
 /// Пометки с записью изменений в журнал прогона.
@@ -58,6 +59,8 @@ impl Notices {
 pub(crate) struct Stage {
     pub(crate) config: ReplayConfig,
     pub(crate) notices: Notices,
+    /// Часы сцены: все решения и метки подачи идут по ним.
+    pub(crate) time: Arc<SceneTime>,
     pub(crate) timeline: PlaybackTimeline,
     pub(crate) transport: Arc<SceneTransport>,
     pub(crate) memory: Arc<dyn FrameMemory>,
@@ -68,12 +71,18 @@ pub(crate) struct Stage {
     primary_last_ns: AtomicI64,
     /// Идут ли кадры основной камеры (есть повторяющийся запрос).
     primary_requested: AtomicBool,
+    /// Срок ближайшего ещё не поданного кадра второй камеры, идущей за основной; `NO_FOLLOWER` — ждать некого.
+    follower_due_ns: AtomicI64,
 }
+
+/// Значение `follower_due_ns`, когда второй камере нечего подавать.
+const NO_FOLLOWER: i64 = i64::MAX;
 
 impl Stage {
     pub(crate) fn new(
         config: ReplayConfig,
         notices: Notices,
+        time: Arc<SceneTime>,
         timeline: PlaybackTimeline,
         transport: Arc<SceneTransport>,
         memory: Arc<dyn FrameMemory>,
@@ -84,6 +93,7 @@ impl Stage {
         Ok(Self {
             config,
             notices,
+            time,
             timeline,
             transport,
             memory,
@@ -92,6 +102,7 @@ impl Stage {
             reaper,
             primary_last_ns: AtomicI64::new(0),
             primary_requested: AtomicBool::new(false),
+            follower_due_ns: AtomicI64::new(NO_FOLLOWER),
         })
     }
 
@@ -106,6 +117,16 @@ impl Stage {
     /// Основная запущена, но ещё не отдала ни кадра: выравниваться пока не по чему.
     pub(crate) fn primary_frame_expected(&self) -> bool {
         self.primary_requested.load(Ordering::Relaxed) && self.primary_last_ns.load(Ordering::Relaxed) == 0
+    }
+
+    pub(crate) fn set_follower_due(&self, deadline_ns: Option<i64>) {
+        self.follower_due_ns
+            .store(deadline_ns.unwrap_or(NO_FOLLOWER), Ordering::Release);
+    }
+
+    /// Есть ли у второй камеры кадр, чей срок уже наступил, а он ещё не подан.
+    pub(crate) fn follower_behind(&self, now_ns: i64) -> bool {
+        self.follower_due_ns.load(Ordering::Acquire) <= now_ns
     }
 
     pub(crate) fn note_primary_frame(&self, pc_ns: i64) {

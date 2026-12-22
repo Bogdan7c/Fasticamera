@@ -34,6 +34,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 
 use shell_contract::still_media::{HeifEncoderService, JpegCompressor, MediaStoreService};
+use shell_contract::time_source::SharedTimeSource;
 use still_contract::develop::DevelopEvent;
 use still_contract::phase::StillPhase;
 use still_contract::plan::StillId;
@@ -58,6 +59,9 @@ pub struct StillServiceDeps {
     pub jpeg: Arc<dyn JpegCompressor>,
     pub formats: Arc<dyn StillFileFormats>,
     pub clock: Arc<dyn WallClock>,
+    /// Часы сроков захвата и проявления. Настенная дата снимка — отдельно (`clock`): это дата, а не ход времени.
+    /// Завершение кодера HEIF и остановка службы ждутся по настоящим часам.
+    pub time: SharedTimeSource,
     pub cameras: Arc<dyn CameraCatalog>,
     /// Приёмник фаз (экран).
     pub phases: Arc<dyn StillPhaseSink>,
@@ -168,7 +172,11 @@ impl StillService {
         let admission = StillAdmission::new(config.max_pending_stills);
         let counters = Arc::new(StillCounters::default());
         let (command_sender, command_receiver) = mpsc::channel();
-        let inbox = Arc::new(Inbox::new(command_sender, config.event_queue_capacity));
+        let inbox = Arc::new(Inbox::new(
+            command_sender,
+            config.event_queue_capacity,
+            Arc::clone(&deps.time),
+        ));
         let shutdown_timeout = config.shutdown_timeout();
         let phases = Arc::clone(&deps.phases);
         let worker = Worker::new(

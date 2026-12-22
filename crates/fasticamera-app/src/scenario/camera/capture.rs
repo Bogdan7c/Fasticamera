@@ -42,7 +42,6 @@ use crate::camera_screen_input::{InputDelivery, ScreenInputInjector};
 use crate::camera_screen_service::{CameraScreenPolicy, ScenarioSettingOutcome};
 use crate::capture_backend::CaptureMode;
 use crate::capture_scenario_config::CaptureScenarioConfig;
-use crate::clock_offset::monotonic_now;
 use crate::gpu_services::RenderObservation;
 use crate::scenario::observing::{
     ObservedEvent, ObservingScenario, ScenarioContext, ScenarioStep, failed, stage_fields,
@@ -178,7 +177,7 @@ impl ObservingScenario for CaptureScenario {
             return self.wait_or_time_out(context, "рендер ещё не показал ни одного кадра");
         }
         // Метка нажатия — текущий момент CLOCK_MONOTONIC, как у настоящего касания (см. `press_time`).
-        let press_time = match monotonic_now() {
+        let press_time = match context.time.monotonic() {
             Ok(now) => now,
             Err(error) => return self.finish(context, Some(format!("часы CLOCK_MONOTONIC: {error}"))),
         };

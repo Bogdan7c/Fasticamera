@@ -7,9 +7,10 @@
 
 mod services_support;
 
+use std::sync::Arc;
+
 use camera_source::NoticeKind;
 use raw_series::scene::{AudioLine, SceneReader};
-use replay_camera::services::boottime_now_ns;
 use services_support::{sleep_until, stand};
 use shell_contract::audio_capture::{AudioCaptureError, AudioCaptureSpec, AudioSampleEncoding};
 
@@ -49,25 +50,26 @@ fn sound_keeps_real_time_with_recorded_blocks_in_place_and_silence_between_laps(
     assert_eq!(stream.encoding(), AudioSampleEncoding::Pcm16Le);
     assert_eq!((stream.sample_rate_hz(), stream.channel_count()), (RATE, 2));
 
-    let opened = boottime_now_ns();
+    let opened = stand.time.boottime_ns();
     let timeline = stand.timeline.clone();
     let name = stand.name.clone();
     let first_frame_ns = stand.first_frame_ns;
+    let time = Arc::clone(&stand.time);
     let playback = std::thread::spawn(move || {
         let mut legs = Vec::new();
         for _ in 0..3 {
-            let leg = timeline.begin_leg(name.clone(), first_frame_ns, boottime_now_ns());
-            sleep_until(leg.pc_start_ns + LAP_NS);
+            let leg = timeline.begin_leg(name.clone(), first_frame_ns, time.boottime_ns());
+            sleep_until(&time, leg.pc_start_ns + LAP_NS);
             timeline.end_leg(leg.id, leg.pc_start_ns + LAP_NS);
             legs.push(leg);
             // Замерли на последнем кадре перед следующим витком.
-            sleep_until(leg_end(&legs) + 150 * MS);
+            sleep_until(&time, leg_end(&legs) + 150 * MS);
         }
         legs
     });
     let mut chunks = Vec::new();
     let mut buffer = Vec::new();
-    while boottime_now_ns() < opened + 3 * (LAP_NS + 150 * MS) {
+    while stand.time.boottime_ns() < opened + 3 * (LAP_NS + 150 * MS) {
         let status = stream.read_chunk(&mut buffer).expect("чтение");
         assert_eq!(status.bytes_read, buffer.len());
         assert_eq!(buffer.len(), status.frames_read as usize * 4);
@@ -75,7 +77,7 @@ fn sound_keeps_real_time_with_recorded_blocks_in_place_and_silence_between_laps(
             pc_ns: status.timestamp_boottime_ns,
             frames: status.frames_read,
             bytes: buffer.clone(),
-            returned_pc_ns: boottime_now_ns(),
+            returned_pc_ns: stand.time.boottime_ns(),
         });
     }
     let legs = playback.join().expect("поток показа");

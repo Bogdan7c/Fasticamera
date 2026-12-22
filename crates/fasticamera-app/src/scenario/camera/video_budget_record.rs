@@ -344,10 +344,11 @@ impl BudgetRecord {
                     // Счётчики «до» берутся в тик нажатия: накопленное раньше в потери этой записи не попадёт.
                     self.integrity_before = Some(measure.integrity.clone());
                     self.stabilizer
-                        .note_record_pressed(StabilizerSnapshot::take(measure.stabilizer));
+                        .note_record_pressed(StabilizerSnapshot::at(measure.stabilizer, obs.boottime_ns));
                     self.denoiser
-                        .note_record_pressed(DenoiserSnapshot::take(measure.denoiser));
-                    self.three_a.note_record_pressed(ThreeASnapshot::take(measure.three_a));
+                        .note_record_pressed(DenoiserSnapshot::at(measure.denoiser, obs.boottime_ns));
+                    self.three_a
+                        .note_record_pressed(ThreeASnapshot::at(measure.three_a, obs.boottime_ns));
                     self.stage = Stage::WaitStart;
                 }
                 Ok(false) => {}
@@ -395,9 +396,11 @@ impl BudgetRecord {
                 if self.hold_is_over(now) {
                     self.snapshot = Some(self.take_snapshot(obs, measure));
                     self.stabilizer
-                        .note_stop_due(StabilizerSnapshot::take(measure.stabilizer));
-                    self.denoiser.note_stop_due(DenoiserSnapshot::take(measure.denoiser));
-                    self.three_a.note_stop_due(ThreeASnapshot::take(measure.three_a));
+                        .note_stop_due(StabilizerSnapshot::at(measure.stabilizer, obs.boottime_ns));
+                    self.denoiser
+                        .note_stop_due(DenoiserSnapshot::at(measure.denoiser, obs.boottime_ns));
+                    self.three_a
+                        .note_stop_due(ThreeASnapshot::at(measure.three_a, obs.boottime_ns));
                     self.stage = if self.settings.screen_presentation_inside_recording {
                         Stage::LiftMask
                     } else {
@@ -424,7 +427,7 @@ impl BudgetRecord {
             }
             Stage::WaitSaved => {
                 if let Some(clip) = self.run.saved_clip(obs) {
-                    return self.finish(clip, measure);
+                    return self.finish(clip, obs, measure);
                 }
             }
         }
@@ -432,10 +435,16 @@ impl BudgetRecord {
     }
 
     /// Файл сохранён: итог — в слот, шаг пройден.
-    fn finish(&mut self, clip: ClipRecord, measure: &MeasureObs) -> Poll {
-        let stabilizer_window = self.stabilizer.finish(StabilizerSnapshot::take(measure.stabilizer));
-        let denoiser_window = self.denoiser.finish(DenoiserSnapshot::take(measure.denoiser));
-        let three_a_window = self.three_a.finish(ThreeASnapshot::take(measure.three_a));
+    fn finish(&mut self, clip: ClipRecord, obs: &TickObs, measure: &MeasureObs) -> Poll {
+        let stabilizer_window = self
+            .stabilizer
+            .finish(StabilizerSnapshot::at(measure.stabilizer, obs.boottime_ns));
+        let denoiser_window = self
+            .denoiser
+            .finish(DenoiserSnapshot::at(measure.denoiser, obs.boottime_ns));
+        let three_a_window = self
+            .three_a
+            .finish(ThreeASnapshot::at(measure.three_a, obs.boottime_ns));
         let (Some(snapshot), Some(integrity_before), Some(stabilizer), Some(denoiser), Some(three_a)) = (
             self.snapshot.take(),
             self.integrity_before.take(),

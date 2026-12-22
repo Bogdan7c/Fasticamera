@@ -7,8 +7,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use shell_contract::clock::BoottimeNanos;
 use shell_contract::surface::NativeSurface;
 use shell_contract::thermal::ThermalStatus;
+use shell_contract::time_source::SharedTimeSource;
 use thiserror::Error;
 use video_contract::{
     LowSpaceWarningThreshold, Mp4MuxerBackend, RecordingSpaceEstimate, RecordingState, ResolvedVideoProfile,
@@ -16,8 +18,8 @@ use video_contract::{
 };
 
 use crate::ports::{
-    ActiveVideoEncoder, AudioGuardMode, ClockPort, EncoderHealth, EncoderPauseState, LifecycleGuardPort,
-    StoragePortError, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
+    ActiveVideoEncoder, AudioGuardMode, EncoderHealth, EncoderPauseState, LifecycleGuardPort, StoragePortError,
+    VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
 use crate::storage::{RecordingSpaceBudget, StartRejected};
 use crate::storage_preflight::{StoragePreflightSnapshot, StorageRefusal, evaluate_storage};
@@ -116,7 +118,8 @@ pub enum CoordinatorError {
 /// Координатор жизненного цикла видеозаписи.
 pub struct VideoRecordingCoordinator {
     encoder_port: Arc<dyn VideoEncoderPort>,
-    clock: Arc<dyn ClockPort>,
+    /// Часы приложения: шкала `BOOTTIME` для пауз, длительности записи и темпа опроса свободного места.
+    time: SharedTimeSource,
     lifecycle_guard: Arc<dyn LifecycleGuardPort>,
     phase: CoordinatorPhase,
     timeline: PauseTimeline,
@@ -134,12 +137,12 @@ impl VideoRecordingCoordinator {
     /// Создаёт координатор в состоянии [`CoordinatorPhase::Idle`].
     pub fn new(
         encoder_port: Arc<dyn VideoEncoderPort>,
-        clock: Arc<dyn ClockPort>,
+        time: SharedTimeSource,
         lifecycle_guard: Arc<dyn LifecycleGuardPort>,
     ) -> Self {
         Self {
             encoder_port,
-            clock,
+            time,
             lifecycle_guard,
             phase: CoordinatorPhase::Idle,
             timeline: PauseTimeline::new(),
@@ -152,6 +155,15 @@ impl VideoRecordingCoordinator {
             active_encoder: None,
             guard_active: false,
         }
+    }
+
+    /// Момент «сейчас» на шкале `BOOTTIME`. Часы не прочитались — ноль, как было всегда: запись не падает, а
+    /// временная шкала сама отвергает «часы назад»; сбой виден в логе.
+    fn now_boottime(&self) -> BoottimeNanos {
+        self.time.boottime().unwrap_or_else(|error| {
+            tracing::error!(%error, "часы CLOCK_BOOTTIME не прочитаны: время записи нулевое");
+            BoottimeNanos::from_nanos(0)
+        })
     }
 
     /// Текущая фаза координатора.
@@ -176,7 +188,7 @@ impl VideoRecordingCoordinator {
     pub fn telemetry(&self) -> VideoRecordingTelemetry {
         let mut snapshot = self.telemetry;
         if matches!(self.phase, CoordinatorPhase::Recording | CoordinatorPhase::Paused) {
-            snapshot.recorded_duration_us = self.timeline.active_duration_us(self.clock.now_boottime());
+            snapshot.recorded_duration_us = self.timeline.active_duration_us(self.now_boottime());
         }
         snapshot
     }
@@ -385,7 +397,7 @@ impl VideoRecordingCoordinator {
             return Err(CoordinatorError::Encoder(err));
         };
 
-        let now = self.clock.now_boottime();
+        let now = self.now_boottime();
         self.timeline.start(now);
         self.telemetry = VideoRecordingTelemetry {
             container: profile.container,
@@ -406,7 +418,7 @@ impl VideoRecordingCoordinator {
                 "пауза возможна только во время Recording",
             ));
         }
-        let now = self.clock.now_boottime();
+        let now = self.now_boottime();
         self.timeline.pause(now)?;
         if let Some(encoder) = self.active_encoder.as_mut() {
             encoder.set_paused(EncoderPauseState::Paused);
@@ -425,7 +437,7 @@ impl VideoRecordingCoordinator {
                 "возобновление возможно только из состояния Paused",
             ));
         }
-        let now = self.clock.now_boottime();
+        let now = self.now_boottime();
         let total_paused_offset_ns = self.timeline.resume(now)?;
         if let Some(encoder) = self.active_encoder.as_mut() {
             encoder.set_paused(EncoderPauseState::Recording { total_paused_offset_ns });
@@ -481,7 +493,7 @@ impl VideoRecordingCoordinator {
             self.telemetry.bytes_written = bytes_written;
         }
 
-        let now_ns = self.clock.now_boottime().as_nanos();
+        let now_ns = self.now_boottime().as_nanos();
         let should_poll_os = self
             .last_space_poll_ns
             .is_none_or(|prev| now_ns.saturating_sub(prev) >= SPACE_POLL_INTERVAL_NS);
@@ -531,7 +543,7 @@ impl VideoRecordingCoordinator {
             return Err(CoordinatorError::InvalidPhase("нет активного кодера для финализации"));
         };
         self.phase = CoordinatorPhase::Finalizing;
-        let duration_us = self.timeline.active_duration_us(self.clock.now_boottime());
+        let duration_us = self.timeline.active_duration_us(self.now_boottime());
         let finish_result = encoder.finish(timeout);
         // Охранник живучести снимается строго ПОСЛЕ финализации файла!
         self.release_guard_if_active();

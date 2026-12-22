@@ -177,10 +177,11 @@ impl Drop for StillWorkshop {
     }
 }
 
-/// Момент `CLOCK_MONOTONIC` для лога отладки (`None` в логе — часы не прочитались; работе это не мешает).
+/// Момент `CLOCK_MONOTONIC` для лога отладки (`None` в логе — часы не прочитались; работе это не мешает). Это замер
+/// длительности работы GPU, поэтому часы настоящие.
 fn monotonic_nanos() -> Option<i64> {
-    use crate::thread::{MonotonicTimer, SystemMonotonicTimer};
-    SystemMonotonicTimer.now().ok().map(|now| now.as_nanos())
+    use shell_contract::time_source::{SystemTimeSource, TimeSource};
+    SystemTimeSource.monotonic().ok().map(|now| now.as_nanos())
 }
 
 /// Цикл потока: работы по одной, пока очередь не закрыта.

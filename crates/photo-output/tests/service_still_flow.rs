@@ -194,6 +194,7 @@ fn real_formats_write_a_valid_dng_and_the_still_is_saved() {
         jpeg: rig.jpeg.clone(),
         formats: std::sync::Arc::new(PhotoFileFormats),
         clock: std::sync::Arc::new(FixedClock),
+        time: shell_contract::time_source::SystemTimeSource::shared(),
         cameras: rig.cameras.clone(),
         phases: rig.phases.clone(),
         targets: rig.targets.clone(),

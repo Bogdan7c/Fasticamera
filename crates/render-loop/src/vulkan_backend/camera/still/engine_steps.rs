@@ -46,15 +46,17 @@ impl<G: StillGpu> StillEngine<G> {
         }
         // Каждый шаг замеряется (`StillStepCpu`): всё, что он держит поток рендера, ждёт кадр видоискателя.
         self.timed(StillStep::Advance, |engine| {
-            let now = engine.clock.now();
-            engine.timed(StillStep::Choosing, |engine| engine.step_choosing(now));
-            engine.timed(StillStep::Choosing, |engine| engine.step_flash_frames(now));
-            engine.timed(StillStep::Denoise, |engine| engine.step_denoise_poll(now));
-            engine.timed(StillStep::CapturePoll, |engine| engine.step_capture_poll(now));
+            // Выбор кадра судит по времени сцены, всё остальное ждёт железо и другие потоки.
+            let scene_now = engine.clock.scene_now();
+            let hardware_now = engine.clock.hardware_now();
+            engine.timed(StillStep::Choosing, |engine| engine.step_choosing(scene_now));
+            engine.timed(StillStep::Choosing, |engine| engine.step_flash_frames(scene_now));
+            engine.timed(StillStep::Denoise, |engine| engine.step_denoise_poll(hardware_now));
+            engine.timed(StillStep::CapturePoll, |engine| engine.step_capture_poll(hardware_now));
             engine.timed(StillStep::CaptureStart, StillEngine::step_capture_start);
-            engine.step_target_timeouts(now);
-            engine.timed(StillStep::Develop, |engine| engine.step_develop(now));
-            engine.timed(StillStep::Present, |engine| engine.step_present(now));
+            engine.step_target_timeouts(hardware_now);
+            engine.timed(StillStep::Develop, |engine| engine.step_develop(hardware_now));
+            engine.timed(StillStep::Present, |engine| engine.step_present(hardware_now));
         });
         // Последний снимок без экрана получил итог: GPU снимков больше не нужен фоновому процессу.
         self.release_gpu_if_drained_without_surface();
@@ -282,7 +284,8 @@ impl<G: StillGpu> StillEngine<G> {
         match gpu.capture_start(lease) {
             Ok(()) => {
                 self.counters.captures_started += 1;
-                let deadline = self.clock.now() + Duration::from_millis(u64::from(self.config.capture_timeout_ms));
+                let deadline =
+                    self.clock.hardware_now() + Duration::from_millis(u64::from(self.config.capture_timeout_ms));
                 entry.stage = Stage::Capturing {
                     facts,
                     params,
@@ -495,7 +498,7 @@ impl<G: StillGpu> StillEngine<G> {
             facts: facts.clone(),
             raw: samples,
         });
-        let deadline = self.clock.now() + Duration::from_millis(u64::from(self.config.target_timeout_ms));
+        let deadline = self.clock.hardware_now() + Duration::from_millis(u64::from(self.config.target_timeout_ms));
         entry.stage = Stage::AwaitingTarget {
             deadline,
             inputs: DevelopInputs {
@@ -562,7 +565,7 @@ impl<G: StillGpu> StillEngine<G> {
             );
             return None;
         };
-        let begin_started = self.clock.now();
+        let begin_started = self.clock.hardware_now();
         let started = match &inputs.payload {
             StillCapturePayload::Raw(raw) => gpu.develop_start(DevelopStart {
                 raw,
@@ -609,12 +612,12 @@ impl<G: StillGpu> StillEngine<G> {
 
     fn advance_develop(&mut self, mut entry: StillEntry<G>, now: Instant) -> Option<StillEntry<G>> {
         let slices = self.config.slices_per_frame;
-        let step_started = self.clock.now();
+        let step_started = self.clock.hardware_now();
         let progress = match self.gpu.as_mut() {
             Some(gpu) => gpu.develop_advance(slices),
             None => DevelopProgress::Failed("GPU снимков потерян".to_owned()),
         };
-        let step_cpu = self.clock.now().saturating_duration_since(step_started);
+        let step_cpu = self.clock.hardware_now().saturating_duration_since(step_started);
         self.counters.develop_step_cpu.observe(step_cpu.as_secs_f64() * 1_000.0);
         match progress {
             DevelopProgress::InFlight { submitted_now } => {
@@ -711,7 +714,7 @@ impl<G: StillGpu> StillEngine<G> {
         }
         // Замер только на пути пересоздания (быстрый путь «GPU уже годный» выше не меряется): он включает разбор
         // старого GPU и создание нового, всё это идёт на потоке рендера.
-        let creation_started = self.clock.now();
+        let creation_started = self.clock.hardware_now();
         // GPU простаивает (или его нет): старый разбирается (`retire_gpu`), новый создаётся под этот поток.
         if let Some(old) = self.gpu.take() {
             self.retire_gpu(old);

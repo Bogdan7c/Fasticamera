@@ -24,6 +24,7 @@ use gpu_vulkan::swapchain::{
 };
 use gpu_vulkan::test_pattern::TestPattern;
 use shell_contract::surface::{NativeSurface, SurfaceSize};
+use shell_contract::time_source::SharedTimeSource;
 
 #[cfg(feature = "test-support")]
 use super::ViewfinderReadback;
@@ -204,6 +205,8 @@ pub(super) struct AttachedDisplay {
     /// диагностики (`display_info`, раз в `diagnostics_poll_interval_ms`), чтобы не
     /// спрашивать драйвер на каждом кадре. `Cell`: опрос идёт через `&self`.
     measured_refresh_period: Cell<Option<Duration>>,
+    /// Часы порта: сроки и «сейчас» команд видеопути, позднего захвата и новой сессии камеры.
+    time: SharedTimeSource,
     /// Замер CPU последнего кадра; поток забирает его сразу после `render_and_present`.
     last_frame_cpu_timing: Option<FrameCpuTiming>,
     /// Картинка swapchain, выданная на тике, который пропущен как «ничего не изменилось» (решение 214): ждёт
@@ -220,6 +223,10 @@ pub(super) struct AttachedDisplay {
 impl AttachedDisplay {
     /// Поднимает цепочку и пайплайн. При любой ошибке ничего не остаётся живым: окно
     /// (и `presentation`, и `held_surface`) уничтожено, как требует контракт `DisplayBackend`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "всё, что сессии показа отдаёт бэкенд при создании"
+    )]
     pub(super) fn attach(
         context: &GpuContext,
         config: &VulkanBackendConfig,
@@ -228,6 +235,7 @@ impl AttachedDisplay {
         size: SurfaceSize,
         camera: Option<CameraAttach<'_>>,
         path_timing: Arc<PathTimingRecorder>,
+        time: SharedTimeSource,
     ) -> Result<Self, AttachError> {
         let target = match DisplayTarget::attach(context, presentation, config.display_target_config(size)) {
             Ok(target) => target,
@@ -254,7 +262,7 @@ impl AttachedDisplay {
                 TestPattern::new(context, info.format)
                     .map_err(|error| AttachError::SwapchainFailed(gpu_backend_error("create_test_pattern", &error)))?,
             ),
-            Some(camera) => create_camera_painter(context, config, &info, camera)?,
+            Some(camera) => create_camera_painter(context, config, &info, camera, Arc::clone(&time))?,
         };
         Ok(Self {
             chain: Some(DisplayChain { target, painter }),
@@ -265,6 +273,7 @@ impl AttachedDisplay {
             present_history: PresentHistory::new(config.presentation_history_capacity),
             present_time: config.present_time_policy(),
             measured_refresh_period: Cell::new(None),
+            time,
             last_frame_cpu_timing: None,
             frame_hold: FrameHold::default(),
             path_timing,
@@ -404,7 +413,7 @@ impl AttachedDisplay {
             Some(Painter::Camera { .. })
         );
         let camera_polled_on_tick = draws_camera && self.video_workload() == crate::viewfinder::VideoWorkload::Idle;
-        timing::wait_for_latch(plan, camera_polled_on_tick)
+        timing::wait_for_latch(plan, camera_polled_on_tick, self.time.as_ref())
     }
 
     /// Замер CPU последнего кадра (выдаётся один раз).
@@ -660,9 +669,9 @@ impl AttachedDisplay {
     }
 
     /// Переводит видоискатель во временный bypass на время быстрой серии снимков (`StillBurst`).
-    pub(super) fn notify_still_burst_bypass(&mut self, now: std::time::Instant) {
+    pub(super) fn notify_still_burst_bypass(&mut self) {
         if let Some(Painter::Camera { pipelines, .. }) = self.chain.as_mut().map(|chain| &mut chain.painter) {
-            pipelines.notify_still_burst_bypass(now);
+            pipelines.notify_still_burst_bypass();
         }
     }
 

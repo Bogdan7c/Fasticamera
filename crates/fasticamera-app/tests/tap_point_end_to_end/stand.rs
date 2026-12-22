@@ -35,6 +35,7 @@ use super::ae_rig::{
 };
 use super::awb_support::stream_passport;
 use super::support::Journal;
+use shell_contract::time_source::SystemTimeSource;
 
 /// Сколько ждём реакции движка (он живёт на своём потоке).
 const WAIT: Duration = Duration::from_secs(10);
@@ -114,6 +115,7 @@ impl Stand {
                 raw_stream: RawStreamServices::detached(),
             },
             links,
+            SystemTimeSource::shared(),
         );
         Some(Self {
             rig,

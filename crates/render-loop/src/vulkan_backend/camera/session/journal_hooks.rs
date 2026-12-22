@@ -121,6 +121,8 @@ impl CameraSession {
 
     /// Драйвер сообщил реальное время показа: запись `screen_presented`.
     pub(in crate::vulkan_backend) fn journal_emit_screen_presented(&self, past: &PastPresentation) {
-        self.viewfinder.journal().emit_screen_presented(past);
+        self.viewfinder
+            .journal()
+            .emit_screen_presented(past, self.time.as_ref());
     }
 }

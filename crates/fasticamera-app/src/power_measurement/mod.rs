@@ -12,9 +12,9 @@
 //!
 //! Как сценарий ведёт замер (сами сценарии `viewfinder*` появятся, когда будет диагностика рендера):
 //! 1. `let settings = config.settings()?;` и `services.power.start_sampling(settings.sampling)`;
-//! 2. на старте — `AbPowerExperiment::new(&settings, monotonic_now()?)` (или
+//! 2. на старте — `AbPowerExperiment::new(&settings, system_monotonic_now()?)` (или
 //!    `EnduranceRecorder::start(..., ThermalSnapshot::read(&*services.thermal))`);
-//! 3. на каждом тике: `sampling.drain_samples(...)`, затем `on_tick(monotonic_now()?, &samples)`;
+//! 3. на каждом тике: `sampling.drain_samples(...)`, затем `on_tick(system_monotonic_now()?, &samples)`;
 //!    для A/B — применить `AbStep::Measure { stage, .. }` к ISP; `Finished` — взять `report()`.
 //!
 //! Первое показание на внешнем питании отвергает окно, и A/B-замер кончается отказом сразу.

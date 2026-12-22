@@ -5,8 +5,6 @@
 //! фронталки по правилам [`FrontPairing`]. Тик показа фронталку не опрашивает: экран показывает ячейку
 //! последней пары.
 
-use std::time::Instant;
-
 use gpu_vulkan::hardware_buffer_cache::SubmissionSerial;
 use gpu_vulkan::swapchain::DisplayColorSpace;
 use isp_model::color::chromaticity::Chromaticity;
@@ -117,7 +115,7 @@ impl DualCamCoordinator {
             return FrontStepPoll::Empty;
         };
         let overflowed = frames.take_overflow_count();
-        let update = frames.poll_for_vsync(Instant::now());
+        let update = frames.poll_for_vsync(self.time.instant());
         if let Some(paired) = self.paired.as_mut() {
             paired.queue_overflow += overflowed;
         }
@@ -333,7 +331,7 @@ impl DualCamCoordinator {
         };
         let _overflow_while_disabled = frames.take_overflow_count();
         loop {
-            match frames.poll_for_vsync(Instant::now()) {
+            match frames.poll_for_vsync(self.time.instant()) {
                 ViewfinderPoll::NewFrame(lease) => lease.release_unused(),
                 ViewfinderPoll::NoNewFrame => break,
                 ViewfinderPoll::StreamInactive => {

@@ -1,8 +1,12 @@
-//! Поток подачи одной сессии камеры: кадр сцены — в буфер, в темпе сцены, тем же порядком вызовов, что на телефоне.
+//! Поток подачи одной сессии камеры: кадр сцены — в буфер, в темпе часов сцены, тем же порядком вызовов, что на
+//! телефоне.
 //!
 //! Порядок на кадр: `offer_frame` → `CaptureCompleted` движку → `offer_capture_result_with_full_result`. Подача не
 //! обгоняет приложение: ждёт свободный буфер пула и место в очереди видоискателя; отставание копится, кадры не
 //! теряются. Роль сессии (основная, тёплая, вторая) меняется приказом бэкенда.
+//!
+//! На стоп-кадре тем же порядком снова и снова идёт последний кадр с растущими меткой и номером. Всё, что РЕШАЕТ по
+//! времени, спрашивает часы сцены; по настоящим часам здесь только замер темпа и порог пометки об отставании.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -18,9 +22,13 @@ use camera_core::backend::{BackendEvent, DeviceGeneration, SessionGeneration};
 use camera_source::NoticeKind;
 use raw_frame_stream::{OfferOutcome, OfferedFrame, RawFrameProducer, StreamEpoch};
 use shell_contract::sync_fence::GpuWaitFence;
+use shell_contract::time_source::TimeSource;
 
-use super::director::Position;
+use super::director::{Position, Take};
+use super::feeder_report::FrameReport;
+use super::feeder_steps::ExactStep;
 use super::feeder_streams::open_stream;
+use super::feeder_timing::{FollowerHold, FrameTiming};
 use super::frame::{ReplayFrame, full_result_handle};
 use super::lag::LagWatch;
 use super::pace::PaceMeter;
@@ -32,7 +40,6 @@ use super::stage::Stage;
 use super::transport::lock_director;
 use crate::journal::{FrameOutcome, StreamRole, StreamStartCause};
 use crate::material::MaterialFrame;
-use crate::services::boottime_now_ns;
 use crate::timeline::{Leg, LegId, PlaybackTimeline};
 
 /// Как долго спит поток без дела: любой приказ будит его раньше.
@@ -72,8 +79,10 @@ pub(crate) struct Feeder {
     pub(super) live: Live,
     /// Отрезок времени материала; `None` — начнётся с ближайшего кадра.
     pub(super) anchor: Option<Leg>,
+    /// Метка прогона последнего поданного кадра этого отсчёта: от неё идут повторы стоп-кадра.
+    pub(super) last_pc_ns: Option<i64>,
     /// Свои отрезки второй камеры, играющей не в такт основной.
-    own_timeline: PlaybackTimeline,
+    pub(super) own_timeline: PlaybackTimeline,
     /// Камера записи, которую играет эта камера.
     pub(super) source_camera: CameraId,
     pub(super) device: DeviceGeneration,
@@ -93,9 +102,13 @@ pub(crate) struct Feeder {
     pub(super) pace: PaceMeter,
     pub(super) lag: LagWatch,
     pub(super) blocked_since: Option<Instant>,
+    /// Держит ли эта камера, идущая второй, прыжки часов основной.
+    pub(super) follower_hold: FollowerHold,
     /// Событие «поток идёт» тёплой или второй камеры уже послано.
     pub(super) announced: bool,
     pub(super) seen_resumes: u64,
+    /// Сколько точных шагов эта камера, идущая второй, уже повторила за основной.
+    pub(super) followed_steps: u64,
     /// Дыры, уже названные: поколение и кадр.
     pub(super) reported_gaps: Option<(u64, usize)>,
 }
@@ -130,6 +143,7 @@ impl Feeder {
                 began_at: start.index,
             },
             anchor: None,
+            last_pc_ns: None,
             own_timeline: PlaybackTimeline::default(),
             source_camera: start.source_camera.clone(),
             device: start.device,
@@ -143,8 +157,10 @@ impl Feeder {
             pace: PaceMeter::default(),
             lag: LagWatch::default(),
             blocked_since: None,
+            follower_hold: FollowerHold::default(),
             announced: false,
             seen_resumes: 0,
+            followed_steps: stage.transport.frozen_steps_done(),
             reported_gaps: None,
             stage,
         };
@@ -174,6 +190,7 @@ impl Feeder {
             return false;
         }
         if self.failed {
+            self.forget_follower_due();
             self.control.pause(IDLE_WAIT);
             return true;
         }
@@ -185,8 +202,10 @@ impl Feeder {
             if let Some(leg) = self.anchor.take()
                 && self.role == StreamRole::Primary
             {
-                self.stage.timeline.end_leg(leg.id, boottime_now_ns());
+                self.stage.timeline.end_leg(leg.id, self.stage.time.boottime_ns());
             }
+            self.last_pc_ns = None;
+            self.forget_follower_due();
             self.blocked_since = None;
             self.forget_lag();
             self.control.pause(IDLE_WAIT);
@@ -197,6 +216,7 @@ impl Feeder {
             self.seen_resumes = orders.resumes;
             if self.role != StreamRole::Standby {
                 self.anchor = None;
+                self.last_pc_ns = None;
             }
             self.blocked_since = None;
             self.pace.reset();
@@ -212,7 +232,18 @@ impl Feeder {
 
     /// Основная камера и вторая: что сейчас по позиции.
     pub(super) fn feed_from_director(&mut self) {
-        let position = lock_director(&self.source.director).peek();
+        let step = self.exact_step();
+        let (position, holding) = {
+            let mut director = lock_director(&self.source.director);
+            director.set_exact_step(step == ExactStep::Due);
+            let position = director.peek();
+            (position, director.is_holding())
+        };
+        self.note_end_of_scene(holding);
+        if step == ExactStep::Due && position.is_none_or(|position| position.take == Take::Repeat) {
+            self.step_has_nowhere_to_go();
+            return;
+        }
         let Some(position) = position else {
             self.hold();
             return;
@@ -232,33 +263,41 @@ impl Feeder {
             }
             return;
         }
-        if position.index != self.live.began_at && self.paused_before(position) {
+        if position.take == Take::Advance && position.index != self.live.began_at && self.paused_before(position) {
             if self.drained() {
                 self.report_paused(position);
                 self.restart_stream(position, StreamStartCause::RecordingResumed);
             }
             return;
         }
-        self.feed(position);
+        self.feed(position, step);
     }
 
-    /// Материал доиграл: последний кадр остаётся на экране.
+    /// Подавать нечего: материал кончился раньше, чем эта камера отдала хоть кадр.
     pub(super) fn hold(&mut self) {
         if self.role == StreamRole::Primary {
             self.report_holding();
             // Отрезок кончается один раз: повторные вызовы сдвигали бы его конец, и датчики шли бы дальше.
             if let Some(leg) = self.anchor.take() {
-                self.stage.timeline.end_leg(leg.id, boottime_now_ns());
+                self.stage.timeline.end_leg(leg.id, self.stage.time.boottime_ns());
             }
         }
         self.ahead.clear();
         self.blocked_since = None;
+        self.forget_follower_due();
         self.forget_lag();
         self.control.pause(HOLD_WAIT);
     }
 
+    /// Вторая камера, идущая за основной, перестаёт держать её прыжки.
+    pub(super) fn forget_follower_due(&self) {
+        if self.role == StreamRole::Secondary {
+            self.stage.set_follower_due(None);
+        }
+    }
+
     /// Готовит кадр позиции и подаёт его, когда пришло время и приложению есть куда его принять.
-    fn feed(&mut self, position: Position) {
+    fn feed(&mut self, position: Position, step: ExactStep) {
         self.prefetch(position);
         let playlist = Arc::clone(lock_director(&self.source.director).playlist());
         let Some(shot) = playlist.shots.get(position.index) else {
@@ -268,62 +307,59 @@ impl Feeder {
             self.blocked(position);
             return;
         }
-        let leg = self.anchor_for(shot);
-        self.note_leg(&leg);
-        let deadline = leg.to_pc(shot.scene_ns) + duration_ns(self.stage.config.delivery_delay);
-        let now = boottime_now_ns();
-        if now < deadline {
+        // На стоящих часах камеры ждут команды шага, а не срока. Прыжки основной вторая при этом не держит: иначе
+        // названный ею срок, который без шага уже не подать, остановил бы основную навсегда.
+        if step == ExactStep::Awaited {
+            self.forget_follower_due();
+            self.control.pause(self.stage.time.real_wait(Duration::ZERO));
+            return;
+        }
+        let timing = self.timing_for(position, shot);
+        self.note_leg(&timing.leg);
+        let deadline = timing.pc_ns + duration_ns(self.stage.config.delivery_delay);
+        // Часы точным шагом двигает только основная: вторая подаёт свой кадр, не дожидаясь срока.
+        let jumps = match step {
+            ExactStep::Due => self.role == StreamRole::Primary,
+            ExactStep::ClockRuns | ExactStep::Awaited => self.runs_unlimited(position),
+        };
+        if step == ExactStep::Due {
+            self.forget_follower_due();
+        } else {
+            self.note_follower_due(deadline);
+        }
+        let now = self.stage.time.boottime_ns();
+        if step == ExactStep::ClockRuns && !jumps && now < deadline {
             let left = Duration::from_nanos(u64::try_from(deadline - now).unwrap_or(0));
-            self.control.pause(left.min(DEADLINE_WAIT));
+            self.control.pause(self.stage.time.real_wait(left).min(DEADLINE_WAIT));
             return;
         }
         if !self.read_is_done() {
             // Диск медленнее темпа: отставание копится, кадры не теряются.
             return;
         }
-        if self
-            .producer
-            .viewfinder_room(self.epoch())
-            .is_some_and(|room| room.free == 0)
-        {
+        let room = self.producer.viewfinder_room(self.epoch());
+        if room.is_some_and(|room| room.free == 0) {
             self.blocked(position);
             return;
         }
+        if room.is_some_and(|room| room.occupied == 0) {
+            self.follower_hold.note_drained();
+        }
         self.blocked_since = None;
+        // Часы прыгают только тогда, когда кадр прочитан и приложению есть куда его принять.
+        if jumps && !self.jump_to(deadline) {
+            return;
+        }
         let Some(outcome) = self.ahead.pop_front().and_then(|ahead| ahead.ready) else {
             return;
         };
-        self.report_gaps(position, shot);
+        if position.take == Take::Advance {
+            self.report_gaps(position, shot);
+        }
         match outcome {
-            Ok(ready) => self.deliver(position, shot, ready, &leg, deadline),
-            Err(failure) => self.skip_unreadable(position, shot, &leg, &failure),
+            Ok(ready) => self.deliver(position, step, shot, ready, &timing, deadline),
+            Err(failure) => self.skip_unreadable(position, shot, &timing, &failure),
         }
-    }
-
-    /// Отрезок времени кадра; первому кадру после начала потока или остановки — новый.
-    fn anchor_for(&mut self, shot: &Shot) -> Leg {
-        if let Some(leg) = &self.anchor {
-            return leg.clone();
-        }
-        let now = boottime_now_ns();
-        let leg = match self.role {
-            StreamRole::Secondary => {
-                let period = self
-                    .source
-                    .run(shot.run)
-                    .map_or(0, |run| 1_000_000_000 / i64::from(run.recorded_fps().max(1)));
-                self.own_timeline.begin_leg(
-                    self.source.scene(),
-                    shot.scene_ns,
-                    self.stage.align_to_primary(now, period),
-                )
-            }
-            StreamRole::Primary | StreamRole::Standby => {
-                self.stage.timeline.begin_leg(self.source.scene(), shot.scene_ns, now)
-            }
-        };
-        self.anchor = Some(leg.clone());
-        leg
     }
 
     /// Читает вперёд следующие кадры того же отрезка, пока есть свободные буферы.
@@ -386,15 +422,24 @@ impl Feeder {
         true
     }
 
-    /// Ждать нечем (буферы на руках) или некуда (очередь полна); слишком долго — поток начинается заново.
+    /// Ждать нечем (буферы на руках) или некуда (очередь полна); слишком долго по часам сцены — поток начинается
+    /// заново. На стоящих часах срок не идёт.
     fn blocked(&mut self, position: Position) {
-        let now = Instant::now();
+        let now = self.stage.time.instant();
         let since = *self.blocked_since.get_or_insert(now);
         let waited = now.saturating_duration_since(since);
+        // Пока приложение медлит в пределах срока простоя, основная ждёт вторую: иначе убегала бы от неё при каждой
+        // полной очереди. На стоящих часах срок не идёт, поэтому точный шаг вторую не ждёт.
         if waited < self.stage.config.stall_restart {
+            if self.stage.time.is_frozen() {
+                self.forget_follower_due();
+            }
             self.control.pause(self.stage.config.wait_step);
             return;
         }
+        // Вторую камеру не берут вовсе: основная из-за этого вставать не должна.
+        self.follower_hold.release();
+        self.forget_follower_due();
         self.stage.notices.raise(
             "pace.stall",
             NoticeKind::Pace,
@@ -408,11 +453,24 @@ impl Feeder {
     }
 
     /// Порядок телефона: буфер потоку кадров, ответ камеры движку, тот же ответ потоку кадров.
-    fn deliver(&mut self, position: Position, shot: &Shot, ready: ReadyFrame, leg: &Leg, deadline: i64) {
+    fn deliver(
+        &mut self,
+        position: Position,
+        step: ExactStep,
+        shot: &Shot,
+        ready: ReadyFrame,
+        timing: &FrameTiming,
+        deadline: i64,
+    ) {
         let Some(frame) = self.source.frame(shot.run, shot.item) else {
             return;
         };
-        let pc_ns = leg.to_pc(shot.scene_ns);
+        let pc_ns = timing.pc_ns;
+        if let Some(horizon_ns) = timing.still_horizon_ns {
+            // Неподвижные отсчёты датчиков обязаны накрыть окно повтора до того, как он дойдёт до приложения.
+            self.timeline_of_role().extend_still(timing.leg.id, horizon_ns);
+            self.stage.timeline.pump_sensors();
+        }
         let epoch = self.epoch();
         let director = Arc::clone(&self.source.director);
         let mut director = lock_director(&director);
@@ -429,7 +487,7 @@ impl Feeder {
                 acquire_fence: GpuWaitFence::already_signaled(),
                 frame: Box::new(ReplayFrame::new(ready.buffer, self.stage.reaper.clone())),
             },
-            Instant::now(),
+            self.stage.time.instant(),
         );
         let accepted = matches!(outcome, OfferOutcome::PublishedPaired | OfferOutcome::AwaitingResult);
         if accepted {
@@ -444,25 +502,38 @@ impl Feeder {
                     epoch,
                     FrameCaptureDetails { result, color },
                     ready.raw_result.map(full_result_handle),
-                    Instant::now(),
+                    self.stage.time.instant(),
                 );
             }
             director.emitted(position);
+            self.follower_hold.note_offered();
         }
+        let repeat = (accepted && position.take == Take::Repeat).then(|| director.repeats());
         drop(director);
-        let lag_ms = lag_ms(deadline, boottime_now_ns());
+        let lag_ms = lag_ms(deadline, self.stage.time.boottime_ns());
         self.report_frame(
             frame,
-            number,
-            pc_ns,
-            if accepted {
-                FrameOutcome::Delivered
-            } else {
-                FrameOutcome::Refused
+            FrameReport {
+                number,
+                pc_ns,
+                outcome: if accepted {
+                    FrameOutcome::Delivered
+                } else {
+                    FrameOutcome::Refused
+                },
+                lag_ms,
+                repeat,
+                error: None,
             },
-            lag_ms,
-            None,
         );
+        if accepted {
+            self.last_pc_ns = Some(pc_ns);
+            // Гасит заказ только кадр, поданный ради шага: часы могли остановить, пока шёл обычный кадр или повтор
+            // стоп-кадра, и тогда заказанный кадр ещё впереди.
+            if step == ExactStep::Due {
+                self.note_exact_step_done();
+            }
+        }
         if !accepted {
             self.control.pause(HOLD_WAIT);
             return;
@@ -481,7 +552,7 @@ impl Feeder {
     }
 
     /// Кадр не прочитался: он не подаётся, позиция идёт дальше, причина названа.
-    fn skip_unreadable(&mut self, position: Position, shot: &Shot, leg: &Leg, failure: &ReadFailure) {
+    fn skip_unreadable(&mut self, position: Position, shot: &Shot, timing: &FrameTiming, failure: &ReadFailure) {
         self.stage.notices.raise(
             "scene.read",
             NoticeKind::NotComparable,
@@ -490,18 +561,24 @@ impl Feeder {
         if let Some(frame) = self.source.frame(shot.run, shot.item) {
             self.report_frame(
                 frame,
-                None,
-                leg.to_pc(shot.scene_ns),
-                FrameOutcome::ReadFailed,
-                0.0,
-                Some(failure.reason.clone()),
+                FrameReport {
+                    number: None,
+                    pc_ns: timing.pc_ns,
+                    outcome: FrameOutcome::ReadFailed,
+                    lag_ms: 0.0,
+                    repeat: None,
+                    error: Some(failure.reason.clone()),
+                },
             );
         }
-        lock_director(&self.source.director).emitted(position);
+        lock_director(&self.source.director).skipped(position);
     }
 
     fn close(mut self) {
         self.ahead.clear();
+        self.forget_follower_due();
+        // Камеры больше нет — держать темп жизни из-за конца сцены некому.
+        self.note_end_of_scene(false);
         let epoch = self.epoch();
         // Роль из приказов: обмен мог случиться, а поток подачи ещё не заметить.
         self.role = self.control.orders().role;
@@ -516,7 +593,7 @@ impl Feeder {
         if self.role == StreamRole::Primary
             && let Some(leg) = &self.anchor
         {
-            self.stage.timeline.end_leg(leg.id, boottime_now_ns());
+            self.stage.timeline.end_leg(leg.id, self.stage.time.boottime_ns());
         }
     }
 }

@@ -9,6 +9,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -34,6 +35,7 @@ fn start_rig(config: RenderLoopConfig) -> Rig {
     let (clock, clock_stop) = FakeClock::new();
     let commands = Arc::new(FakeCommands::with_journal(Arc::clone(&journal)));
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config,
         backend: FakeBackend::new(probe),
         clock,

@@ -16,9 +16,8 @@ use std::time::{Duration, Instant};
 
 use camera_source::{NoticeBoard, SourceEventListener};
 use raw_series::scene::{AudioLine, SceneReader, SensorKind, SensorLine};
-use replay_camera::services::boottime_now_ns;
 use replay_camera::timeline::{PlaybackTimeline, SceneName};
-use services_support::{Events, first_frame_ns, open};
+use services_support::{Events, first_frame_ns, open, scene_time};
 use shell_contract::audio_capture::AudioCaptureSpec;
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::motion::{GyroRequest, SensorRate};
@@ -34,8 +33,10 @@ fn services_play_a_real_scene() {
     let timeline = PlaybackTimeline::default();
     let notices = NoticeBoard::default();
     let name = SceneName(Arc::from("real"));
+    let first = first_frame_ns(&directory);
+    let time = scene_time(first);
     let opening = Instant::now();
-    let replay = open(&name, &directory, &timeline, &notices);
+    let replay = open(&name, &directory, &timeline, &notices, &time);
     println!("открытие служб: {:?}", opening.elapsed());
     let services = replay.services();
     let gyro = services
@@ -60,8 +61,7 @@ fn services_play_a_real_scene() {
         .expect("звук")
         .open_stream(&AudioCaptureSpec::default())
         .expect("поток звука");
-    let first = first_frame_ns(&directory);
-    let leg = timeline.begin_leg(name, first, boottime_now_ns());
+    let leg = timeline.begin_leg(name, first, time.boottime_ns());
 
     let reader = SceneReader::open(&directory).expect("сцена");
     let audio = reader.audio().expect("звук");
@@ -75,11 +75,11 @@ fn services_play_a_real_scene() {
 
     let until = leg.pc_start_ns + PLAY_NS;
     let (mut buffer, mut chunks, mut worst_lag_ns) = (Vec::new(), Vec::new(), 0);
-    while boottime_now_ns() < until {
+    while time.boottime_ns() < until {
         let status = stream.read_chunk(&mut buffer).expect("чтение");
         chunks.push((status.timestamp_boottime_ns, status.frames_read, buffer.clone()));
         if let Some(latest) = gyro.ring().latest() {
-            worst_lag_ns = worst_lag_ns.max(boottime_now_ns() - latest.time.as_nanos());
+            worst_lag_ns = worst_lag_ns.max(time.boottime_ns() - latest.time.as_nanos());
         }
     }
 

@@ -59,6 +59,7 @@ fn absolutize_simulator(args: &SimulatorArgs, current_dir: &std::path::Path) -> 
         }),
         scenes_root: args.scenes_root.as_ref().map(|path| current_dir.join(path)),
         repeat: args.repeat,
+        pace: args.pace,
     }
 }
 

@@ -25,6 +25,7 @@ use camera_contract::raw_format::RawFormat;
 use camera_core::backend::BackendFailure;
 use camera_ndk_sys as ndk;
 use raw_frame_stream::{RawFrameProducer, StandbyBegin, StreamEpoch, StreamStart};
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::cpu_access_probe::CpuAccessProbe;
 use crate::diagnostics::BackendDiagnostics;
@@ -87,6 +88,8 @@ pub(super) struct ReaderSpec {
     pub probe: CpuAccessProbe,
     pub diagnostics: Arc<BackendDiagnostics>,
     pub retirement: Arc<RetiredNdkReaders>,
+    /// Часы приложения для слушателя reader-а.
+    pub time: SharedTimeSource,
 }
 
 /// Начинает эпоху потока кадров нужного вида. Тёплых эпох может быть не больше, чем разрешает
@@ -132,6 +135,7 @@ impl RawReader {
             probe,
             diagnostics,
             retirement,
+            time,
         } = spec;
         let start = begin_epoch(&producer, epoch_kind, passport)?;
         let context = Arc::new(ReaderContext::new(
@@ -140,6 +144,7 @@ impl RawReader {
             start.epoch,
             probe.clone(),
             format,
+            time,
         ));
         // Любая ошибка ниже: поток закрываем, иначе эпоха осталась бы «живой» без reader-а.
         let fail = |failure: BackendFailure| {

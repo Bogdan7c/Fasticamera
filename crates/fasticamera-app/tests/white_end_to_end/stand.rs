@@ -30,6 +30,7 @@ use render_loop::viewfinder::WhiteSourceRegistry;
 use super::awb_support::stream_passport;
 use super::support::Journal;
 use super::white_rig::{FIRST_TS, FRAME_NANOS, FrameImage, Rig, rig_or_skip, scene_with_light_change};
+use shell_contract::time_source::SystemTimeSource;
 
 /// Сколько ждём реакции движка (он живёт на своём потоке).
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -94,6 +95,7 @@ impl Stand {
                 raw_stream: RawStreamServices::detached(),
             },
             links,
+            SystemTimeSource::shared(),
         );
         Some(Self {
             rig,

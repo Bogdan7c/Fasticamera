@@ -50,6 +50,7 @@ use crate::config::{
 };
 use crate::viewfinder::{EffectivePlacement, ViewfinderMosaicPath};
 use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
+use shell_contract::time_source::SharedTimeSource;
 
 mod denoise_journal;
 pub(in crate::vulkan_backend::camera) mod denoise_summaries;
@@ -240,6 +241,7 @@ impl CameraPipelines {
         initial_denoise_reset: Option<denoise_model::MemoryResetCause>,
         ui_config: &UiOverlayConfig,
         scopes_config: &ScopesConfig,
+        time: SharedTimeSource,
     ) -> Result<Self, CameraPipelinesError> {
         let (target_format, frames_in_flight) = (target.format, target.frames_in_flight);
         let isp_config = ViewfinderIspConfig {
@@ -255,6 +257,7 @@ impl CameraPipelines {
                 initial_mosaic_path,
                 denoise_runtime,
                 initial_denoise_reset,
+                time,
             )?,
             compositor: ImageCompositor::new(context, target_format, frames_in_flight)?,
             pip_compositor: None,
@@ -368,8 +371,8 @@ impl CameraPipelines {
     }
 
     /// Включает или продлевает временный bypass видоискателя при быстрой серии фото (`StillBurst`).
-    pub fn notify_still_burst_bypass(&mut self, now: std::time::Instant) {
-        self.mosaic_path.notify_still_burst_bypass(now);
+    pub fn notify_still_burst_bypass(&mut self) {
+        self.mosaic_path.notify_still_burst_bypass();
     }
 
     /// Кольцо живой подписки гироскопа видоискателя (`None`, если шумодав выключен или датчик не запущен).

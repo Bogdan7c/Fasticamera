@@ -5,10 +5,13 @@ use std::time::Duration;
 
 use camera_contract::capture_result::SensorTimestamp;
 use raw_frame_stream::RawFrameStreamConfig;
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
+use shell_contract::time_source::fake::ManualTimeSource;
 use still_contract::develop::{DevelopEvent, DevelopFailure, PrimaryTarget, PrimaryTargetOffer};
 use still_contract::frame_choice::{FrameChoice, NoFrameReason, SubstitutionReason};
 use still_contract::plan::StillId;
 
+use super::engine::{PortStillClock, StillClock};
 use super::test_support::{EngineRig, MAIN, StreamRig, engine_rig, fake_encoder_surface, ms, plan, plan_with_dng};
 use crate::backend::PastPresentation;
 use crate::config::StillDevelopConfig;
@@ -421,4 +424,66 @@ fn time_limits_follow_the_injected_clock_not_the_wall_clock() {
     rig.clock.advance(Duration::from_millis(500));
     rig.run(3);
     assert!(matches!(sink.take().first(), Some(DevelopEvent::Secured { .. })));
+}
+
+/// Доказательство показа ждётся по времени СЦЕНЫ: сколько бы настоящего времени ни прошло на паузе, снимок не
+/// сдаётся в оценку; сцена дошла до срока — сдаётся ровно в него, не раньше.
+#[test]
+fn waiting_for_the_press_proof_expires_by_scene_time_only() {
+    let config = StillDevelopConfig::default();
+    let wait = Duration::from_millis(u64::from(config.presentation_wait_ms));
+    let (mut rig, _) = proven_rig();
+    rig.begin(plan(1, 55));
+    rig.clock.advance_hardware(Duration::from_secs(10));
+    rig.engine.advance();
+    assert_eq!(rig.engine.diagnostics().presentation.wait_expired, 0, "сцена стоит");
+    rig.clock.advance_scene(wait - Duration::from_nanos(1));
+    rig.engine.advance();
+    assert_eq!(
+        rig.engine.diagnostics().presentation.wait_expired,
+        0,
+        "за 1 нс до срока"
+    );
+    rig.clock.advance_scene(Duration::from_nanos(1));
+    rig.engine.advance();
+    assert_eq!(rig.engine.diagnostics().presentation.wait_expired, 1, "ровно в срок");
+}
+
+/// Зависшая копия RAW — это видеокарта, а не сцена: ускоренная сцена не объявляет GPU потерянным, настоящее
+/// время объявляет даже на паузе.
+#[test]
+fn a_stuck_copy_loses_the_gpu_by_real_time_only() {
+    let config = StillDevelopConfig::default();
+    let timeout = Duration::from_millis(u64::from(config.capture_timeout_ms));
+    let (mut rig, _) = proven_rig();
+    rig.gpu.lock().unwrap().capture_polls_needed = u32::MAX;
+    let sink = rig.begin(plan(1, 25));
+    rig.engine.advance();
+    assert_eq!(rig.engine.diagnostics().captures_started, 1);
+    rig.clock.advance_scene(timeout * 10);
+    rig.engine.advance();
+    assert_eq!(
+        rig.engine.diagnostics().gpu_lost_by_deadline,
+        0,
+        "прошло только время сцены"
+    );
+    assert_eq!(sink.len(), 0);
+    rig.clock.advance_hardware(timeout);
+    rig.engine.advance();
+    assert_eq!(rig.engine.diagnostics().gpu_lost_by_deadline, 1);
+    assert_eq!(sink.finals_for(StillId(1)), 1);
+}
+
+/// Боевые часы движка: сцена идёт по порту (на ручных часах стоит), железо — по настоящим.
+#[test]
+fn the_port_still_clock_reads_scene_time_from_the_port_and_hardware_time_from_the_system() {
+    let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(0), BoottimeNanos::from_nanos(0));
+    let clock = PortStillClock::new(time.clone());
+    let scene_before = clock.scene_now();
+    let hardware_before = clock.hardware_now();
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(clock.scene_now(), scene_before, "часы порта стоят");
+    assert!(clock.hardware_now() >= hardware_before + Duration::from_millis(5));
+    time.advance(Duration::from_secs(2));
+    assert_eq!(clock.scene_now(), scene_before + Duration::from_secs(2));
 }

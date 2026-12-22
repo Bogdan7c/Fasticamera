@@ -28,6 +28,7 @@ use camera_contract::three_a::RequestOrigin;
 use camera_core::backend::{BackendEventSink, BackendFailure, ConfigureFailure, RequestFailure, SessionGeneration};
 use camera_ndk_sys as ndk;
 use raw_frame_stream::RawFrameProducer;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::companion_negotiation::{AttemptError, negotiate_session};
 use crate::companion_stream::{CompanionStreamSpec, CompanionStreamStatus, CompanionUnavailableReason};
@@ -110,6 +111,8 @@ pub(super) struct SessionSpec<'a> {
     pub role: CaptureRole,
     /// Переключатель копии полного ответа камеры (сцена, E97): колбэки результатов читают его на каждый кадр.
     pub full_result_copy: FullResultCopySwitch,
+    /// Часы приложения: уходят в контекст колбэков результатов.
+    pub time: &'a SharedTimeSource,
 }
 
 /// Один запрос для разовой отправки: готовый план и происхождение, которым пометятся его результаты.
@@ -151,6 +154,7 @@ impl ActiveSession {
             frame_number_window: spec.frame_number_window,
             origin_capacity: spec.origin_capacity,
             full_result_copy: spec.full_result_copy.clone(),
+            time: Arc::clone(spec.time),
         }));
         let state_callbacks = ndk::ACameraCaptureSession_stateCallbacks {
             context: state_context.as_callback_context(),

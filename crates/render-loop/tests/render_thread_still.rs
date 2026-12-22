@@ -11,6 +11,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -83,6 +84,7 @@ fn start() -> (RenderLoopHandle, Arc<Journal>, Arc<std::sync::atomic::AtomicBool
     let probe = Probe::new(Arc::clone(&journal));
     let (clock, stop) = FakeClock::new();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig::default(),
         backend: FakeBackend::new(probe),
         clock,

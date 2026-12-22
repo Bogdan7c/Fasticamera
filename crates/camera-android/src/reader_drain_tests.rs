@@ -12,8 +12,10 @@ use std::thread;
 use std::time::Duration;
 
 use raw_frame_stream::ReleaseFences;
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
 use shell_contract::hardware_buffer::BorrowedHardwareBuffer;
 use shell_contract::sync_fence::GpuWaitFence;
+use shell_contract::time_source::{TimeReadError, TimeSource};
 
 use super::*;
 
@@ -97,13 +99,16 @@ impl ReaderOps for ScriptedOps {
 #[derive(Default)]
 struct RecordingOffers {
     offered: RefCell<Vec<(StreamEpoch, SensorTimestamp)>>,
+    /// «Сейчас», с которым кадры предложены потоку.
+    offered_at: RefCell<Vec<Instant>>,
     pool_exhausted: RefCell<Vec<StreamEpoch>>,
     cpu_copies: Cell<u32>,
 }
 
 impl FrameOffers for RecordingOffers {
-    fn offer_frame(&self, epoch: StreamEpoch, frame: OfferedFrame, _now: Instant) -> OfferOutcome {
+    fn offer_frame(&self, epoch: StreamEpoch, frame: OfferedFrame, now: Instant) -> OfferOutcome {
         self.offered.borrow_mut().push((epoch, frame.sensor_timestamp));
+        self.offered_at.borrow_mut().push(now);
         OfferOutcome::AwaitingResult
     }
 
@@ -116,12 +121,49 @@ impl FrameOffers for RecordingOffers {
     }
 }
 
-/// Поддельные часы: отдают заданное «сейчас» или сбой.
-struct FakeClock(Option<i64>);
+/// Поддельные часы: отдают заданное «сейчас» на `BOOTTIME` или сбой чтения; момент для сроков заведомо далёк от
+/// настоящего, чтобы было видно, откуда поток кадров взял «сейчас».
+#[derive(Debug)]
+struct FakeClock {
+    boottime_ns: Option<i64>,
+    instant: Instant,
+}
 
-impl BoottimeClock for FakeClock {
-    fn now(&self) -> Option<SensorTimestamp> {
-        self.0.map(SensorTimestamp::from_nanos)
+impl FakeClock {
+    fn at(boottime_ns: i64) -> Self {
+        Self::with_reading(Some(boottime_ns))
+    }
+
+    fn broken() -> Self {
+        Self::with_reading(None)
+    }
+
+    fn with_reading(boottime_ns: Option<i64>) -> Self {
+        Self {
+            boottime_ns,
+            instant: Instant::now() + Duration::from_secs(1_000_000),
+        }
+    }
+}
+
+impl TimeSource for FakeClock {
+    fn instant(&self) -> Instant {
+        self.instant
+    }
+
+    fn monotonic(&self) -> Result<MonotonicNanos, TimeReadError> {
+        Ok(MonotonicNanos::from_nanos(0))
+    }
+
+    fn boottime(&self) -> Result<BoottimeNanos, TimeReadError> {
+        self.boottime_ns.map(BoottimeNanos::from_nanos).ok_or(TimeReadError {
+            clock: "CLOCK_BOOTTIME",
+            errno: 22,
+        })
+    }
+
+    fn real_wait(&self, remaining: Duration) -> Duration {
+        remaining
     }
 }
 
@@ -136,7 +178,7 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        Self::with_clock(FakeClock(Some(1_000_000_000)))
+        Self::with_clock(FakeClock::at(1_000_000_000))
     }
 
     fn with_clock(clock: FakeClock) -> Self {
@@ -157,7 +199,7 @@ impl Harness {
             offers: &self.offers,
             epoch: EPOCH,
             probe: &self.probe,
-            clock: &self.clock,
+            time: &self.clock,
         })
     }
 }
@@ -180,6 +222,15 @@ fn drain_offers_every_frame_with_the_reader_epoch_and_its_own_timestamp() {
     assert_eq!(snapshot.reader.frames_acquired, 2);
     assert_eq!(snapshot.callbacks_after_close, 0);
     assert!(harness.offers.pool_exhausted.borrow().is_empty());
+}
+
+#[test]
+fn the_stream_is_told_now_by_the_application_clock_and_not_by_the_system_one() {
+    let harness = Harness::new();
+    let ops = ScriptedOps::new(vec![frame_at(100), AcquireOutcome::NoBuffer]);
+    harness.drain(&ops);
+    // Срок ожидания пары поток считает от этого момента — тот же порт, что у рендера.
+    assert_eq!(*harness.offers.offered_at.borrow(), vec![harness.clock.instant()]);
 }
 
 #[test]
@@ -346,7 +397,7 @@ fn closing_waits_for_a_callback_inside_the_reader_and_later_callbacks_stay_out()
         offers: &NullOffers,
         epoch: EPOCH,
         probe: &probe,
-        clock: &FakeClock(Some(0)),
+        time: &FakeClock::at(0),
     };
     let close_returned = AtomicBool::new(false);
 
@@ -382,7 +433,7 @@ fn closing_waits_for_a_callback_inside_the_reader_and_later_callbacks_stay_out()
 #[test]
 fn arrival_age_is_recorded_exactly_for_each_frame() {
     // «Сейчас» = 1 000 000 000 нс; кадры начались на 30 мс и на 50 мс раньше.
-    let harness = Harness::with_clock(FakeClock(Some(1_000_000_000)));
+    let harness = Harness::with_clock(FakeClock::at(1_000_000_000));
     let ops = ScriptedOps::new(vec![
         frame_at(970_000_000),
         frame_at(950_000_000),
@@ -399,7 +450,7 @@ fn arrival_age_is_recorded_exactly_for_each_frame() {
 
 #[test]
 fn clock_failure_is_counted_without_a_sample_and_the_frame_is_still_offered() {
-    let harness = Harness::with_clock(FakeClock(None));
+    let harness = Harness::with_clock(FakeClock::broken());
     let ops = ScriptedOps::new(vec![frame_at(100), AcquireOutcome::NoBuffer]);
     assert_eq!(harness.drain(&ops), DrainOutcome::Drained { frames: 1 });
     let age = harness.diagnostics.snapshot().reader.arrival_age;
@@ -412,7 +463,7 @@ fn clock_failure_is_counted_without_a_sample_and_the_frame_is_still_offered() {
 
 #[test]
 fn future_sensor_timestamp_is_counted_as_negative_without_a_sample() {
-    let harness = Harness::with_clock(FakeClock(Some(1_000)));
+    let harness = Harness::with_clock(FakeClock::at(1_000));
     let ops = ScriptedOps::new(vec![frame_at(2_000), AcquireOutcome::NoBuffer]);
     assert_eq!(harness.drain(&ops), DrainOutcome::Drained { frames: 1 });
     let age = harness.diagnostics.snapshot().reader.arrival_age;

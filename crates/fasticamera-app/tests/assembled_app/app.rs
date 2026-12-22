@@ -18,6 +18,7 @@ use settings_contract::SettingChange;
 use shell_contract::event::ShellEvent;
 use shell_contract::event_queue::SendOutcome;
 use shell_contract::surface::{SurfaceGeneration, SurfaceSize};
+use shell_contract::time_source::{SharedTimeSource, SystemTimeSource};
 use video_contract::{AudioFormatKind, PcmBitDepth};
 
 use super::config::ConfigSpec;
@@ -73,6 +74,15 @@ pub struct FailedLaunch {
 
 /// Собирает приложение из ПК-платформы тем же `assemble_app`, что и телефон.
 pub fn launch_pc_app(label: &str, spec: AppSpec) -> Result<LaunchedApp, Box<FailedLaunch>> {
+    launch_pc_app_with_time(label, spec, SystemTimeSource::shared())
+}
+
+/// То же с заданными часами приложения: ими же метят кадры подставные камера, кодер и экран.
+pub fn launch_pc_app_with_time(
+    label: &str,
+    spec: AppSpec,
+    time: SharedTimeSource,
+) -> Result<LaunchedApp, Box<FailedLaunch>> {
     let workspace = Scratch::new(label);
     let app_directory_path = workspace.subdirectory("app");
     let video_directory = workspace.subdirectory("video");
@@ -90,6 +100,7 @@ pub fn launch_pc_app(label: &str, spec: AppSpec) -> Result<LaunchedApp, Box<Fail
         video_output_directory: video_directory.clone(),
         clip: spec.clip,
         shell_refusal: spec.shell_refusal,
+        time,
     });
     let assembled = assemble_app(
         AppLaunch {

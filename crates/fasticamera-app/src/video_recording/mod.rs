@@ -51,7 +51,7 @@ pub use arming_plan::{ArmLifetime, CameraSetup, DualCamRequest, VideoArmRequest}
 pub use arming_pool::{PoolDemandEffect, PoolShortfallCause};
 pub use audio_pipeline::{AudioLiveControl, AudioPipelineSummary};
 pub use camera_frames_watch::{VideoRecordingConfig, VideoRecordingConfigError};
-pub use encoder_port::{ShellLifecycleGuard, ShellVideoEncoderPort, SystemBoottimeClock};
+pub use encoder_port::{ShellLifecycleGuard, ShellVideoEncoderPort};
 pub use lifecycle::VideoInterruptSignal;
 pub use live_orientation::{LiveOrientationCounters, LiveOrientationOutcome, SendPhase};
 pub use pool_demand::{
@@ -63,5 +63,5 @@ pub use service_start::{RecordingStartParams, encoder_format_of};
 pub use stabilization::{VideoStabilizationPlan, stabilization_pool_reserve_frames};
 pub use start_failure::VideoStartFailure;
 pub use still_worker::{
-    VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStillPlatformServices, start_video_still,
+    VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStillPlatformServices, VideoStillShot, start_video_still,
 };

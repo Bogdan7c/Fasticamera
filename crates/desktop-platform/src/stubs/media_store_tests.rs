@@ -4,7 +4,7 @@ use shell_contract::still_media::{MediaStoreError, MediaStoreService, PendingMed
 
 use super::*;
 use crate::run_journal::JOURNAL_FILE_NAME;
-use crate::test_support::{ManualClock, TempDir, read_json_lines};
+use crate::test_support::{TempDir, manual_time, read_json_lines};
 
 fn request(relative_path: &str, display_name: &str) -> PendingMediaRequest {
     PendingMediaRequest {
@@ -25,7 +25,7 @@ struct Rig {
 fn rig() -> Rig {
     let photos = TempDir::new("photos");
     let journal_dir = TempDir::new("photos-journal");
-    let journal = RunJournal::open(journal_dir.path(), ManualClock::starting_at(0)).expect("журнал");
+    let journal = RunJournal::open(journal_dir.path(), manual_time(0)).expect("журнал");
     let store = DesktopMediaStore::new(photos.path().to_owned(), journal.clone());
     Rig {
         photos,

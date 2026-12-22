@@ -3,7 +3,6 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::time::Instant;
 
 use camera_screen::VideoCommandWatermark;
 
@@ -39,20 +38,22 @@ fn control_loop(shared: &ControlShared, driver: &mut VideoRecorderDriver, timing
     let mut seen = SeenGenerations::default();
     let mut watermark = VideoCommandWatermark::NOTHING_PROCESSED;
     loop {
-        let wait = driver.next_wake_in(Instant::now(), timing.recording_poll);
-        let inbox = shared.wait_for_work(&mut seen, wait);
+        // Сроки посчитаны по часам приложения, а спит поток по настоящим: порт говорит, сколько спать до
+        // перепроверки. Раннее пробуждение срок не «истекает» — каждая итерация сверяется с часами заново.
+        let until_due = driver.next_wake_in(driver.now(), timing.recording_poll);
+        let inbox = shared.wait_for_work(&mut seen, driver.real_wait(until_due));
         if let Some(context) = inbox.context_change {
             driver.apply_context(context);
         }
         driver.apply_presence(inbox.presence);
-        driver.apply_screen_attachment(inbox.screen_attached, Instant::now());
+        driver.apply_screen_attachment(inbox.screen_attached, driver.now());
 
         let mut events = Vec::new();
         if !inbox.shutdown_requested {
             // Возврат из фона (или конец записи) исполняет отложенный взвод ДО команд этой итерации: взвод экран
             // просил раньше команды, а старт, пришедший в той же пачке сразу после возврата, иначе упёрся бы в
             // «превью не взведено» (взвод шёл бы только в конце итерации).
-            events.extend(driver.reconcile_preview_lifecycle(Instant::now()));
+            events.extend(driver.reconcile_preview_lifecycle(driver.now()));
         }
         for command in inbox.commands {
             // Порядок паузы приложения видит заявку на камеру ещё из очереди и во время исполнения (см. `shared`),
@@ -79,12 +80,12 @@ fn control_loop(shared: &ControlShared, driver: &mut VideoRecorderDriver, timing
             shared.publish(events, driver.facts(), watermark);
             return;
         }
-        events.extend(driver.settle_preview_if_due(Instant::now()));
+        events.extend(driver.settle_preview_if_due(driver.now()));
         events.extend(driver.poll_recording());
         // После остановки записи (фон, перегрев): снятие взвода в фоне, взвод по возврату — до публикации, чтобы
         // порядок паузы увидел «запись дописана и взвод снят» одним снимком.
-        events.extend(driver.reconcile_preview_lifecycle(Instant::now()));
-        driver.refresh_storage_if_due(Instant::now());
+        events.extend(driver.reconcile_preview_lifecycle(driver.now()));
+        driver.refresh_storage_if_due(driver.now());
         shared.publish_preview_hold(driver.is_preview_armed());
         shared.publish(events, driver.facts(), watermark);
     }

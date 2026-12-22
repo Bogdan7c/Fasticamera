@@ -15,6 +15,7 @@ use gpu_vulkan::pip_compositor::{PipCardStyle, PipLayerSource};
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
 use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderError};
+use shell_contract::time_source::SharedTimeSource;
 use shell_contract::video_probe::VideoProbeDropReason;
 
 use super::deferred_present::{DeferredPresent, DeferredPresents};
@@ -92,11 +93,17 @@ pub(in crate::vulkan_backend::camera) struct EncoderSession {
     reserved_images: ImageReservations,
     /// Измеритель видеопути: попытки acquire, `queue_present`, «от прихода кадра до кодера».
     timing: Arc<PathTimingRecorder>,
+    /// Часы порта: `arrived_at` кадра поставил хаб потока по ним, значит и «сколько прошло» считается по ним.
+    time: SharedTimeSource,
 }
 
 impl EncoderSession {
     /// Новая запись поверх готового приёмника.
-    pub(in crate::vulkan_backend::camera) fn new(sink: Box<dyn VideoProbeSinkBackend>, feed: EncoderFeed) -> Self {
+    pub(in crate::vulkan_backend::camera) fn new(
+        sink: Box<dyn VideoProbeSinkBackend>,
+        feed: EncoderFeed,
+        time: SharedTimeSource,
+    ) -> Self {
         Self {
             sink,
             feed,
@@ -107,6 +114,7 @@ impl EncoderSession {
             deferred_presents: DeferredPresents::default(),
             reserved_images: ImageReservations::default(),
             timing: Arc::default(),
+            time,
         }
     }
 
@@ -115,6 +123,11 @@ impl EncoderSession {
     pub(in crate::vulkan_backend::camera) fn with_timing(mut self, timing: Arc<PathTimingRecorder>) -> Self {
         self.timing = timing;
         self
+    }
+
+    /// Сколько прошло с прихода кадра камеры по часам порта.
+    fn since_arrival(&self, arrived_at: Instant) -> Duration {
+        self.time.instant().saturating_duration_since(arrived_at)
     }
 
     /// Неблокирующий acquire с замером: успех и «свободной нет» пишутся в РАЗНЫЕ сводки (ошибка — ни в одну).
@@ -380,7 +393,8 @@ impl EncoderSession {
                 .commit(frame.frame, frame.copy, frame.pts_ns, CopyOutcome::Queued, now_mono_ns);
             report.pip_presented += u64::from(frame.used_pip);
             if let Some(arrived_at) = frame.arrived_at {
-                self.timing.record_arrival_to_encoder_submit(arrived_at.elapsed());
+                self.timing
+                    .record_arrival_to_encoder_submit(self.since_arrival(arrived_at));
             }
             if let (EncoderCopy::Primary, Some(live)) = (frame.copy, frame.frame) {
                 report.written_live_ts.push(live.sensor_ts_ns);
@@ -457,7 +471,8 @@ impl EncoderSession {
         });
         if shown.is_ok() {
             if let Some(arrived_at) = present.arrived_at {
-                self.timing.record_arrival_to_encoder_present(arrived_at.elapsed());
+                self.timing
+                    .record_arrival_to_encoder_present(self.since_arrival(arrived_at));
             }
             stats
                 .video_probe_mut()

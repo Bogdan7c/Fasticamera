@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 
-use crate::clock::boottime_ns;
+use crate::clock::{JournalClock, boottime_ns};
 use crate::file_epoch::{FileEpochCounter, JournalFileEpoch};
 use crate::layer::{JournalLayer, LayerSet, WarpGridDetail};
 use crate::loss::{AtomicLossTally, LossTally};
@@ -74,6 +74,9 @@ pub(crate) struct SinkShared {
     malformed_three_a_logged: AtomicBool,
     /// Полная сетка искажения стабилизатора (FR30) включена на эту запись; читается без замка.
     full_warp_grid: AtomicBool,
+    /// Часы меток, заданные при сборке службы; пусто — настоящие часы устройства. Чтение `OnceLock` — атомарная
+    /// загрузка без замка, а приёмники, розданные раньше задания часов, видят те же часы, что и служба.
+    clock: OnceLock<Arc<dyn JournalClock>>,
     /// Сколько файлов записи служба открыла; продюсеры читают номер без замка ([`JournalSink::file_epoch`]).
     file_epoch: FileEpochCounter,
     /// Полосы создаются при первом включении журнала (выключенному журналу память под них не нужна)
@@ -98,9 +101,23 @@ impl SinkShared {
             lost_three_a: AtomicLossTally::new(),
             malformed_three_a_logged: AtomicBool::new(false),
             full_warp_grid: AtomicBool::new(false),
+            clock: OnceLock::new(),
             file_epoch: FileEpochCounter::default(),
             lanes: OnceLock::new(),
         }
+    }
+
+    /// Задаёт часы меток. Один раз при сборке службы: повторная смена разорвала бы шкалу внутри журнала, поэтому
+    /// вторые часы отвергаются (остаются первые) и это видно в логе.
+    pub(crate) fn set_clock(&self, clock: Arc<dyn JournalClock>) {
+        if self.clock.set(clock).is_err() {
+            tracing::error!("frame-journal: the journal clock is already set, the second one is ignored");
+        }
+    }
+
+    /// Метка «сейчас» на шкале BOOTTIME, нс, по часам службы. Не ждёт и не выделяет память.
+    pub(crate) fn now_ns(&self) -> u64 {
+        self.clock.get().map_or_else(boottime_ns, |clock| clock.boottime_ns())
     }
 
     /// Подключает полосы. Вызывается один раз; повторный вызов безвреден (остаются первые полосы).
@@ -160,7 +177,7 @@ impl SinkShared {
     /// и ключом кадра.
     pub(crate) fn push(&self, record: QueuedRecord) {
         let stamped = StampedRecord {
-            timestamp_ns: boottime_ns(),
+            timestamp_ns: self.now_ns(),
             ordinal: self.next_ordinal(),
             record,
         };
@@ -174,7 +191,7 @@ impl SinkShared {
     /// Ставит сводку на полосу сводок с меткой «сейчас». Не ждёт: полна полоса — потеря сводки.
     pub(crate) fn push_summary(&self, record: ShaderSummaryRecord) {
         let stamped = StampedSummary {
-            timestamp_ns: boottime_ns(),
+            timestamp_ns: self.now_ns(),
             ordinal: self.next_ordinal(),
             record,
         };
@@ -188,7 +205,7 @@ impl SinkShared {
     /// Ставит запись на широкую полосу слоя `stabilization` с меткой «сейчас». Не ждёт: полна полоса — потеря.
     pub(crate) fn push_stabilization(&self, record: StabilizationRecord) {
         let stamped = StampedStabilization {
-            timestamp_ns: boottime_ns(),
+            timestamp_ns: self.now_ns(),
             ordinal: self.next_ordinal(),
             record,
         };
@@ -202,7 +219,7 @@ impl SinkShared {
     /// Ставит запись на полосу `processing` с меткой «сейчас». Не ждёт: полна полоса — потеря.
     pub(crate) fn push_processing(&self, record: ProcessingLaneRecord) {
         let stamped = StampedProcessing {
-            timestamp_ns: boottime_ns(),
+            timestamp_ns: self.now_ns(),
             ordinal: self.next_ordinal(),
             record,
         };
@@ -216,7 +233,7 @@ impl SinkShared {
     /// Ставит запись на полосу `three_a` с меткой «сейчас». Не ждёт: полна полоса — потеря.
     pub(crate) fn push_three_a(&self, record: ThreeARecord) {
         let stamped = StampedThreeA {
-            timestamp_ns: boottime_ns(),
+            timestamp_ns: self.now_ns(),
             ordinal: self.next_ordinal(),
             record,
         };

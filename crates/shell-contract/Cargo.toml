@@ -14,8 +14,11 @@ fake-power-source = []
 fake-performance-hints = []
 # Подставной источник датчиков сцены (`raw_sensor::fake::FakeSceneSensorSource`) для тестов других crate-ов.
 fake-scene-sensors = []
+# Часы, которые двигает тест (`time_source::fake::ManualTimeSource`), для тестов других crate-ов.
+fake-time = []
 
 [dependencies]
+libc.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

@@ -139,6 +139,7 @@ struct StreamWorker {
 
 impl StreamWorker {
     fn new(parts: StreamWorkerParts) -> Self {
+        let last_activity = parts.shared.time.instant();
         Self {
             stream: parts.stream,
             lossless: parts.lossless,
@@ -153,7 +154,7 @@ impl StreamWorker {
             pending_loss: None,
             stream_break: StreamBreak::default(),
             last_recorded: None,
-            last_activity: Instant::now(),
+            last_activity,
             timings: StageTimings::default(),
         }
     }
@@ -205,7 +206,7 @@ impl StreamWorker {
         self.drain_defects()?;
         match self.lossless.wait_next(self.shared.config.wait_tick()) {
             LosslessPoll::Frame(lease) => {
-                self.last_activity = Instant::now();
+                self.last_activity = self.shared.time.instant();
                 // Кадр после конца потока может прийти только от нового: очередь отдаёт всё строго по порядку.
                 self.stream_break.note_frame_arrived();
                 // Брак мог случиться, пока мы ждали: он раньше этого кадра по порядку очереди.
@@ -538,7 +539,7 @@ impl StreamWorker {
             ));
         }
         self.note_discarded_frames(&interruption)?;
-        let now = Instant::now();
+        let now = self.shared.time.instant();
         tracing::info!(stream = %self.stream, cause = ?interruption.cause, "рекордер сцены: поток камеры прерван, ждём новый");
         self.stream_break.note_interruption(interruption.cause, now);
         self.last_activity = now;
@@ -615,7 +616,7 @@ impl StreamWorker {
     /// камера после конца потока и не встала ли она без него (на паузе и до подтверждения границы тишина — норма).
     fn on_idle(&mut self) -> Flow {
         self.end_with_pending_loss()?;
-        let now = Instant::now();
+        let now = self.shared.time.instant();
         match self
             .stream_break
             .resume_wait(now, self.shared.config.stream_resume_timeout())
@@ -631,10 +632,11 @@ impl StreamWorker {
         }
         let recording = matches!(self.shared.gate.view().status, GateStatus::Confirmed { .. });
         if self.shared.gate.is_paused() || !recording {
-            self.last_activity = Instant::now();
+            self.last_activity = self.shared.time.instant();
             return Ok(());
         }
-        if self.last_activity.elapsed() >= self.shared.config.frame_stall_timeout() {
+        let silence = self.shared.time.instant().saturating_duration_since(self.last_activity);
+        if silence >= self.shared.config.frame_stall_timeout() {
             return Err(Stop::Ending(SceneEnding::CameraInterrupted {
                 cause: InterruptionCause::Other {
                     message: format!(

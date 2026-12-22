@@ -23,7 +23,6 @@ use super::video_ui_smoke_steps::{Cmds, Poll, RenderRequest, SmokeStep};
 use super::zoom_views::{EngineView, screen_shows_live_picture_of};
 use crate::camera_presentation::CameraPresentationObservation;
 use crate::camera_screen_input::{InputDelivery, ScreenInputInjector};
-use crate::clock_offset::monotonic_now;
 use crate::scenario::observing::{ScenarioContext, stage_fields};
 
 /// Сколько ждём, пока экран камеры нарисует первый кадр.
@@ -150,7 +149,7 @@ impl StepRunner {
                 .is_some_and(|vf| screen_shows_live_picture_of(&vf.continuity.recent_frames, &active.camera)),
             _ => false,
         };
-        let ts = match monotonic_now() {
+        let ts = match context.time.monotonic() {
             Ok(ts) => ts,
             Err(error) => return RunnerTick::Finished(Some(format!("часы CLOCK_MONOTONIC: {error}"))),
         };
@@ -178,6 +177,7 @@ impl StepRunner {
             shows_live,
             surface: context.display.surface_size(),
             now: context.now,
+            boottime_ns: context.time.boottime().ok().map(|moment| moment.as_nanos()),
             ts,
         };
         self.drive(&obs, context, on_settled)

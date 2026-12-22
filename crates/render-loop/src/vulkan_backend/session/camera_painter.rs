@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use gpu_vulkan::context::GpuContext;
+use shell_contract::time_source::SharedTimeSource;
 
 use super::Painter;
 use crate::backend::{AttachError, BackendError};
@@ -36,6 +37,7 @@ pub(super) fn create_camera_painter(
     config: &VulkanBackendConfig,
     info: &gpu_vulkan::swapchain::DisplayTargetInfo,
     camera: CameraAttach<'_>,
+    time: SharedTimeSource,
 ) -> Result<Painter, AttachError> {
     let mut denoise_runtime = camera.denoise_runtime;
     denoise_runtime.policy_config = config.viewfinder.denoise.policy_thresholds;
@@ -55,6 +57,7 @@ pub(super) fn create_camera_painter(
         camera.initial_denoise_reset,
         &config.ui_overlay,
         &config.viewfinder.scopes,
+        Arc::clone(&time),
     )
     .map_err(|error| {
         AttachError::SwapchainFailed(BackendError {
@@ -101,6 +104,7 @@ pub(super) fn create_camera_painter(
             slot_plan,
             display_facts: (info.display_color_space, info.logical_extent),
             video_path_switches: VideoPathSwitches::from_config(&config.video_path_ab, &config.video_steps),
+            time,
         },
     )
     .map_err(|failure| {
@@ -148,9 +152,16 @@ impl super::AttachedDisplay {
         let super::Painter::Camera { pipelines, session } = &mut chain.painter else {
             return command.unsupported();
         };
-        // Нечитаемые часы — это `None`, а не «нулевое время»: ноль превратил бы срок хвоста стопа в мгновенный
-        // таймаут. Команды, которым время нужно, обрабатывают отсутствие явно (см. `CameraSession`).
-        let now = super::read_monotonic_clock();
+        // Часы порта: от этого момента идёт срок хвоста стопа. Нечитаемые часы — это `None`, а не «нулевое время»:
+        // ноль превратил бы срок в мгновенный таймаут. Команды, которым время нужно, обрабатывают отсутствие явно
+        // (см. `CameraSession`).
+        let now = self
+            .time
+            .monotonic()
+            .inspect_err(
+                |error| tracing::warn!(target: "fasticamera::render::video_path", %error, "часы порта не прочитались"),
+            )
+            .ok();
         let outcome = match command {
             VideoProbeCommand::Arm(spec) => session.arm_video_path(&chain.target, pipelines, spec),
             VideoProbeCommand::Disarm => session.disarm_video_path(now),

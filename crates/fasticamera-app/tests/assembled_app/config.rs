@@ -15,6 +15,8 @@ pub struct ConfigSpec {
     pub journal_directory: Option<String>,
     /// План сценария `video-budget` (`camera.scenarios.video_budget`).
     pub video_budget_plan: Value,
+    /// Срок сторожа «камера молчит» (`camera.video_recording`); `None` — умолчание продукта.
+    pub no_camera_frames_timeout_ms: Option<u32>,
 }
 
 impl ConfigSpec {
@@ -24,6 +26,7 @@ impl ConfigSpec {
             device_model: device_model.to_owned(),
             journal_directory: None,
             video_budget_plan: short_recording_plan(),
+            no_camera_frames_timeout_ms: None,
         }
     }
 
@@ -51,6 +54,9 @@ impl ConfigSpec {
                 "scenarios": { "video_budget": self.video_budget_plan },
             },
         });
+        if let Some(timeout_ms) = self.no_camera_frames_timeout_ms {
+            config["camera"]["video_recording"] = json!({ "no_camera_frames_timeout_ms": timeout_ms });
+        }
         if let Some(directory) = &self.journal_directory {
             config["flight_recorder"] = json!({ "directory": directory, "launch_override": "on" });
         }

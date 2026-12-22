@@ -98,6 +98,7 @@ impl Stand {
                 None,
                 &UiOverlayConfig::default(),
                 scopes,
+                shell_contract::time_source::SystemTimeSource::shared(),
             )
             .expect("конвейеры показа камеры"),
             target: OffscreenTarget::new(context, TARGET_WIDTH, TARGET_HEIGHT).expect("offscreen-цель"),

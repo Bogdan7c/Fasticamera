@@ -102,6 +102,7 @@ impl ToolRuntime {
                 },
                 scenes_root,
                 repeat: args.simulator.repeat,
+                pace: args.simulator.pace,
             },
             plan,
         )?;

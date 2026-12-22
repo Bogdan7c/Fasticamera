@@ -57,6 +57,7 @@ use crate::flash_test_support::FakeFlashCamera;
 use crate::photo_config::PhotoConfig;
 use crate::still_render_port::{StillCommandDelivery, StillRenderPort};
 use crate::still_runtime::{OrphanSweepSource, StillRuntime, StillRuntimeDeps};
+use shell_contract::time_source::SystemTimeSource;
 
 /// Предел ожидания наблюдаемого состояния: достаточно для рабочего потока, мало для зависшего теста.
 pub const WAIT: Duration = Duration::from_secs(5);
@@ -558,6 +559,7 @@ pub fn start_still_runtime_with_flash(
         jpeg: Arc::new(FakeJpeg),
         formats: Arc::new(FakeFormats),
         clock: Arc::new(FixedClock),
+        time: SystemTimeSource::shared(),
         cameras: Arc::new(AnyCameraCatalog),
         render: render.clone(),
         shutter_sound: sound.clone(),

@@ -31,8 +31,9 @@ use crate::camera_config::CameraConfig;
 use crate::camera_scenario_config::CameraScenarioConfig;
 use crate::camera_service::{BackendDiagnosticsSource, CameraServices};
 use crate::camera_wiring::{CameraBackendParts, CameraLinks, start_camera_with_links};
-use crate::clock_offset::SystemClocks;
+use crate::clock_offset::PortClocks;
 use crate::raw_stream_services::{RawStreamCounterSource, RawStreamServices};
+use shell_contract::time_source::SystemTimeSource;
 
 /// Состояние вспомогательного потока 3A «здорового» телефона (размер зонда 08).
 const ACTIVE_COMPANION: CompanionStreamStatus = CompanionStreamStatus::Active {
@@ -306,11 +307,12 @@ impl FakeCameraRig {
                 raw_stream: RawStreamServices::new(
                     Arc::clone(&stream_counters) as Arc<dyn RawStreamCounterSource>,
                     cpu_probe.clone(),
-                    Arc::new(SystemClocks),
+                    Arc::new(PortClocks::system()),
                     config.raw_stream.clone(),
                 ),
             },
             links,
+            SystemTimeSource::shared(),
         );
         Self {
             control,

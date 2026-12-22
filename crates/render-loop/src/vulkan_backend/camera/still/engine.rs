@@ -26,6 +26,7 @@ use isp_model::look::model::LookModelSettings;
 use noise_model::DeviceNoiseTable;
 use raw_frame_stream::SnapshotRingFrames;
 use shell_contract::motion::MotionRing;
+use shell_contract::time_source::SharedTimeSource;
 use still_contract::denoise::StillDenoisePolicy;
 use still_contract::develop::{DevelopFailure, PrimaryTargetOffer};
 use still_contract::frame_choice::NoFrameReason;
@@ -43,17 +44,34 @@ use crate::config::{StillDevelopConfig, ViewfinderToneConfig};
 use crate::still::{StillBegin, StillCommand, StillCommandOutcome};
 use crate::vulkan_backend::camera::exposure::ResidualGainLimits;
 
-/// Часы движка: отдельный шов, чтобы сроки проверялись тестами без ожидания.
+/// Часы движка: ДВА разных времени, названные по смыслу. Срок ставится и проверяется по одним и тем же: смесь
+/// сделала бы его мгновенным или вечным, как только часы сцены встали или ускорились.
 pub trait StillClock: Send {
-    fn now(&self) -> Instant;
+    /// Время сцены (часы порта): ожидание доказательства показа, окно быстрой серии, ожидание кадра вспышки.
+    fn scene_now(&self) -> Instant;
+    /// Настоящее время: пределы зависания GPU (копия, шумодав, проявление, показ), ответ записи с целью и замеры
+    /// длительности. GPU и другие потоки работают, даже когда сцена стоит.
+    fn hardware_now(&self) -> Instant;
 }
 
-/// Системные часы.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemStillClock;
+/// Боевые часы движка: сцена — по порту, железо — по настоящим часам.
+#[derive(Debug, Clone)]
+pub struct PortStillClock {
+    time: SharedTimeSource,
+}
 
-impl StillClock for SystemStillClock {
-    fn now(&self) -> Instant {
+impl PortStillClock {
+    pub fn new(time: SharedTimeSource) -> Self {
+        Self { time }
+    }
+}
+
+impl StillClock for PortStillClock {
+    fn scene_now(&self) -> Instant {
+        self.time.instant()
+    }
+
+    fn hardware_now(&self) -> Instant {
         Instant::now()
     }
 }
@@ -111,6 +129,12 @@ impl<G: StillGpu> StillEngine<G> {
     pub fn with_denoise_noise_table(mut self, noise_table: Option<Arc<DeviceNoiseTable>>) -> Self {
         self.denoise_noise_table = noise_table;
         self
+    }
+
+    /// Заменяет часы движка. Только пока очередь пуста (бэкенд получает часы порта до первой surface): сроки уже
+    /// принятых снимков стоят на шкале прежних часов.
+    pub fn set_clock(&mut self, clock: Box<dyn StillClock>) {
+        self.clock = clock;
     }
 
     /// Обновляет таблицу модели шума устройства.
@@ -205,7 +229,7 @@ impl<G: StillGpu> StillEngine<G> {
             plan,
             events,
             Stage::Choosing {
-                deadline: self.clock.now(),
+                deadline: self.clock.scene_now(),
                 estimate: EstimateBasis::NoLiveFrame,
             },
         );
@@ -214,7 +238,8 @@ impl<G: StillGpu> StillEngine<G> {
 
     fn begin(&mut self, begin: StillBegin) {
         self.counters.begins += 1;
-        let now = self.clock.now();
+        // Сроки выбора кадра и окно серии — события сцены.
+        let now = self.clock.scene_now();
         let StillBegin { plan, events } = begin;
         let estimate = match self.present_log.latest_shown() {
             Some(super::feed::ShownContent::Live(sensor_timestamp)) => EstimateBasis::Live(sensor_timestamp),

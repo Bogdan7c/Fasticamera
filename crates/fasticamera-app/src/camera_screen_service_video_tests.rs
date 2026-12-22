@@ -16,8 +16,9 @@ use video_contract::{TorchVideoMode, VideoDeviceLimits};
 
 use super::*;
 use crate::gpu_services::{RenderObservation, RenderStatusSource};
-use crate::video_recording::{ProductVideoRecorder, SystemBoottimeClock};
+use crate::video_recording::ProductVideoRecorder;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
+use shell_contract::time_source::SystemTimeSource;
 
 struct StubPlatform;
 
@@ -98,7 +99,7 @@ fn stub_driver() -> VideoRecorderDriver {
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         platform as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::new(SystemBoottimeClock),
+        SystemTimeSource::shared(),
     );
     VideoRecorderDriver::new(recorder, render, VideoDeviceLimits::oneplus_cph2447())
 }

@@ -70,6 +70,7 @@ use isp_model::look::model::LookModelSettings;
 use isp_vulkan::quality::StreamGeneration;
 use isp_vulkan::viewfinder::{PreviewGridPlan, ViewfinderGeometry, ViewfinderIspConfig};
 use raw_frame_stream::{RawFrameLease, ViewfinderFrames};
+use shell_contract::time_source::SharedTimeSource;
 use std::sync::Arc;
 
 pub use self::acquired::{AcquiredFrame, FrameDisposition};
@@ -210,6 +211,8 @@ pub struct CameraSessionParts<'a> {
     pub display_facts: (gpu_vulkan::swapchain::DisplayColorSpace, ash::vk::Extent2D),
     /// Переключатели A/B видеопути (`video_path_ab`): ожидание картинки кодера, момент её показа, предел шагов.
     pub video_path_switches: VideoPathSwitches,
+    /// Часы порта: опрос очередей кадров, спаривание двух камер, видеофото и возраст кадров.
+    pub time: SharedTimeSource,
 }
 
 /// Показ кадров камеры для одной surface.
@@ -279,6 +282,8 @@ pub struct CameraSession {
     slot_plan: SlotPlan,
     /// Событие «GPU закончил» для шагов видео и кадра экрана с отложенным показом (пульт потока подключает бэкенд).
     gpu_done: GpuDoneWake,
+    /// Часы порта (см. [`CameraSessionParts::time`]).
+    time: SharedTimeSource,
     context: GpuContext,
 }
 
@@ -311,6 +316,7 @@ impl CameraSession {
             slot_plan,
             display_facts,
             video_path_switches,
+            time,
         } = parts;
         let importer = match make_importer.make(context) {
             Ok(importer) => importer,
@@ -369,6 +375,7 @@ impl CameraSession {
             settings.tone_base,
             settings.lens_shading,
             settings.dual_cam,
+            Arc::clone(&time),
         ) {
             Ok(dc) => dc,
             Err(error) => {
@@ -425,6 +432,7 @@ impl CameraSession {
             dual_cam,
             slot_plan,
             gpu_done: GpuDoneWake::not_attached(),
+            time,
             context: context.clone(),
         })
     }

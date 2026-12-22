@@ -326,6 +326,25 @@ impl StreamRig {
         stamp(ts)
     }
 
+    /// Кадр БЕЗ результата съёмки, пришедший в `arrived_at`: поток держит его до срока спаривания.
+    pub fn offer_awaiting_result_at(&mut self, arrived_at: Instant) {
+        let ts = self.next_ts;
+        self.next_ts += SENSOR_STEP;
+        self.stream.producer().offer_frame(
+            self.epoch,
+            OfferedFrame {
+                sensor_timestamp: stamp(ts),
+                acquire_fence: GpuWaitFence::already_signaled(),
+                frame: Box::new(FakeFrame {
+                    sensor_ts: ts,
+                    storage: Box::new(0),
+                    returned: Arc::clone(&self.returned),
+                }),
+            },
+            arrived_at,
+        );
+    }
+
     pub fn offer(&mut self) -> SensorTimestamp {
         self.offer_with_origin(RequestOrigin::Repeating, true)
     }
@@ -438,28 +457,47 @@ pub fn fake_encoder_surface() -> NativeSurface {
 
 // ---- часы ----
 
+/// Ручные часы движка: время сцены и время железа двигаются вместе ([`ManualClock::advance`]) или по
+/// отдельности — так тест доказывает, по каким из двух стоит конкретный срок.
 #[derive(Clone)]
 pub struct ManualClock {
     origin: Instant,
-    offset: Arc<Mutex<Duration>>,
+    scene_offset: Arc<Mutex<Duration>>,
+    hardware_offset: Arc<Mutex<Duration>>,
 }
 
 impl ManualClock {
     pub fn new() -> Self {
         Self {
             origin: Instant::now(),
-            offset: Arc::default(),
+            scene_offset: Arc::default(),
+            hardware_offset: Arc::default(),
         }
     }
 
     pub fn advance(&self, by: Duration) {
-        *self.offset.lock().unwrap_or_else(PoisonError::into_inner) += by;
+        self.advance_scene(by);
+        self.advance_hardware(by);
+    }
+
+    /// Идёт только сцена: железо как будто не сделало ни шага.
+    pub fn advance_scene(&self, by: Duration) {
+        *self.scene_offset.lock().unwrap_or_else(PoisonError::into_inner) += by;
+    }
+
+    /// Идёт только настоящее время: сцена на паузе.
+    pub fn advance_hardware(&self, by: Duration) {
+        *self.hardware_offset.lock().unwrap_or_else(PoisonError::into_inner) += by;
     }
 }
 
 impl StillClock for ManualClock {
-    fn now(&self) -> Instant {
-        self.origin + *self.offset.lock().unwrap_or_else(PoisonError::into_inner)
+    fn scene_now(&self) -> Instant {
+        self.origin + *self.scene_offset.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hardware_now(&self) -> Instant {
+        self.origin + *self.hardware_offset.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

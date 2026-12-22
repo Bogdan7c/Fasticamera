@@ -3,6 +3,7 @@
 use still_contract::phase::{SavedStill, StillFailure, StillPhase};
 
 use super::*;
+use shell_contract::time_source::SystemTimeSource;
 
 fn saved(id: u64, with_raw: bool) -> StillPhase {
     StillPhase::Saved {
@@ -16,7 +17,7 @@ fn saved(id: u64, with_raw: bool) -> StillPhase {
 
 #[test]
 fn an_empty_log_gives_nothing_and_loses_nothing() {
-    let log = StillPhaseLog::new(4);
+    let log = StillPhaseLog::new(4, SystemTimeSource::shared());
     let batch = log.entries_after(PhaseCursor::default());
     assert!(batch.entries.is_empty());
     assert_eq!(batch.lost_entries, 0);
@@ -25,7 +26,7 @@ fn an_empty_log_gives_nothing_and_loses_nothing() {
 
 #[test]
 fn phases_keep_their_order_addresses_and_request_numbers() {
-    let log = StillPhaseLog::new(8);
+    let log = StillPhaseLog::new(8, SystemTimeSource::shared());
     log.record(ShotRequestId(5), &StillPhase::Secured { id: StillId(1) });
     log.record(ShotRequestId(5), &saved(1, true));
     log.record(
@@ -62,7 +63,7 @@ fn phases_keep_their_order_addresses_and_request_numbers() {
 
 #[test]
 fn a_cursor_skips_what_the_reader_has_already_seen() {
-    let log = StillPhaseLog::new(8);
+    let log = StillPhaseLog::new(8, SystemTimeSource::shared());
     log.record(ShotRequestId(1), &StillPhase::Secured { id: StillId(1) });
     let first = log.entries_after(PhaseCursor::default());
     let cursor = first.cursor_after(PhaseCursor::default());
@@ -82,7 +83,7 @@ fn a_cursor_skips_what_the_reader_has_already_seen() {
 
 #[test]
 fn overflow_evicts_the_oldest_and_tells_the_reader_how_many_it_missed() {
-    let log = StillPhaseLog::new(2);
+    let log = StillPhaseLog::new(2, SystemTimeSource::shared());
     for id in 1..=5 {
         log.record(ShotRequestId(id), &StillPhase::Secured { id: StillId(id) });
     }

@@ -115,7 +115,19 @@ fn the_agent_drives_the_transport_of_a_recorded_source() {
     let app = launch_headless_with(&data, Some(source));
     let agent = agent(&app);
 
-    for command in ["restart", "repeat off", "repeat on"] {
+    for command in [
+        "restart",
+        "repeat off",
+        "repeat on",
+        "pause",
+        "resume",
+        "step 3",
+        "speed 4",
+        "speed max",
+        "freeze",
+        "unfreeze",
+        "step-exact",
+    ] {
         let reply = agent.execute(&AgentCommand::parse(command).expect("команда"));
         assert!(matches!(reply, Ok(AgentReply::Done)), "{command}: {reply:?}");
     }
@@ -125,12 +137,25 @@ fn the_agent_drives_the_transport_of_a_recorded_source() {
             TransportCommand::Restart,
             TransportCommand::AtEnd(EndOfMaterial::HoldLastFrame),
             TransportCommand::AtEnd(EndOfMaterial::Repeat),
+            TransportCommand::Pause,
+            TransportCommand::Resume,
+            TransportCommand::StepStill(3),
+            TransportCommand::Speed(4.0),
+            TransportCommand::Unlimited,
+            TransportCommand::FreezeTime,
+            TransportCommand::UnfreezeTime,
+            TransportCommand::StepFrozen,
         ]
     );
 
     let status = report(&agent, "playback");
     assert_eq!(status["state"], "holding_last_frame", "{status}");
     assert_eq!((&status["lap"], &status["frame"]), (&json!(3), &json!(119)), "{status}");
+    assert_eq!(
+        (&status["pace"], &status["still_repeats"], &status["time_frozen"]),
+        (&json!(1.0), &json!(4), &json!(false)),
+        "{status}"
+    );
     stop(app);
 }
 
@@ -153,7 +178,7 @@ fn a_live_source_feeds_the_viewfinder_and_says_it_cannot_restart() {
     assert!(source.control.open_camera().is_some(), "движок открыл камеру источника");
 
     let agent = agent(&app);
-    for command in ["restart", "playback", "repeat off"] {
+    for command in ["restart", "playback", "repeat off", "pause", "speed 2", "step-exact"] {
         let refused = refusal(&agent, command);
         assert!(refused.contains("источник не умеет"), "{command}: {refused}");
     }

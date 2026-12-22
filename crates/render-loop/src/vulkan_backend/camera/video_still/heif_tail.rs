@@ -31,6 +31,7 @@ use gpu_vulkan::one_shot_queue::{CompletedWork, OneShotSubmitter, SubmittedWork,
 use gpu_vulkan::rgba8_image::Rgba8StorageImage;
 use gpu_vulkan::swapchain::PresentationSurface;
 use shell_contract::surface::NativeSurface;
+use shell_contract::time_source::{SharedTimeSource, TimeSource};
 
 use super::JOB_DEADLINE;
 use super::ticket::JobTicket;
@@ -118,6 +119,7 @@ impl HeifTail {
         context: &GpuContext,
         job: HeifTailJob,
         attacher: impl EncoderAttacher,
+        time: SharedTimeSource,
     ) -> Result<Self, TailSpawnRefused> {
         // Задание лежит в общей ячейке, пока поток его не заберёт: при отказе создания потока замыкание
         // уничтожается вместе с билетом, а ячейка позволяет вернуть задание и ответить приложению причиной.
@@ -131,7 +133,7 @@ impl HeifTail {
             .spawn(move || {
                 let job = worker_job.lock().unwrap_or_else(PoisonError::into_inner).take();
                 match job {
-                    Some(job) => run_tail(&worker_context, job, &worker_cancel, &attacher),
+                    Some(job) => run_tail(&worker_context, job, &worker_cancel, &attacher, time.as_ref()),
                     None => TailReport::default(),
                 }
             });
@@ -188,6 +190,7 @@ fn run_tail(
     job: HeifTailJob,
     cancel: &AtomicBool,
     attacher: &impl EncoderAttacher,
+    time: &dyn TimeSource,
 ) -> TailReport {
     let started = Instant::now();
     let HeifTailJob {
@@ -227,7 +230,7 @@ fn run_tail(
             return TailReport::default();
         }
     };
-    let proof = match wait_for_copy(&mut submitter, &work, &mut ticket, cancel, started) {
+    let proof = match wait_for_copy(&mut submitter, &work, &mut ticket, cancel, started, time) {
         CopyWait::Completed(proof) => proof,
         CopyWait::Failed(reason) => {
             drop((image, target, held_surface));
@@ -261,6 +264,7 @@ fn run_tail(
         &mut ticket,
         heif_result(extent, identity),
         cancel,
+        time,
     )
 }
 
@@ -283,6 +287,7 @@ fn wait_for_copy(
     ticket: &mut JobTicket,
     cancel: &AtomicBool,
     started: Instant,
+    time: &dyn TimeSource,
 ) -> CopyWait {
     let mut drained_on_cancel = false;
     loop {
@@ -300,10 +305,11 @@ fn wait_for_copy(
             let _ = submitter.drain(CANCEL_DRAIN);
             continue;
         }
+        // Предел зависания GPU — настоящее время; срок ответа приложению — часы порта.
         if started.elapsed() >= TAIL_GIVE_UP {
             return CopyWait::GaveUp;
         }
-        ticket.expire_if_overdue(Instant::now(), JOB_DEADLINE, STAGE_COPY_TO_ENCODER);
+        ticket.expire_if_overdue(time.instant(), JOB_DEADLINE, STAGE_COPY_TO_ENCODER);
         std::thread::sleep(TAIL_POLL_PERIOD);
     }
 }
@@ -322,6 +328,7 @@ fn finish_presentation(
     ticket: &mut JobTicket,
     success: VideoStillCaptureResult,
     cancel: &AtomicBool,
+    time: &dyn TimeSource,
 ) -> TailReport {
     let PresentedTarget {
         mut target,
@@ -337,7 +344,7 @@ fn finish_presentation(
             }
             Ok(DetachProgress::PresentsPending(pending)) => {
                 target = *pending;
-                ticket.expire_if_overdue(Instant::now(), JOB_DEADLINE, STAGE_WAIT_PRESENT);
+                ticket.expire_if_overdue(time.instant(), JOB_DEADLINE, STAGE_WAIT_PRESENT);
                 let cancelled = cancel.load(Ordering::Acquire);
                 if ticket.is_answered() || cancelled {
                     // Срок вышел (отказ уже ушёл) или остановка: показ не ждём на хвосте — цель доживает у потока

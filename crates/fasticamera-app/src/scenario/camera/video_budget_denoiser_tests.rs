@@ -414,9 +414,11 @@ fn a_fake_render_status_goes_all_the_way_from_the_status_to_the_report_json() {
         .collect();
 
     let mut recorder = DenoiserWindowRecorder::default();
-    recorder.note_record_pressed(DenoiserSnapshot::take(readings[0]));
-    recorder.note_stop_due(DenoiserSnapshot::take(readings[1]));
-    let window = recorder.finish(DenoiserSnapshot::take(readings[2])).expect("окно");
+    recorder.note_record_pressed(DenoiserSnapshot::at(readings[0], Some(1_000_000_000)));
+    recorder.note_stop_due(DenoiserSnapshot::at(readings[1], Some(3_000_000_000)));
+    let window = recorder
+        .finish(DenoiserSnapshot::at(readings[2], Some(3_500_000_000)))
+        .expect("окно");
     let json = serde_json::to_value(DenoiserReport::of(&window)).expect("json");
 
     assert_eq!(json["presence"], "active");
@@ -424,9 +426,9 @@ fn a_fake_render_status_goes_all_the_way_from_the_status_to_the_report_json() {
     assert_eq!(json["delta_until_stop"]["frames_folded"], 60);
     assert_eq!(json["delta"]["zoom_plan_switches"], 1);
     assert_eq!(json["before"]["policy_state"], "daylight_bypass");
-    assert!(
-        json["before"]["boottime_ns"].is_i64(),
-        "время снимка по CLOCK_BOOTTIME прочитано"
+    assert_eq!(
+        json["before"]["boottime_ns"], 1_000_000_000_i64,
+        "время тика доехало до отчёта"
     );
     // Рендер недоступен — среза нет, и «нулевого шумодава» никто не выдумывает.
     let unavailable = RenderObservation::Unavailable {

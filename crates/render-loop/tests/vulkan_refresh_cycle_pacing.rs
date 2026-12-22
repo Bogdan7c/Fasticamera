@@ -15,6 +15,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -94,6 +95,7 @@ fn run_until_pacing_verdict(report_refresh_cycle: bool) -> render_loop::thread::
         ..RenderLoopConfig::default()
     };
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config,
         backend: NinetyHertzBackend {
             inner: FakeBackend::new(probe),

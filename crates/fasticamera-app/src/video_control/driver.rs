@@ -121,6 +121,16 @@ impl VideoRecorderDriver {
         self.screen_link.set_grace(timing.screen_detach_grace);
     }
 
+    /// «Сейчас» по часам приложения (тем же, что у рекордера): от него считаются все сроки службы.
+    pub(super) fn now(&self) -> Instant {
+        self.recorder.time().instant()
+    }
+
+    /// Сколько настоящего времени спать до срока, до которого по часам приложения осталось `until_due`.
+    pub(super) fn real_wait(&self, until_due: Duration) -> Duration {
+        self.recorder.time().real_wait(until_due)
+    }
+
     /// Идёт ли запись (или пауза) — от этого зависит ритм опроса.
     pub(super) fn is_recording_active(&self) -> bool {
         self.scene_active()
@@ -134,7 +144,7 @@ impl VideoRecorderDriver {
     pub(super) fn apply_context(&mut self, context: VideoPortContext) {
         self.sync_live_settings(&context);
         self.context = context;
-        self.refresh_scene_readiness(Instant::now());
+        self.refresh_scene_readiness(self.now());
         // Поворот телефона — не взвод: рендеру уходит только «верх» (во время записи он отложит его до стопа).
         forward_context_orientation(&mut self.recorder, &self.context);
         self.storage.observe(&self.watch_conditions());
@@ -177,7 +187,7 @@ impl VideoRecorderDriver {
         let outcome = match intent {
             // Взвод превью отвечает сам (возможно позже — склейка пачки правок), см. `preview.rs`.
             VideoScreenIntent::ArmPreview(cause) => {
-                let now = Instant::now();
+                let now = self.now();
                 let conditions = self.preview_conditions(now);
                 let step = self.preview.on_arm_requested(id, cause, context, now, conditions);
                 return self.run_preview_step(step);
@@ -185,7 +195,7 @@ impl VideoRecorderDriver {
             VideoScreenIntent::DisarmPreview => {
                 let step = self
                     .preview
-                    .on_disarm_requested(id, self.preview_conditions(Instant::now()));
+                    .on_disarm_requested(id, self.preview_conditions(self.now()));
                 return self.run_preview_step(step);
             }
             VideoScreenIntent::StartRecording(kind) => self.start(kind, context),
@@ -465,7 +475,7 @@ impl VideoRecorderDriver {
                     VideoCommandOutcome::Accepted => ArmAttempt::Succeeded,
                     VideoCommandOutcome::Refused(_) | VideoCommandOutcome::Failed(_) => ArmAttempt::Failed,
                 };
-                self.preview.note_arm_result(attempt, Instant::now());
+                self.preview.note_arm_result(attempt, self.now());
                 (ids, outcome)
             }
             PreviewStep::Disarm { ids } => (ids, outcome_for_disarm(self.recorder.disarm_preview())),

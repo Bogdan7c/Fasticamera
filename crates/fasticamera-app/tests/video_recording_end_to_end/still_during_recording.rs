@@ -17,7 +17,6 @@ use video_contract::{
     VideoColorProfile, VideoDeviceLimits, VideoFps, VideoProfileRequest, VideoResolution, VideoStopReason,
     resolve_video_profile,
 };
-use video_output::ClockPort;
 
 use super::fakes::{FakeClock, FakeRender, FakeShellPlatform, FakeStillPlatform, RecordingPlatformBridge};
 use super::{ProductVideoRecorder, VideoStillFormatChoice, VideoStillPlatformServices, VideoStopOutcome};
@@ -83,7 +82,7 @@ pub(super) fn recording_rig_journaled(refusals: u32, journal: fasticamera::fligh
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         render,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_still_services(VideoStillPlatformServices {
         media_store: Arc::clone(&still_platform) as Arc<_>,

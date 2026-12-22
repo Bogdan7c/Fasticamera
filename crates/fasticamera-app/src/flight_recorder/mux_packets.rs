@@ -12,11 +12,15 @@
 //! Тип дёшево клонируется и безопасен для потока муксера: внутри приёмник журнала (атомарная проверка флага и
 //! `try_send`), замков и ожиданий нет.
 
+use std::time::Instant;
+
 use frame_journal::record::{
     BaseRecord, EventRecord, MuxerBackend, MuxerPacketOutcome, MuxerPacketRecord, MuxerTrack, MuxerWriteRecord,
     SpeedEncoderRecord, StaticLabel,
 };
-use frame_journal::{JournalLayer, JournalSink, boottime_ns};
+use frame_journal::{JournalClock, JournalLayer, JournalSink};
+
+use super::journal_time::JournalTime;
 
 /// Что известно о пакете, который муксер положил в файл (или отбросил).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,8 +51,18 @@ pub enum PacketArrival {
 /// Слой выключен — секундомер пустой и часов не читает.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteTimer {
-    /// Начало записи (BOOTTIME, нс); `None` — слой выключен, время не меряется.
-    started_at_boottime_ns: Option<u64>,
+    /// Начало записи; `None` — слой выключен, время не меряется.
+    started: Option<WriteStart>,
+}
+
+/// Начало записи сэмпла двумя чтениями разного смысла.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WriteStart {
+    /// МЕТКА записи журнала (`write_start_ns`): шкала меток службы, та же, что у кадров.
+    mark_boottime_ns: u64,
+    /// ЗАМЕР цены записи на диск (`write_ns`): настоящие часы — при остановленных часах приложения диск пишет
+    /// столько же.
+    since: Instant,
 }
 
 /// Журнал пакетов одной сессии записи файла. Пустышка, если журнал записи не открыт.
@@ -56,11 +70,13 @@ pub struct WriteTimer {
 pub struct MuxPacketJournal {
     sink: JournalSink,
     backend: MuxerBackend,
+    /// Часы меток службы журнала.
+    time: JournalTime,
 }
 
 impl MuxPacketJournal {
-    pub fn new(sink: JournalSink, backend: MuxerBackend) -> Self {
-        Self { sink, backend }
+    pub fn new(sink: JournalSink, backend: MuxerBackend, time: JournalTime) -> Self {
+        Self { sink, backend, time }
     }
 
     /// Журнала пакетов нет (умолчание сценариев и тестов).
@@ -68,6 +84,8 @@ impl MuxPacketJournal {
         Self {
             sink: JournalSink::disabled(),
             backend: MuxerBackend::RustMov,
+            // Пустышка часов не читает: привязывать нечего.
+            time: JournalTime::default(),
         }
     }
 
@@ -80,15 +98,18 @@ impl MuxPacketJournal {
     /// Запускает секундомер записи сэмпла. Звать прямо перед записью в муксер.
     pub fn start_write_timer(&self) -> WriteTimer {
         WriteTimer {
-            started_at_boottime_ns: self.timing_enabled().then(boottime_ns),
+            started: self.timing_enabled().then(|| WriteStart {
+                mark_boottime_ns: self.time.boottime_ns(),
+                since: Instant::now(),
+            }),
         }
     }
 
     /// Пакет записан в файл: запись `muxer_packet` (основа, не меняется) и, если секундомер шёл, `muxer_write`.
     pub fn written(&self, packet: WrittenPacket, timer: WriteTimer, arrival: PacketArrival) {
         // Часы читаем до отдачи записей: их постановка в очередь в длительность записи не входит.
-        if let Some(start_ns) = timer.started_at_boottime_ns {
-            let end_ns = boottime_ns();
+        if let Some(start) = timer.started {
+            let write_ns = u64::try_from(start.since.elapsed().as_nanos()).unwrap_or(u64::MAX);
             self.sink.emit_speed_encoder(|| {
                 SpeedEncoderRecord::MuxerWrite(MuxerWriteRecord {
                     backend: self.backend,
@@ -96,8 +117,8 @@ impl MuxPacketJournal {
                     raw_pts_us: packet.raw_pts_us,
                     // Замка муксера у Rust-пути нет: пишет один поток `fasticamera-video-mux`.
                     lock_wait_ns: None,
-                    write_start_ns: i64::try_from(start_ns).unwrap_or(i64::MAX),
-                    write_ns: end_ns.saturating_sub(start_ns),
+                    write_start_ns: i64::try_from(start.mark_boottime_ns).unwrap_or(i64::MAX),
+                    write_ns,
                     buffered_before_start: arrival == PacketArrival::BufferedBeforeStart,
                 })
             });

@@ -21,6 +21,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -141,6 +142,7 @@ fn run_scenario(serve_every_nth_drain: u64, ids_lost_on_resize: u32, recreate_on
         ..RenderLoopConfig::default()
     };
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config,
         backend: DriverRingBackend {
             inner: FakeBackend::new(probe),
@@ -244,6 +246,7 @@ fn refresh_period_change_at_runtime_switches_pacing_and_restarts_window() {
         ..RenderLoopConfig::default()
     };
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config,
         backend: DriverRingBackend {
             inner: FakeBackend::new(probe),

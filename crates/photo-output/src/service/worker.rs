@@ -88,7 +88,12 @@ impl Worker {
     fn serve(&mut self, commands: &Receiver<Command>) {
         loop {
             let received = match self.nearest_deadline() {
-                Some(deadline) => commands.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                // Спим по настоящим часам столько, сколько велят часы службы; проснувшись по таймеру, срок
+                // перепроверяется в `expire_overdue` — на стоящих часах ничего не сорвётся, а цикл не крутится.
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(self.deps.time.instant());
+                    commands.recv_timeout(self.deps.time.real_wait(remaining))
+                }
                 None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match received {
@@ -102,7 +107,7 @@ impl Worker {
                     self.on_develop_event(event, arrived);
                 }
                 Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-                Err(RecvTimeoutError::Timeout) => self.expire_overdue(Instant::now()),
+                Err(RecvTimeoutError::Timeout) => self.expire_overdue(self.deps.time.instant()),
             }
             // Место под кодер могло освободиться на любом пути завершения снимка.
             self.open_waiting_encoders();

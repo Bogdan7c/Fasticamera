@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use shell_contract::clock::BoottimeNanos;
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
 use shell_contract::commands::{CommandOutcome, FrameRate, FrameRateOutcome, ScreenWake, ShellCommands};
 use shell_contract::diagnostics::{ShellCounters, ShellDiagnostics};
 use shell_contract::event_queue::{ShellEventSender, ShellQueueConfig, shell_event_channel};
@@ -42,6 +42,8 @@ use crate::gpu_test_support::{
 };
 use crate::scenario::observing::{PlatformFacts, ThermalListenerReport};
 use crate::scenario::{Scenario, ScenarioConfig};
+use shell_contract::time_source::SystemTimeSource;
+use shell_contract::time_source::fake::ManualTimeSource;
 
 #[path = "event_router_ae_trace_tests.rs"]
 mod ae_trace;
@@ -406,6 +408,7 @@ fn build_harness_with_settings(
         look: None,
         settings,
         scene_recording: None,
+        time: SystemTimeSource::shared(),
     });
     Harness {
         router,
@@ -421,6 +424,13 @@ fn build_harness_with_settings(
         camera,
         rig: None,
     }
+}
+
+/// Подменяет часы маршрутизатора ручными: сроки его решений двигает только тест.
+fn manual_time(harness: &mut Harness) -> Arc<ManualTimeSource> {
+    let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(0), BoottimeNanos::from_nanos(0));
+    harness.router.time = time.clone();
+    time
 }
 
 impl Harness {

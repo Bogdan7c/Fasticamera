@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use photo_output::service::PhotoFileFormats;
+use shell_contract::time_source::SharedTimeSource;
 
 use super::platform_parts::StillShellPorts;
 use crate::camera_service::CameraServices;
@@ -29,8 +30,9 @@ pub(super) fn assemble_still(
     render: StillRenderLink,
     camera: &CameraServices,
     flash_relay: Arc<FlashStillRelay>,
+    time: SharedTimeSource,
 ) -> StillAssembly {
-    let prerequisites = gather_dependencies(config, ports, render, camera, flash_relay);
+    let prerequisites = gather_dependencies(config, ports, render, camera, flash_relay, time);
     start_still_or_fallback(config.photo(), config.camera_screen(), prerequisites)
 }
 
@@ -41,6 +43,7 @@ fn gather_dependencies(
     render: StillRenderLink,
     camera: &CameraServices,
     flash_relay: Arc<FlashStillRelay>,
+    time: SharedTimeSource,
 ) -> Result<StillRuntimeDeps, String> {
     let render = match render {
         StillRenderLink::Live(port) => port,
@@ -74,6 +77,7 @@ fn gather_dependencies(
         orphan_sweep,
         flash_camera: Arc::new(CameraHandleFlashPort::new(running.handle().clone())),
         flash_relay,
+        time,
         // Умолчания равны прежнему поведению; коррекция виньетирования — из секции рендера. Значения пользователя
         // (сессия 16) подставляет владелец настроек через `StillAssembly::plan_settings`.
         plan_settings: StillPlanSettingsSource::new(StillPlanSettings::with_lens_shading_of(config.render())),

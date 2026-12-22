@@ -43,6 +43,7 @@ use shell_contract::orientation::DeviceOrientation;
 use shell_contract::safe_area::SafeAreaInsets;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::system_gesture::SystemGestureZones;
+use shell_contract::time_source::SharedTimeSource;
 use shell_contract::touch::TouchSample;
 
 use crate::app_settings::SettingsWiring;
@@ -206,6 +207,8 @@ pub struct ScreenEnvironment<'a> {
     pub orientation: Option<DeviceOrientation>,
     /// Известная безопасная зона: свежий экран сразу строит раскладку внутри неё.
     pub safe_area: SafeAreaInsets,
+    /// Часы приложения: моменты установки экрана и службы видеозаписи, которую экран поднимает.
+    pub time: &'a SharedTimeSource,
 }
 
 /// Установленный экран: писатель канала входа и датчик ориентации на его жизнь.
@@ -439,7 +442,7 @@ impl CameraScreenService {
                 self.installs += 1;
                 self.attach_text_sink(&sender);
                 self.attach_saf_sink(&sender);
-                self.recovery.installed_at = Some(Instant::now());
+                self.recovery.installed_at = Some(env.time.instant());
                 self.board = Some(board);
                 self.installed = Some(InstalledScreen {
                     sender,

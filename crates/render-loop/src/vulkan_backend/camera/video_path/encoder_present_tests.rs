@@ -10,6 +10,9 @@ use gpu_vulkan::error::GpuError;
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
 use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderError};
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
+use shell_contract::time_source::fake::ManualTimeSource;
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use video_contract::VideoFps;
 
 use super::super::image_reservation::ImageReservation;
@@ -126,7 +129,10 @@ pub(super) fn session_with(fail_present_ids: Vec<u32>, always_busy: bool) -> (En
         always_busy,
     };
     let feed = EncoderFeed::new(VideoFps::Fps60, RecordBoundary::from_nanos(BASE));
-    (EncoderSession::new(Box::new(sink), feed), log)
+    (
+        EncoderSession::new(Box::new(sink), feed, SystemTimeSource::shared()),
+        log,
+    )
 }
 
 pub(super) fn step(index: usize) -> StepSlot {
@@ -589,4 +595,31 @@ fn queue_present_and_arrival_times_are_measured_for_frames_that_carry_an_arrival
         measured.arrival_to_submit.max
     );
     assert!(measured.arrival_to_present.max >= measured.arrival_to_submit.max);
+}
+
+/// «От прихода кадра до кодера» считается по часам порта: `arrived_at` кадра поставлен по ним, и настоящие часы
+/// на стоящей сцене дали бы выдуманный возраст.
+#[test]
+fn arrival_age_at_the_encoder_is_measured_by_port_time() {
+    let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(0), BoottimeNanos::from_nanos(0));
+    let log = Arc::new(Mutex::new(SinkLog::default()));
+    let sink = FakeSink {
+        log,
+        fail_present_ids: Vec::new(),
+        always_busy: false,
+    };
+    let feed = EncoderFeed::new(VideoFps::Fps60, RecordBoundary::from_nanos(BASE));
+    let timing = Arc::new(PathTimingRecorder::default());
+    let mut session = EncoderSession::new(Box::new(sink), feed, time.clone()).with_timing(Arc::clone(&timing));
+    let mut stats = stats();
+    plan(&mut session, 0);
+    let mut arrived = primary(0);
+    arrived.arrived_at = Some(time.instant());
+    time.advance(Duration::from_millis(30));
+    session.present_submitted(step(0), vec![arrived], 0, &mut stats);
+    session.present_finished_steps(|_| true, &mut stats);
+
+    let measured = timing.snapshot().encoder;
+    assert_eq!(measured.arrival_to_submit.max, Duration::from_millis(30));
+    assert_eq!(measured.arrival_to_present.max, Duration::from_millis(30));
 }

@@ -1,5 +1,6 @@
 //! Настройки проигрывателя. Все числа здесь, а не по коду.
 
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -43,6 +44,14 @@ pub struct ReplayConfig {
     pub at_end: EndOfMaterial,
     /// Шаги датчиков и звука сцены.
     pub services: ServicesConfig,
+    /// За сколько до первой метки сцены начинаются часы: время на сборку приложения. Если запуск займёт дольше, сдвиг
+    /// меток станет положительным (виден в журнале: `pc_ns` больше `scene_ns`).
+    pub clock_lead_in: Duration,
+    /// Самый долгий настоящий сон ждущего срока по часам сцены: за это время замечается смена темпа и заморозка.
+    pub clock_recheck_step: Duration,
+    /// Пределы множителя скорости: медленнее — кадров не дождаться, быстрее — диск и видеокарта всё равно не успеют
+    /// (для «как можно быстрее» есть предельный темп).
+    pub speed_limits: RangeInclusive<f64>,
 }
 
 impl ReplayConfig {
@@ -65,6 +74,9 @@ impl ReplayConfig {
             standby_capacity: 1,
             at_end: EndOfMaterial::Repeat,
             services: ServicesConfig::default(),
+            clock_lead_in: Duration::from_secs(5),
+            clock_recheck_step: Duration::from_millis(5),
+            speed_limits: 0.05..=16.0,
         }
     }
 }

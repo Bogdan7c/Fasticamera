@@ -131,6 +131,9 @@ pub struct TickObs {
     pub surface: Option<SurfaceSize>,
     pub now: Instant,
     pub ts: MonotonicNanos,
+    /// Момент тика на шкале меток сенсора и журнала (`CLOCK_BOOTTIME` часов приложения); `None` — часы не
+    /// прочитались.
+    pub boottime_ns: Option<i64>,
 }
 
 /// Наблюдение видео-интерфейса из отчёта экрана (`ScreenReport::video_ui`, снимается при каждой публикации

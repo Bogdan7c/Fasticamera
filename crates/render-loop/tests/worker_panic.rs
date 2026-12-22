@@ -9,6 +9,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ fn clock_panic_faults_the_thread_promptly_releases_the_screen_and_keeps_confirmi
     let probe = Probe::new(Arc::clone(&journal));
     let commands = Arc::new(FakeCommands::with_journal(Arc::clone(&journal)));
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig::default(),
         backend: FakeBackend::new(Arc::clone(&probe)),
         clock: PanickingClock::new(5),

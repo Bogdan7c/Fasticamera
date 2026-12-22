@@ -222,10 +222,7 @@ fn without_the_speed_layer_the_timer_reads_no_clock_and_no_muxer_write_appears()
     assert!(!packets.timing_enabled());
 
     let timer = packets.start_write_timer();
-    assert!(
-        timer.started_at_boottime_ns.is_none(),
-        "слой выключен: часы не читаются"
-    );
+    assert!(timer.started.is_none(), "слой выключен: часы не читаются");
     packets.written(video_packet(2_000_000), timer, PacketArrival::Live);
     recording.end().expect("закрыт");
 

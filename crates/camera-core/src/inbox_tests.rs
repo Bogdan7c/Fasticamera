@@ -8,6 +8,9 @@ use camera_contract::capture_result::{CaptureResultMeta, FrameNumber, SensorTime
 use camera_contract::control::CaptureIntent;
 
 use camera_contract::three_a::RequestOrigin;
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
+use shell_contract::time_source::fake::ManualTimeSource;
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 
 use super::*;
 use crate::backend::{DeviceGeneration, SessionGeneration};
@@ -67,7 +70,7 @@ fn command_queue_rejects_when_full_and_frees_space_after_the_thread_takes_one() 
     assert_eq!(inbox.pending_commands(), 2, "отказанная команда в очередь не попала");
 
     assert_eq!(
-        inbox.wait_next(SOON),
+        inbox.wait_next(SOON, &SystemTimeSource),
         InboxItem::Command {
             id: first,
             command: CameraCommand::Close
@@ -84,7 +87,9 @@ fn capture_overflow_drops_the_oldest_and_counts_them() {
         inbox.deliver(completed(frame));
     }
     assert_eq!(inbox.dropped_capture_events(), 7);
-    let kept: Vec<i64> = (0..3).map(|_| frame_of(&inbox.wait_next(SOON))).collect();
+    let kept: Vec<i64> = (0..3)
+        .map(|_| frame_of(&inbox.wait_next(SOON, &SystemTimeSource)))
+        .collect();
     assert_eq!(kept, vec![7, 8, 9], "остались самые свежие, по порядку");
 }
 
@@ -104,7 +109,7 @@ fn rare_events_are_never_dropped_and_are_served_before_commands_and_captures() {
     }
     let mut disconnects = Vec::new();
     for _ in 0..4 {
-        match inbox.wait_next(SOON) {
+        match inbox.wait_next(SOON, &SystemTimeSource) {
             InboxItem::BackendEvent(BackendEvent::DeviceDisconnected { device }) => disconnects.push(device.0),
             other => panic!("первыми должны идти редкие события, а пришло {other:?}"),
         }
@@ -115,11 +120,11 @@ fn rare_events_are_never_dropped_and_are_served_before_commands_and_captures() {
         "ни одно не потеряно, порядок сохранён"
     );
     assert!(
-        matches!(inbox.wait_next(SOON), InboxItem::Command { .. }),
+        matches!(inbox.wait_next(SOON, &SystemTimeSource), InboxItem::Command { .. }),
         "потом команды"
     );
     assert!(matches!(
-        inbox.wait_next(SOON),
+        inbox.wait_next(SOON, &SystemTimeSource),
         InboxItem::BackendEvent(BackendEvent::CaptureCompleted { .. })
     ));
     assert_eq!(inbox.dropped_capture_events(), 1001 - 2);
@@ -134,8 +139,8 @@ fn stop_request_wins_over_everything_and_is_idempotent() {
     inbox.submit_command(CameraCommand::Close).expect("место есть");
     inbox.request_stop();
     inbox.request_stop();
-    assert_eq!(inbox.wait_next(SOON), InboxItem::Stop);
-    assert_eq!(inbox.wait_next(SOON), InboxItem::Stop);
+    assert_eq!(inbox.wait_next(SOON, &SystemTimeSource), InboxItem::Stop);
+    assert_eq!(inbox.wait_next(SOON, &SystemTimeSource), InboxItem::Stop);
 }
 
 #[test]
@@ -179,7 +184,7 @@ fn after_mark_stopped_commands_are_refused_and_events_are_discarded() {
 fn empty_inbox_times_out_at_the_deadline_and_not_earlier() {
     let inbox = CameraInbox::new(queues(4, 4));
     let start = Instant::now();
-    let item = inbox.wait_next(Some(start + Duration::from_millis(40)));
+    let item = inbox.wait_next(Some(start + Duration::from_millis(40)), &SystemTimeSource);
     assert_eq!(item, InboxItem::Timeout);
     assert!(start.elapsed() >= Duration::from_millis(40), "не раньше срока");
     assert!(start.elapsed() < Duration::from_secs(5), "и не зависает");
@@ -192,9 +197,9 @@ fn due_timer_is_not_starved_by_a_flood_of_capture_events() {
         inbox.deliver(completed(frame));
     }
     let overdue = Instant::now() - Duration::from_millis(1);
-    assert_eq!(inbox.wait_next(Some(overdue)), InboxItem::Timeout);
+    assert_eq!(inbox.wait_next(Some(overdue), &SystemTimeSource), InboxItem::Timeout);
     // Кадры никуда не делись.
-    assert_eq!(frame_of(&inbox.wait_next(SOON)), 0);
+    assert_eq!(frame_of(&inbox.wait_next(SOON, &SystemTimeSource)), 0);
 }
 
 #[test]
@@ -207,7 +212,7 @@ fn blocked_waiter_wakes_up_when_another_thread_delivers() {
             device: DeviceGeneration(5),
         });
     });
-    let item = inbox.wait_next(Some(Instant::now() + Duration::from_secs(10)));
+    let item = inbox.wait_next(Some(Instant::now() + Duration::from_secs(10)), &SystemTimeSource);
     sender.join().expect("поток отправителя");
     assert_eq!(
         item,
@@ -227,7 +232,7 @@ fn command_from_another_thread_wakes_the_waiter_with_its_id() {
             intent: CaptureIntent::Preview,
         })
     });
-    let item = inbox.wait_next(Some(Instant::now() + Duration::from_secs(10)));
+    let item = inbox.wait_next(Some(Instant::now() + Duration::from_secs(10)), &SystemTimeSource);
     let id = sender.join().expect("поток отправителя").expect("принято");
     assert_eq!(
         item,
@@ -262,8 +267,8 @@ fn results_of_one_shot_requests_survive_a_flood_of_stream_results() {
         }
     }
     // Первыми идут разовые результаты — все, по порядку прихода.
-    assert_eq!(frame_of(&inbox.wait_next(SOON)), 10_000);
-    assert_eq!(frame_of(&inbox.wait_next(SOON)), 10_001);
+    assert_eq!(frame_of(&inbox.wait_next(SOON, &SystemTimeSource)), 10_000);
+    assert_eq!(frame_of(&inbox.wait_next(SOON, &SystemTimeSource)), 10_001);
     assert_eq!(
         inbox.dropped_capture_events(),
         1001 - 2,
@@ -283,21 +288,21 @@ fn many_wakes_of_the_three_a_waker_become_one_refresh_served_after_rare_events()
         waker.wake();
     }
     assert!(matches!(
-        inbox.wait_next(SOON),
+        inbox.wait_next(SOON, &SystemTimeSource),
         InboxItem::BackendEvent(BackendEvent::DeviceDisconnected { .. })
     ));
     assert_eq!(
-        inbox.wait_next(SOON),
+        inbox.wait_next(SOON, &SystemTimeSource),
         InboxItem::ThreeARefresh,
         "сто пробуждений — одно"
     );
     assert!(
-        matches!(inbox.wait_next(SOON), InboxItem::Command { .. }),
+        matches!(inbox.wait_next(SOON, &SystemTimeSource), InboxItem::Command { .. }),
         "следом команда, а не второе пробуждение"
     );
     // Новое пробуждение после чтения — снова одно.
     waker.wake();
-    assert_eq!(inbox.wait_next(SOON), InboxItem::ThreeARefresh);
+    assert_eq!(inbox.wait_next(SOON, &SystemTimeSource), InboxItem::ThreeARefresh);
 }
 
 #[test]
@@ -306,7 +311,7 @@ fn waker_wakes_a_blocked_thread_and_is_a_noop_after_the_thread_stopped() {
     let waker = ThreeAWaker::new(Arc::clone(&inbox));
     let waiter = {
         let inbox = Arc::clone(&inbox);
-        std::thread::spawn(move || inbox.wait_next(None))
+        std::thread::spawn(move || inbox.wait_next(None, &SystemTimeSource))
     };
     std::thread::sleep(Duration::from_millis(50));
     waker.wake();
@@ -316,7 +321,7 @@ fn waker_wakes_a_blocked_thread_and_is_a_noop_after_the_thread_stopped() {
     waker.wake();
     inbox.request_stop();
     assert_eq!(
-        inbox.wait_next(SOON),
+        inbox.wait_next(SOON, &SystemTimeSource),
         InboxItem::Stop,
         "после остановки пробуждение ничего не оставило"
     );
@@ -338,9 +343,12 @@ fn command_then_lens_intent_is_served_in_arrival_order_so_the_intent_wins() {
     let waker = lens_waker(&inbox);
     inbox.submit_command(CameraCommand::Close).expect("место есть");
     poke(&waker);
-    assert!(matches!(inbox.wait_next(SOON), InboxItem::Command { .. }));
+    assert!(matches!(
+        inbox.wait_next(SOON, &SystemTimeSource),
+        InboxItem::Command { .. }
+    ));
     assert_eq!(
-        inbox.wait_next(SOON),
+        inbox.wait_next(SOON, &SystemTimeSource),
         InboxItem::LensIntentRefresh,
         "намерение пришло позже команды: исполняется после неё"
     );
@@ -353,11 +361,14 @@ fn lens_intent_then_command_is_served_in_arrival_order_so_the_command_wins() {
     poke(&waker);
     inbox.submit_command(CameraCommand::Close).expect("место есть");
     assert_eq!(
-        inbox.wait_next(SOON),
+        inbox.wait_next(SOON, &SystemTimeSource),
         InboxItem::LensIntentRefresh,
         "намерение пришло раньше команды: исполняется до неё"
     );
-    assert!(matches!(inbox.wait_next(SOON), InboxItem::Command { .. }));
+    assert!(matches!(
+        inbox.wait_next(SOON, &SystemTimeSource),
+        InboxItem::Command { .. }
+    ));
 }
 
 #[test]
@@ -370,9 +381,12 @@ fn coalesced_lens_pokes_keep_the_last_arrival_and_never_overflow() {
     for _ in 0..100 {
         poke(&waker);
     }
-    assert!(matches!(inbox.wait_next(SOON), InboxItem::Command { .. }));
-    assert_eq!(inbox.wait_next(SOON), InboxItem::LensIntentRefresh);
-    let none_left = inbox.wait_next(Some(Instant::now()));
+    assert!(matches!(
+        inbox.wait_next(SOON, &SystemTimeSource),
+        InboxItem::Command { .. }
+    ));
+    assert_eq!(inbox.wait_next(SOON, &SystemTimeSource), InboxItem::LensIntentRefresh);
+    let none_left = inbox.wait_next(Some(Instant::now()), &SystemTimeSource);
     assert_eq!(none_left, InboxItem::Timeout, "сто толчков — одно пробуждение");
 }
 
@@ -385,11 +399,33 @@ fn queued_commands_keep_fifo_order_around_a_lens_poke() {
     let second = inbox.submit_command(CameraCommand::Close).expect("место есть");
     let mut order = Vec::new();
     for _ in 0..3 {
-        match inbox.wait_next(SOON) {
+        match inbox.wait_next(SOON, &SystemTimeSource) {
             InboxItem::Command { id, .. } => order.push(Some(id)),
             InboxItem::LensIntentRefresh => order.push(None),
             other => panic!("неожиданно {other:?}"),
         }
     }
     assert_eq!(order, vec![Some(first), None, Some(second)]);
+}
+
+/// Ранний выход из сна — не истечение срока: пока часы порта стоят, поток обязан спать дальше, а не отдавать
+/// `Timeout` (движок по тем же часам ничего бы не сделал и крутил бы цикл вхолостую).
+#[test]
+fn timeout_is_reported_only_when_the_injected_clock_reaches_the_deadline() {
+    let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(1), BoottimeNanos::from_nanos(1));
+    let inbox = Arc::new(CameraInbox::new(queues(2, 4)));
+    let due = time.instant() + Duration::from_millis(20);
+    let waiter = {
+        let (inbox, time) = (Arc::clone(&inbox), Arc::clone(&time));
+        thread::spawn(move || inbox.wait_next(Some(due), time.as_ref()))
+    };
+
+    thread::sleep(Duration::from_millis(100));
+    assert!(!waiter.is_finished(), "часы стоят, а настоящий срок давно прошёл");
+    time.advance(Duration::from_millis(20) - Duration::from_nanos(1));
+    thread::sleep(Duration::from_millis(30));
+    assert!(!waiter.is_finished(), "за 1 нс до срока");
+
+    time.advance(Duration::from_nanos(1));
+    assert_eq!(waiter.join().expect("поток дожил"), InboxItem::Timeout);
 }

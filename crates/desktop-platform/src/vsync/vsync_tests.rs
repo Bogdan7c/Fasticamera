@@ -7,8 +7,11 @@ use std::time::{Duration, Instant};
 
 use shell_contract::vsync::{VsyncTick, VsyncWait};
 
+use shell_contract::time_source::fake::ManualTimeSource;
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
+
 use super::*;
-use crate::test_support::InstantClock;
+use crate::test_support::manual_time;
 
 /// 200 Гц: период 5 мс, тесты быстрые.
 const FAST_MILLIHERTZ: u32 = 200_000;
@@ -16,14 +19,27 @@ const FAST_MILLIHERTZ: u32 = 200_000;
 const SLOW_MILLIHERTZ: u32 = 1_000;
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
 
-fn vsync(millihertz: u32, mode: VsyncMode) -> (DesktopVsync, Arc<InstantClock>) {
-    let clock = InstantClock::new();
+fn vsync(millihertz: u32, mode: VsyncMode) -> (DesktopVsync, MonotonicReader) {
+    let time = SystemTimeSource::shared();
     let config = VsyncConfig {
         refresh_rate: RefreshRate::from_millihertz(millihertz).expect("частота"),
         mode,
     };
-    (DesktopVsync::new(config, clock.clone()), clock)
+    (DesktopVsync::new(config, Arc::clone(&time)), MonotonicReader::new(time))
 }
+
+/// Такт только метронома на ручных часах с частотой `millihertz`.
+fn manual_vsync(millihertz: u32) -> (DesktopVsync, Arc<ManualTimeSource>) {
+    let time = manual_time(3_600_000_000_000);
+    let config = VsyncConfig {
+        refresh_rate: RefreshRate::from_millihertz(millihertz).expect("частота"),
+        mode: VsyncMode::MetronomeOnly,
+    };
+    (DesktopVsync::new(config, time.clone()), time)
+}
+
+/// Настоящее время, за которое стоящий метроном успел бы сделать много проб часов.
+const STANDING_WAIT: Duration = Duration::from_millis(60);
 
 /// Ждёт, пока в подписке накопится `count` тиков подряд; возвращает их (с пропусками, если поток рендера «отстал»).
 fn collect_ticks(subscription: &VsyncSubscription, count: usize) -> Vec<VsyncTick> {
@@ -193,4 +209,65 @@ fn dropping_the_subscription_stops_the_metronome_and_the_feed_forgets_it_then_re
     // Номера новой подписки идут с единицы: у неё свой ящик, и номер не может превышать число её публикаций.
     assert!(ticks[0].sequence >= VsyncSlot::FIRST_SEQUENCE);
     assert!(ticks[0].sequence <= second.counters().published);
+}
+
+/// Часы приложения стоят (заморозка) — обычных тиков нет, сколько бы настоящего времени ни прошло; за 1 нс до срока тика нет;
+/// в срок — один тик.
+#[test]
+fn the_metronome_follows_the_application_clock_and_stands_with_it() {
+    // 100 Гц: период 10 мс по часам приложения.
+    let (desktop, time) = manual_vsync(100_000);
+    let period = Duration::from_millis(10);
+    let subscription = desktop.start_vsync().expect("подписка");
+
+    std::thread::sleep(STANDING_WAIT);
+    assert_eq!(
+        desktop.counters().metronome_ticks,
+        0,
+        "на стоящих часах тиков быть не должно"
+    );
+    time.advance(period - Duration::from_nanos(1));
+    std::thread::sleep(STANDING_WAIT);
+    assert_eq!(desktop.counters().metronome_ticks, 0, "за 1 нс до срока тика нет");
+
+    time.advance(Duration::from_nanos(1));
+    assert_eq!(collect_ticks(&subscription, 1).len(), 1, "в срок тик есть");
+    std::thread::sleep(STANDING_WAIT);
+    assert_eq!(desktop.counters().metronome_ticks, 1, "часы стоят — второго тика нет");
+}
+
+/// Прыжок часов (предельный темп, точный шаг) — один тик «сейчас», а не пачка пропущенных, и в том числе прыжок
+/// ровно на два периода (кадр сцены 30 к/с при такте 60 Гц).
+#[test]
+fn a_clock_jump_gives_one_tick_and_no_burst() {
+    let (desktop, time) = manual_vsync(100_000);
+    let subscription = desktop.start_vsync().expect("подписка");
+    time.advance(Duration::from_millis(10));
+    assert_eq!(collect_ticks(&subscription, 1).len(), 1);
+
+    for (jumps_before, jump) in [(1, Duration::from_millis(20)), (2, Duration::from_millis(500))] {
+        time.advance(jump);
+        std::thread::sleep(STANDING_WAIT);
+        assert_eq!(
+            desktop.counters().metronome_ticks,
+            jumps_before + 1,
+            "прыжок на {jump:?} дал не один тик"
+        );
+    }
+}
+
+/// Часы стоят — рендер всё равно получает тики «перерисуй» с тем же временем; пошли — снова обычные тики.
+#[test]
+fn a_standing_clock_keeps_redrawing_the_same_moment() {
+    let (vsync, time) = manual_vsync(100_000);
+    let subscription = vsync.start_vsync().expect("такт");
+    let standing = time.monotonic().expect("часы теста");
+
+    let redraws = collect_ticks(&subscription, 3);
+    assert!(redraws.iter().all(|tick| tick.frame_time == standing), "{redraws:?}");
+    assert_eq!(vsync.counters().metronome_ticks, 0, "время не шло — обычных тиков нет");
+
+    time.advance(Duration::from_millis(10));
+    std::thread::sleep(STANDING_WAIT);
+    assert_eq!(vsync.counters().metronome_ticks, 1);
 }

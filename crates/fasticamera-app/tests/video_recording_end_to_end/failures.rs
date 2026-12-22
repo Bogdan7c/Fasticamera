@@ -50,7 +50,7 @@ fn rig(free_bytes: u64) -> Rig {
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn video_output::ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     );
     Rig {
         platform,

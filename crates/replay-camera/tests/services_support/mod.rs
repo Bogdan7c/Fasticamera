@@ -15,7 +15,8 @@ use camera_source::{NoticeBoard, SourceEvent, SourceEventListener, SourceService
 use raw_series::FrameIndex;
 use raw_series::scene::SceneId;
 use raw_series::scene::synthetic::{SyntheticScenePlan, SyntheticTruth, write_synthetic_scene};
-use replay_camera::services::{ReplayServices, ServiceScene, ServicesConfig, boottime_now_ns};
+use replay_camera::scene_time::SceneTime;
+use replay_camera::services::{ReplayServices, ServiceScene, ServicesConfig};
 use replay_camera::timeline::{PlaybackTimeline, SceneName};
 use scene_inputs::{SceneInputs, SceneStream};
 
@@ -35,6 +36,7 @@ pub struct Stand {
     /// Метка первого кадра основной камеры.
     pub first_frame_ns: i64,
     pub timeline: PlaybackTimeline,
+    pub time: Arc<SceneTime>,
     pub notices: NoticeBoard,
     pub replay: ReplayServices,
 }
@@ -47,7 +49,12 @@ impl Stand {
     /// Начинает отрезок сцены с первого кадра «сейчас».
     pub fn begin_leg(&self) -> replay_camera::timeline::Leg {
         self.timeline
-            .begin_leg(self.name.clone(), self.first_frame_ns, boottime_now_ns())
+            .begin_leg(self.name.clone(), self.first_frame_ns, self.time.boottime_ns())
+    }
+
+    /// Спит, пока часы сцены (в темпе жизни) не дойдут до метки `pc_ns`.
+    pub fn sleep_until(&self, pc_ns: i64) {
+        sleep_until(&self.time, pc_ns);
     }
 }
 
@@ -64,19 +71,33 @@ pub fn stand(test: &str, adjust: impl FnOnce(&mut SyntheticScenePlan)) -> Stand 
     let name = SceneName(Arc::from(test));
     let timeline = PlaybackTimeline::default();
     let notices = NoticeBoard::default();
-    let replay = open(&name, &directory.0, &timeline, &notices);
+    let time = scene_time(first_frame_ns);
+    let replay = open(&name, &directory.0, &timeline, &notices, &time);
     Stand {
         scene: directory,
         truth,
         name,
         first_frame_ns,
         timeline,
+        time,
         notices,
         replay,
     }
 }
 
-pub fn open(name: &SceneName, directory: &Path, timeline: &PlaybackTimeline, notices: &NoticeBoard) -> ReplayServices {
+/// Часы за секунду до первого кадра: синтетическая сцена начинается с пятой секунды, и предыстории датчиков нужно
+/// неотрицательное время (у настоящей сцены метки — часы телефона с загрузки, запас там огромный).
+pub fn scene_time(first_frame_ns: i64) -> Arc<SceneTime> {
+    SceneTime::new(first_frame_ns, Duration::from_secs(1), Duration::from_millis(5))
+}
+
+pub fn open(
+    name: &SceneName,
+    directory: &Path,
+    timeline: &PlaybackTimeline,
+    notices: &NoticeBoard,
+    time: &Arc<SceneTime>,
+) -> ReplayServices {
     ReplayServices::open(
         &[ServiceScene {
             name: name.clone(),
@@ -84,6 +105,7 @@ pub fn open(name: &SceneName, directory: &Path, timeline: &PlaybackTimeline, not
         }],
         timeline.clone(),
         notices.clone(),
+        Arc::clone(time),
         ServicesConfig::default(),
     )
     .expect("службы открываются")
@@ -99,8 +121,8 @@ pub fn first_frame_ns(directory: &Path) -> i64 {
         .as_nanos()
 }
 
-pub fn sleep_until(pc_ns: i64) {
-    let wait = pc_ns - boottime_now_ns();
+pub fn sleep_until(time: &SceneTime, pc_ns: i64) {
+    let wait = pc_ns - time.boottime_ns();
     if wait > 0 {
         thread::sleep(Duration::from_nanos(wait.unsigned_abs()));
     }

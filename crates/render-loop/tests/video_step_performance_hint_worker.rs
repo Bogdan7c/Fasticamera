@@ -14,6 +14,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -159,6 +160,7 @@ fn start(hint: VideoPerformanceHint, fake: &FakePerformanceHints) -> Rig {
     let source = Arc::new(VideoStepSource::default());
     let (clock, clock_stop) = FakeClock::new();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig {
             diagnostics_poll_interval_ms: 5,
             video_path_ab: VideoPathAbConfig {

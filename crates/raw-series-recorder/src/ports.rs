@@ -7,7 +7,6 @@ use std::path::Path;
 use camera_contract::raw_format::RawFormat;
 use raw_frame_stream::{RawFrameLease, RawFrameStream};
 use raw_series::{BufferLayout, DurableWrite};
-use shell_contract::clock::BoottimeNanos;
 
 /// Байты буфера кадра, видимые только внутри замыкания порта (маппинг буфера нельзя унести).
 #[derive(Debug, Clone, Copy)]
@@ -81,18 +80,13 @@ pub trait FreeSpacePort: Send + Sync {
     fn free_bytes(&self, directory: &Path) -> Result<u64, FreeSpaceError>;
 }
 
-/// Показание обоих часов в один момент: метка начала сцены хранит и ту, и другую.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClockReading {
-    /// Шкала датчиков и камеры (`CLOCK_BOOTTIME`): по ней сцена сверяет кадры, датчики и звук.
-    pub boottime: BoottimeNanos,
-    /// Миллисекунды от эпохи Unix (UTC) — для человека, не для расчётов.
-    pub unix_millis: i64,
-}
-
-/// Часы сцены. Перевод времени в местное — забота платформы (часовой пояс), не рекордера.
-pub trait ClockPort: Send + Sync {
-    fn now(&self) -> ClockReading;
+/// Настенная дата начала сцены — для человека, не для расчётов.
+///
+/// Ход времени (сроки и метка `BOOTTIME`) сюда не входит: его даёт общий порт [`shell_contract::time_source`]. Перевод
+/// даты в местное время — забота платформы (часовой пояс), не рекордера.
+pub trait DatePort: Send + Sync {
+    /// Миллисекунды от эпохи Unix (UTC).
+    fn unix_millis(&self) -> i64;
 }
 
 /// Накопленные с начала жизни потока счётчики, которые рекордер переносит в итог сцены. Только растут;

@@ -6,6 +6,8 @@
 //! записи изображает отдельный [`StubTransport`], только запоминающий команды.
 
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -24,15 +26,16 @@ use camera_core::backend::{BackendEvent, BackendFactory, SessionGeneration};
 use camera_core::fake::FakeBackendControl;
 use camera_core::request_controls::ExposurePlan;
 use camera_source::{
-    CameraSource, EndOfMaterial, FrameBuffer, FrameMemory, FrameMemoryLayout, NoticeBoard, PlaybackState,
-    PlaybackStatus, PlaybackTransport, SourceDescription, SourceDevice, SourceEvent, SourceEventListener, SourceFrames,
-    SourceServices, SourceSettings, WarmUpState,
+    CameraSource, EndOfMaterial, FrameBuffer, FrameMemory, FrameMemoryLayout, NoticeBoard, PaceOutOfRange,
+    PlaybackPace, PlaybackState, PlaybackStatus, PlaybackTransport, SourceDescription, SourceDevice, SourceEvent,
+    SourceEventListener, SourceFrames, SourceServices, SourceSettings, SpeedFactor, WarmUpState,
 };
 use frame_journal::boottime_ns;
 use raw_frame_stream::{OfferedFrame, ProducerFrame, RawFrameProducer, ReleaseFences, StreamEpoch};
 use shell_contract::hardware_buffer::BorrowedHardwareBuffer;
 use shell_contract::sync_fence::GpuWaitFence;
 use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, ThermalSourceError, ThermalStatus};
+use shell_contract::time_source::{SharedTimeSource, SystemTimeSource};
 
 /// Кадр источника: 128×96, строка RAW10 — 160 байт.
 const LAYOUT: FrameMemoryLayout = FrameMemoryLayout {
@@ -129,6 +132,11 @@ impl Drop for LiveSource {
 }
 
 impl CameraSource for LiveSource {
+    /// Живая камера идёт по настоящим часам (E94).
+    fn time(&self) -> SharedTimeSource {
+        SystemTimeSource::shared()
+    }
+
     fn describe(&self) -> SourceDescription {
         SourceDescription {
             kind: "fake_live",
@@ -183,10 +191,18 @@ pub struct StubTransport {
 }
 
 /// Команда, дошедшая до транспорта.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TransportCommand {
     Restart,
     AtEnd(EndOfMaterial),
+    Pause,
+    Resume,
+    StepStill(u32),
+    Speed(f64),
+    Unlimited,
+    FreezeTime,
+    UnfreezeTime,
+    StepFrozen,
 }
 
 impl StubTransport {
@@ -211,6 +227,42 @@ impl PlaybackTransport for StubTransport {
         self.record(TransportCommand::AtEnd(at_end));
     }
 
+    fn pause(&self) {
+        self.record(TransportCommand::Pause);
+    }
+
+    fn resume(&self) {
+        self.record(TransportCommand::Resume);
+    }
+
+    fn step_still(&self, frames: NonZeroU32) {
+        self.record(TransportCommand::StepStill(frames.get()));
+    }
+
+    fn set_pace(&self, pace: PlaybackPace) -> Result<(), PaceOutOfRange> {
+        self.record(match pace {
+            PlaybackPace::Speed(speed) => TransportCommand::Speed(speed.value()),
+            PlaybackPace::Unlimited => TransportCommand::Unlimited,
+        });
+        Ok(())
+    }
+
+    fn speed_limits(&self) -> RangeInclusive<f64> {
+        0.05..=16.0
+    }
+
+    fn freeze_time(&self) {
+        self.record(TransportCommand::FreezeTime);
+    }
+
+    fn unfreeze_time(&self) {
+        self.record(TransportCommand::UnfreezeTime);
+    }
+
+    fn step_frozen(&self) {
+        self.record(TransportCommand::StepFrozen);
+    }
+
     fn status(&self) -> PlaybackStatus {
         PlaybackStatus {
             state: PlaybackState::HoldingLastFrame,
@@ -222,6 +274,10 @@ impl PlaybackTransport for StubTransport {
             lag_ms: 4.0,
             warm_up: WarmUpState::Passed,
             at_end: EndOfMaterial::HoldLastFrame,
+            paused: false,
+            time_frozen: false,
+            pace: PlaybackPace::Speed(SpeedFactor::LIFE),
+            still_repeats: 4,
         }
     }
 }

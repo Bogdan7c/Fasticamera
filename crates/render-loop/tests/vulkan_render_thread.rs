@@ -18,6 +18,7 @@
 mod support;
 mod vulkan_support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,7 @@ fn start_gpu_rig() -> Option<GpuRig> {
     let backend = headless_backend_or_skip(&render_config)?;
     let context = backend.context().clone();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: render_config.clone(),
         backend,
         clock: vsync_clock_at_120_hz(),

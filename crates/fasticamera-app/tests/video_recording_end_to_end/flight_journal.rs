@@ -24,7 +24,6 @@ use video_contract::{
     LowSpaceWarningThreshold, Mp4MuxerBackend, PcmBitDepth, StorageDestination, VideoCodec, VideoColorProfile,
     VideoDeviceLimits, VideoFps, VideoProfileRequest, VideoResolution, VideoStopReason, resolve_video_profile,
 };
-use video_output::ClockPort;
 
 use super::audio_fakes::FakeAudioCaptureService;
 use super::audio_mov::{FakeMovVideoRecorder, generate_test_hevc};
@@ -192,7 +191,7 @@ pub(super) fn record_mov_with_pause_and_inputs(
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_audio_capture(Arc::new(FakeAudioCaptureService::new(START_NS)))
     .with_recording_journal(link.recording_journal());
@@ -410,7 +409,7 @@ pub(super) fn failing_start_rig(label: &str) -> FailingStart {
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_render_status(Arc::clone(&render) as Arc<dyn fasticamera::gpu_services::RenderStatusSource>)
     .with_recording_journal(link.recording_journal());

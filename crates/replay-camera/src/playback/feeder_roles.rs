@@ -1,7 +1,6 @@
 //! Подача не-основных ролей: тёплая камера (один кадр «поток идёт») и вторая камера (за основной по времени).
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::frame_passport::FrameCaptureDetails;
@@ -9,22 +8,24 @@ use camera_core::backend::BackendEvent;
 use raw_frame_stream::OfferedFrame;
 use scene_inputs::SceneStream;
 use shell_contract::sync_fence::GpuWaitFence;
+use shell_contract::time_source::TimeSource;
 
 use super::feeder::{Feeder, HOLD_WAIT, IDLE_WAIT, Live, duration_ns, replayed_result};
 use super::frame::ReplayFrame;
 use super::transport::lock_director;
 use crate::journal::StreamRole;
-use crate::services::boottime_now_ns;
-use crate::timeline::Leg;
+use crate::timeline::{Leg, LegKind};
 
 impl Feeder {
     /// Обмен ролей: тёплая стала основной или наоборот; эпоха у сессии та же.
     pub(super) fn switch_role(&mut self, role: StreamRole) {
         self.forget_lag();
+        self.forget_follower_due();
         self.role = role;
         self.ahead.clear();
         self.blocked_since = None;
         self.anchor = None;
+        self.last_pc_ns = None;
         self.pace.reset();
         if role == StreamRole::Primary {
             // Позицию на отрезок своей камеры уже переставил бэкенд.
@@ -58,13 +59,19 @@ impl Feeder {
             .filter(|leg| leg.scene == self.source.scene() && self.source.stream == SceneStream::Secondary);
         if let Some(leg) = primary {
             if leg.pc_end_ns.is_some() {
+                self.forget_follower_due();
                 self.control.pause(HOLD_WAIT);
                 return;
             }
-            let offset = leg.pc_start_ns - leg.scene_start_ns;
-            if self.followed_offset != Some(offset) {
-                self.follow(&leg, offset);
+            let shift_ns = leg.shift_ns();
+            // Переставляется только под новый отсчёт основной: стоп-кадр и продолжение после него позицию не двигают.
+            let new_count = leg.kind == LegKind::Running && self.followed_offset != Some(shift_ns);
+            if self.followed_offset.is_none() || new_count {
+                self.follow(&leg);
             }
+            self.followed_offset = Some(shift_ns);
+            let stands = self.stands_with_primary(&leg);
+            lock_director(&self.source.director).set_follows_still(stands);
             self.anchor = Some(leg);
         } else if self.anchor.is_none() && self.stage.primary_frame_expected() {
             // Свой отсчёт времени начинается в фазе кадров основной: дождаться первого.
@@ -75,9 +82,9 @@ impl Feeder {
     }
 
     /// Встаёт на кадр, соответствующий отрезку основной камеры.
-    fn follow(&mut self, leg: &Leg, offset: i64) {
+    fn follow(&mut self, leg: &Leg) {
         let delay = duration_ns(self.stage.config.delivery_delay);
-        let now_in_scene = leg.to_scene(boottime_now_ns() - delay);
+        let now_in_scene = leg.to_scene(self.stage.time.boottime_ns() - delay);
         let mut director = lock_director(&self.source.director);
         let index = director.playlist().first_at_or_after(now_in_scene);
         // Основная вернулась назад — у второй тоже новый виток (и новый поток).
@@ -85,7 +92,6 @@ impl Feeder {
             director.restart();
         }
         director.seek(index);
-        self.followed_offset = Some(offset);
         self.ahead.clear();
     }
 
@@ -103,7 +109,7 @@ impl Feeder {
             self.control.pause(self.stage.config.wait_step);
             return;
         };
-        let pc_ns = boottime_now_ns();
+        let pc_ns = self.stage.time.boottime_ns();
         let epoch = self.epoch();
         self.producer.offer_frame(
             epoch,
@@ -112,11 +118,11 @@ impl Feeder {
                 acquire_fence: GpuWaitFence::already_signaled(),
                 frame: Box::new(ReplayFrame::new(buffer, self.stage.reaper.clone())),
             },
-            Instant::now(),
+            self.stage.time.instant(),
         );
         if let (Some(result), Some(color)) = (replayed_result(frame, pc_ns, None), frame.color) {
             self.producer
-                .offer_capture_result(epoch, FrameCaptureDetails { result, color }, Instant::now());
+                .offer_capture_result(epoch, FrameCaptureDetails { result, color }, self.stage.time.instant());
         }
         self.announced = true;
         self.stage.events.deliver(BackendEvent::StandbyStreaming {

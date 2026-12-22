@@ -116,19 +116,21 @@ pub struct VideoStillRequest {
     pub format: VideoStillFormat,
     /// Одноразовый ответ после завершения асинхронной GPU-работы и чтения/показа (или отказ с причиной).
     pub responder: StillResponder,
-    /// Когда приложение создало запрос. Срок ответа рендера считается ОТ ЭТОГО момента, а не от начала GPU-работы:
+    /// Когда приложение создало запрос (момент часов порта, `TimeSource::instant`). Срок ответа рендера считается ОТ
+    /// ЭТОГО момента, а не от начала GPU-работы:
     /// приложение ждёт со своего «сейчас», и время, которое команда пролежала в ящике занятого потока рендера, —
     /// такая же часть ожидания (иначе рендер «успевал бы» по своим часам, а приложение уже сказало «таймаут»).
     requested_at: Instant,
 }
 
 impl VideoStillRequest {
-    /// Новый запрос: часы срока ответа стартуют сейчас.
-    pub fn new(format: VideoStillFormat, responder: StillResponder) -> Self {
+    /// Новый запрос. `requested_at` — «сейчас» по тем же часам порта, что у потока рендера: сам запрос часов не
+    /// читает, потому что живёт на потоке приложения и своих часов не имеет.
+    pub fn new(format: VideoStillFormat, responder: StillResponder, requested_at: Instant) -> Self {
         Self {
             format,
             responder,
-            requested_at: Instant::now(),
+            requested_at,
         }
     }
 
@@ -136,7 +138,10 @@ impl VideoStillRequest {
     /// диагностики, которым нужен запрос с известным возрастом без реального ожидания.
     #[must_use]
     pub fn aged_by(mut self, already_waited: Duration) -> Self {
-        self.requested_at = Instant::now().checked_sub(already_waited).unwrap_or(self.requested_at);
+        self.requested_at = self
+            .requested_at
+            .checked_sub(already_waited)
+            .unwrap_or(self.requested_at);
         self
     }
 

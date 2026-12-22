@@ -10,6 +10,7 @@
     reason = "стенд тестов: падение — сигнал о провале"
 )]
 
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -607,7 +608,7 @@ impl Rig {
         let steps_now = if self.simulated_video_clock {
             frame_timing.target.expected_present
         } else {
-            render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы читаются")
+            SystemTimeSource.monotonic().expect("часы читаются")
         };
         self.backend.run_video_steps(steps_now);
         assert_presented_or_skipped(self.backend.render_and_present(frame_timing));

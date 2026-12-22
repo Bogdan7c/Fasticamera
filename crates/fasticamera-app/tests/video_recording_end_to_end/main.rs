@@ -85,9 +85,9 @@ use video_contract::{
     VideoColorProfile, VideoDeviceLimits, VideoFps, VideoProfileRequest, VideoResolution, VideoStopReason,
     resolve_video_profile,
 };
-use video_output::ClockPort;
 
 use fakes::{FakeClock, FakeRender, FakeShellPlatform, FakeStillPlatform, RecordingPlatformBridge};
+use shell_contract::time_source::SystemTimeSource;
 
 #[test]
 fn full_recording_lifecycle_pause_still_sound_and_haptics_ordering() {
@@ -102,7 +102,7 @@ fn full_recording_lifecycle_pause_still_sound_and_haptics_ordering() {
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_still_services(VideoStillPlatformServices {
         media_store: Arc::clone(&still_platform) as Arc<_>,
@@ -344,6 +344,7 @@ fn event_router_paused_signals_lifecycle_interrupt_for_autosave() {
         look: None,
         settings: None,
         scene_recording: None,
+        time: SystemTimeSource::shared(),
     });
     router.set_video_interrupt(Some(interrupt.clone()));
 
@@ -380,7 +381,7 @@ fn launch_latency_budgets_reach_the_frame_pool_and_the_render_stabilizer_of_a_re
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_video_pool_demand_control(Arc::clone(&pool_demand) as Arc<_>)
     .with_video_pool_plan(pool_plan);
@@ -456,7 +457,7 @@ fn stabilization_wiring_sets_the_mode_look_ahead_passes_attach_config_and_restor
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_video_pool_demand_control(Arc::clone(&pool_demand) as Arc<_>)
     .with_ois_mode(OisCompensationMode::HybridWithOis);
@@ -563,7 +564,7 @@ fn one_shot_recording_switches_three_a_profile_to_video_and_restores_it_on_stop_
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     )
     .with_camera(camera.clone())
     .with_render_status(Arc::clone(&render) as Arc<dyn RenderStatusSource>);

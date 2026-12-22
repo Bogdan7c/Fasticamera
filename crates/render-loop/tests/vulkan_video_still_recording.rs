@@ -34,7 +34,10 @@ use render_loop::viewfinder::{
     VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeTargetExtent,
     VideoStillAnswer, VideoStillFormat, VideoStillKind, VideoStillPixels, VideoStillRequest,
 };
+use shell_contract::clock::BoottimeNanos;
 use shell_contract::clock::MonotonicNanos;
+use shell_contract::time_source::TimeSource;
+use shell_contract::time_source::fake::ManualTimeSource;
 use support::{Journal, fake_surface};
 use video_contract::VideoFps;
 use video_path_rig::{START_AT_ANY_FRAME, arm, arm_spec, attach_encoder_command, stop_and_disarm};
@@ -78,6 +81,12 @@ enum Wakes {
 /// Бэкенд в записи после паузы и возобновления: взвод, кодер, 2 кадра, пауза на 3 кадра, возобновление, 2 кадра.
 fn recording_after_pause_and_resume(chain_mode: VideoProbeChainMode) -> Option<(ViewfinderBench, Arc<Journal>)> {
     let mut bench = ViewfinderBench::start(&bench_config(), neutral_gray(), BENCH_FRAMES)?;
+    let journal = record_with_pause_and_resume(&mut bench, chain_mode);
+    Some((bench, journal))
+}
+
+/// Тот же ход на готовом стенде (например, с подменёнными часами порта).
+fn record_with_pause_and_resume(bench: &mut ViewfinderBench, chain_mode: VideoProbeChainMode) -> Arc<Journal> {
     let journal = Arc::new(Journal::default());
     let spec = spec(chain_mode);
     arm(&mut bench.backend, spec);
@@ -108,7 +117,7 @@ fn recording_after_pause_and_resume(chain_mode: VideoProbeChainMode) -> Option<(
     );
     bench.show_next_frame();
     bench.show_next_frame();
-    Some((bench, journal))
+    journal
 }
 
 /// Отправляет запрос видеофото и возвращает получателя ответа.
@@ -126,7 +135,8 @@ fn request_still_created_ago(
     waited_already: Duration,
 ) -> (VideoProbeCommandOutcome, Receiver<VideoStillAnswer>) {
     let (sender, receiver) = sync_channel(1);
-    let request = VideoStillRequest::new(format, StillResponder::new(sender)).aged_by(waited_already);
+    let request =
+        VideoStillRequest::new(format, StillResponder::new(sender), std::time::Instant::now()).aged_by(waited_already);
     let outcome = bench
         .backend
         .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(request));
@@ -489,5 +499,40 @@ fn disarm_with_a_heif_still_on_the_worker_tail_answers_the_app_and_destroys_noth
             "отказ осознанный и называет причину: {reason}"
         );
     }
+    bench.finish();
+}
+
+/// Срок ответа видеофото считается по часам порта: запрос, пролежавший в очереди дольше срока ПО ПОРТУ, получает
+/// отказ, а свежий на стоящих часах принимается и отвечает кадром.
+#[test]
+fn the_reply_deadline_of_a_video_still_runs_on_port_time() {
+    let Some(mut bench) = ViewfinderBench::start(&bench_config(), neutral_gray(), BENCH_FRAMES) else {
+        return;
+    };
+    let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(0), BoottimeNanos::from_nanos(0));
+    bench.reattach_with_time(time.clone());
+    let _journal = record_with_pause_and_resume(&mut bench, VideoProbeChainMode::UnifiedVideoIsp);
+    let send = |bench: &mut ViewfinderBench, requested_at| {
+        let (sender, receiver) = sync_channel(1);
+        let request = VideoStillRequest::new(VideoStillFormat::Jpeg, StillResponder::new(sender), requested_at);
+        let outcome = bench
+            .backend
+            .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(request));
+        (outcome, receiver)
+    };
+
+    let requested_at = time.instant();
+    time.advance(VIDEO_STILL_REPLY_DEADLINE);
+    let (outcome, receiver) = send(&mut bench, requested_at);
+    assert!(
+        matches!(outcome, VideoProbeCommandOutcome::Rejected { .. }),
+        "{outcome:?}"
+    );
+    assert!(receiver.try_recv().expect("отказ отвечен сразу").is_err());
+
+    let (outcome, receiver) = send(&mut bench, time.instant());
+    assert_eq!(outcome, VideoProbeCommandOutcome::Applied);
+    let answer = wait_for_answer(&mut bench, &receiver, Wakes::PresentWithNewFrames).expect("ответ есть");
+    assert!(answer.is_ok(), "на стоящих часах срок не истёк: {answer:?}");
     bench.finish();
 }

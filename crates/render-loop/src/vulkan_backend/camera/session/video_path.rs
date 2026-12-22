@@ -3,6 +3,8 @@
 //! Шаги видео (кадр камеры → свой сабмит) — в `video_steps.rs`; здесь только переходы фаз и их побочные
 //! действия: видеоцепочка, стабилизатор, политика видоискателя `EveryFrame`, гироскоп, `View Assist`.
 
+use std::sync::Arc;
+
 use ash::vk;
 use camera_contract::frame_passport::RawFramePassport;
 use frame_journal::record::FrameLostReason;
@@ -318,7 +320,7 @@ impl CameraSession {
         let start_report = feed.start_report();
         let path_timing = std::sync::Arc::clone(self.viewfinder.path_timing());
         if let Some(armed) = self.video_path.armed_mut() {
-            armed.encoder = Some(EncoderSession::new(sink, feed).with_timing(path_timing));
+            armed.encoder = Some(EncoderSession::new(sink, feed, Arc::clone(&self.time)).with_timing(path_timing));
             // Заморозка атомарна с подключением: ни одного кадра файла с «верхом», отличным от `file_orientation`.
             armed.freeze_orientation_for_recording(file_orientation, &mut self.viewfinder);
         }
@@ -467,9 +469,9 @@ impl CameraSession {
         // Приём запроса (выбор кадра, подготовка цели, постановка чтения на GPU) тоже стоит на потоке рендера:
         // он идёт в тот же замер, что и опрос фото, чтобы наихудшая стоимость фото на потоке была видна в сводке.
         let started = std::time::Instant::now();
-        let outcome = self
-            .video_path
-            .capture_video_still(&self.context, pipelines, &self.gpu_done, request);
+        let outcome =
+            self.video_path
+                .capture_video_still(&self.context, &self.time, pipelines, &self.gpu_done, request);
         self.viewfinder.path_timing().record_poll_still(started.elapsed());
         outcome
     }

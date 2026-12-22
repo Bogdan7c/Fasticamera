@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::clock::boottime_ns;
+use crate::clock::JournalClock;
 use crate::config::{ConfigError, JournalConfig};
 use crate::directory::JournalDirectory;
 use crate::layer::{JournalDesired, WarpGridDetail};
@@ -90,6 +90,17 @@ impl JournalService {
         self
     }
 
+    /// Задаёт часы меток: все `t` записей (включая события самого журнала), `started_ns` заголовка, возраст
+    /// предыстории и конец записи [`RecordingJournalEnd::now`]. Не вызвана — настоящие часы `CLOCK_BOOTTIME`.
+    ///
+    /// Настоящими остаются темп потока записи (вычерпывание, сброс на диск), срок ответа на команду и настенная дата
+    /// `started_unix_ms`. Часы действуют и на приёмники, розданные до вызова.
+    #[must_use]
+    pub fn with_clock(self, clock: Arc<dyn JournalClock>) -> Self {
+        self.shared.set_clock(clock);
+        self
+    }
+
     /// Приёмник для систем. Можно раздать до включения журнала: он оживёт, когда журнал включат.
     pub fn sink(&self) -> JournalSink {
         JournalSink::connected(Arc::clone(&self.shared))
@@ -140,7 +151,7 @@ impl JournalService {
             layers: state.applied.layers,
             summary_grid: state.applied.summary_grid,
             warp_grid: state.applied.warp_grid,
-            started_ns: boottime_ns(),
+            started_ns: self.shared.now_ns(),
             started_unix_ms: unix_now_ms(),
             reply,
         };
@@ -167,11 +178,13 @@ impl JournalService {
 
     /// Заканчивает журнал записи: поток дочерпывает очередь, пишет итог и закрывает файл.
     pub fn end_recording(&self, end: RecordingJournalEnd) -> EndOutcome {
+        // Момент конца фиксируется до замка: ожидание замка не должно удлинять запись.
+        let ended_ns = end.resolve(|| self.shared.now_ns());
         let mut state = self.lock_state();
         if state.recording_path.is_none() {
             return EndOutcome::NotRecording;
         }
-        let outcome = self.finish_recording(&state, end);
+        let outcome = self.finish_recording(&state, ended_ns);
         // Что бы ни ответил поток, запись для службы закончена; отложенное желание вступает в силу.
         state.recording_path = None;
         if let Some(deferred) = state.deferred.take() {
@@ -200,15 +213,12 @@ impl JournalService {
         self.shared.push(QueuedRecord::journal_event(event));
     }
 
-    fn finish_recording(&self, state: &ServiceState, end: RecordingJournalEnd) -> EndOutcome {
+    fn finish_recording(&self, state: &ServiceState, ended_ns: u64) -> EndOutcome {
         let Some(writer) = state.writer.as_ref() else {
             return EndOutcome::Failed(JournalFailure::WriterUnavailable);
         };
         let (reply, answer) = mpsc::sync_channel(1);
-        if let Err(failure) = writer.send(Command::End(EndRequest {
-            ended_ns: end.ended_ns(),
-            reply,
-        })) {
+        if let Err(failure) = writer.send(Command::End(EndRequest { ended_ns, reply })) {
             return EndOutcome::Failed(failure);
         }
         match wait_for_answer(&answer, &self.config) {

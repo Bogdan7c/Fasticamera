@@ -12,6 +12,7 @@
 )]
 #![allow(dead_code, reason = "каждый тестовый файл использует свою часть помощников")]
 
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -353,8 +354,7 @@ fn step_then_present(
     backend: &mut render_loop::vulkan_backend::VulkanDisplayBackend,
     frame_timing: render_loop::backend::FrameTiming,
 ) -> render_loop::backend::PresentOutcome {
-    let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer)
-        .expect("монотонные часы читаются");
+    let now = SystemTimeSource.monotonic().expect("монотонные часы читаются");
     backend.run_video_steps(now);
     backend.render_and_present(frame_timing)
 }

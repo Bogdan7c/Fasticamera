@@ -13,6 +13,7 @@
 
 mod support;
 mod video_path_rig;
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
@@ -21,7 +22,6 @@ use std::time::Duration;
 
 use render_loop::backend::{DisplayBackend, FrameTiming, PresentTarget};
 use render_loop::config::{DisplayColorConfig, RenderLoopConfig, ViewfinderConfig, WhiteBalanceConfig};
-use render_loop::thread::{MonotonicTimer, SystemMonotonicTimer};
 use render_loop::viewfinder::{
     RecordBoundary, VideoArmSpec, VideoPathPhase, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand,
     VideoProbeCommandOutcome, VideoProbeTargetExtent,
@@ -62,7 +62,7 @@ fn spec_60() -> VideoArmSpec {
 
 /// Реальное монотонное «сейчас» (те же часы, что у потока рендера).
 fn real_now() -> MonotonicNanos {
-    SystemMonotonicTimer.now().expect("монотонные часы читаются")
+    SystemTimeSource.monotonic().expect("монотонные часы читаются")
 }
 
 /// Тик показа с заданным `expected_present`.

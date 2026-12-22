@@ -383,10 +383,15 @@ fn two_cameras_recorded_together_play_in_pairs() {
     wait_for("конец сцены", || {
         main.extend(take(&main_view));
         second.extend(take(&second_view));
-        (main.len() == 32 && transport.status().state == PlaybackState::HoldingLastFrame).then_some(())
+        // Конец без повтора — стоп-кадр обеих камер: кадры идут и после тридцать второго.
+        (main.len() >= 40 && transport.status().state == PlaybackState::HoldingLastFrame).then_some(())
     });
-    std::thread::sleep(Duration::from_millis(100));
-    second.extend(std::iter::from_fn(|| take(&second_view)));
+    let until = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < until {
+        main.extend(take(&main_view));
+        second.extend(take(&second_view));
+        std::thread::sleep(Duration::from_micros(500));
+    }
 
     assert!(second.len() >= 24, "вторых кадров {}", second.len());
     let half_period = 16_666_667 / 2;

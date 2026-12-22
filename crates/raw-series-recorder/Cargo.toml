@@ -23,6 +23,7 @@ libc.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+shell-contract = { workspace = true, features = ["fake-time"] }
 camera-contract = { workspace = true, features = ["fixtures"] }
 
 [lints]

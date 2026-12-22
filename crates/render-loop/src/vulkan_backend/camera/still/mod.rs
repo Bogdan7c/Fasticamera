@@ -81,11 +81,12 @@ mod engine_tests;
 mod engine_thumbnail_tests;
 #[cfg(test)]
 mod fake_gpu;
+// Паспорт и поток кадров тестов нужны и соседям (спаривание второй камеры по часам порта).
 #[cfg(test)]
-mod test_support;
+pub(super) mod test_support;
 
 pub use self::diagnostics::StillDiagnostics;
-pub use self::engine::{GpuMaker, StillEngine, SystemStillClock};
+pub use self::engine::{GpuMaker, PortStillClock, StillEngine};
 pub use self::feed::{FrameStillParams, ShownNow, StillFeed, StillFeedRecorder};
 pub use self::vulkan_gpu::{VulkanStillGpu, VulkanStillSettings};
 

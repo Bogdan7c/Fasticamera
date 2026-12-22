@@ -14,8 +14,7 @@ use std::time::Duration;
 
 use camera_source::{SourceEvent, SourceEventListener};
 use raw_series::scene::SensorKind;
-use replay_camera::services::boottime_now_ns;
-use services_support::{Events, Stand, sleep_until, stand};
+use services_support::{Events, Stand, stand};
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::GravityReading;
 use shell_contract::motion::{GyroRequest, GyroSample, GyroSubscription, SensorRate};
@@ -77,7 +76,7 @@ fn three_laps_give_recorded_values_at_translated_times_in_ascending_order() {
     let mut laps = Vec::new();
     for _ in 0..3 {
         let leg = stand.begin_leg();
-        sleep_until(leg.pc_start_ns + LAP_NS);
+        stand.sleep_until(leg.pc_start_ns + LAP_NS);
         stand.timeline.end_leg(leg.id, leg.pc_start_ns + LAP_NS);
         laps.push(leg);
     }
@@ -138,7 +137,7 @@ fn gyro_covers_each_frame_window_by_the_time_the_frame_is_delivered() {
     for frame in 0..29 {
         let scene_ns = stand.first_frame_ns + frame * frame_ns;
         // Момент подачи кадра: его метка плюс задержка доставки 40 мс.
-        sleep_until(leg.to_pc(scene_ns) + 40 * MS);
+        stand.sleep_until(leg.to_pc(scene_ns) + 40 * MS);
         let samples = received(&gyro);
         for (wanted, _) in recorded
             .iter()
@@ -160,10 +159,10 @@ fn a_subscription_opened_midway_starts_from_the_current_place() {
     let motion = stand.services().motion.expect("движение");
     let early = motion.start_gyro(request()).expect("первая подписка");
     let leg = stand.begin_leg();
-    sleep_until(leg.pc_start_ns + 200 * MS);
-    let joined_at = boottime_now_ns();
+    stand.sleep_until(leg.pc_start_ns + 200 * MS);
+    let joined_at = stand.time.boottime_ns();
     let late = motion.start_gyro(request()).expect("вторая подписка");
-    sleep_until(leg.pc_start_ns + 350 * MS);
+    stand.sleep_until(leg.pc_start_ns + 350 * MS);
     let late_samples = received(&late);
     let first = late_samples
         .first()
@@ -193,7 +192,7 @@ fn dropping_a_subscription_stops_its_stream() {
         .expect("гироскоп");
     let ring = Arc::clone(gyro.ring());
     let leg = stand.begin_leg();
-    sleep_until(leg.pc_start_ns + 100 * MS);
+    stand.sleep_until(leg.pc_start_ns + 100 * MS);
     drop(gyro);
     let stored = ring.stats().stored;
     assert!(stored > 0);
@@ -212,7 +211,7 @@ fn gravity_is_shared_and_carries_recorded_vectors() {
         "один ящик на всех, как на телефоне"
     );
     let leg = stand.begin_leg();
-    sleep_until(leg.pc_start_ns + 150 * MS);
+    stand.sleep_until(leg.pc_start_ns + 150 * MS);
     let GravityReading::Latest { sample, .. } = first.slot().read() else {
         panic!("гравитация не пришла");
     };
@@ -221,7 +220,7 @@ fn gravity_is_shared_and_carries_recorded_vectors() {
         .iter()
         .find(|(ns, _)| leg.to_pc(*ns) == sample.time.as_nanos())
         .expect("показание из сцены");
-    assert!(leg.to_pc(*scene_ns) <= boottime_now_ns());
+    assert!(leg.to_pc(*scene_ns) <= stand.time.boottime_ns());
     assert_eq!(
         [sample.vector.x, sample.vector.y, sample.vector.z].map(f32::to_bits),
         *values
@@ -242,7 +241,7 @@ fn upright_accelerometer_of_the_scene_reports_portrait_once() {
         .replay
         .start_events(Arc::clone(&events) as Arc<dyn SourceEventListener>);
     let leg = stand.begin_leg();
-    sleep_until(leg.pc_start_ns + 450 * MS);
+    stand.sleep_until(leg.pc_start_ns + 450 * MS);
     let orientations: Vec<_> = events
         .0
         .lock()

@@ -25,6 +25,7 @@ mod video_path_rig;
 mod viewfinder_rig;
 mod vulkan_support;
 
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -138,7 +139,7 @@ impl ArmedBench {
     /// Один проход «потока»: шаги видео и кадр экрана. Возвращает, сколько он занял.
     fn pass(&mut self) -> Duration {
         let started = Instant::now();
-        let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
+        let now = SystemTimeSource.monotonic().expect("часы");
         self.bench.backend.run_video_steps(now);
         let _ = self.bench.backend.render_and_present(timing(self.frame_index));
         self.frame_index += 1;
@@ -416,7 +417,7 @@ fn a_finished_video_step_wakes_the_thread_by_event_and_the_frame_reaches_the_enc
         let wakes_before = target.0.load(Ordering::SeqCst);
         armed.offer_next_frame();
         // Только шаги видео: ни тика экрана, ни следующего кадра камеры. Шаг уходит на GPU.
-        let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
+        let now = SystemTimeSource.monotonic().expect("часы");
         armed.bench.backend.run_video_steps(now);
         // Событие «GPU закончил» приходит само.
         let waited = Instant::now();
@@ -430,7 +431,7 @@ fn a_finished_video_step_wakes_the_thread_by_event_and_the_frame_reaches_the_enc
             "раунд {round}: завершение шага не разбудило поток событием «GPU закончил»"
         );
         // На первом же пробуждении после события кадр уходит кодеру.
-        let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
+        let now = SystemTimeSource.monotonic().expect("часы");
         armed.bench.backend.run_video_steps(now);
         assert_eq!(
             armed.presented().len(),
@@ -452,7 +453,7 @@ fn the_thread_polls_gpu_completion_only_when_no_wake_handle_exists_and_the_statu
     let mut burner = GpuBurner::new(polled.bench.backend.context());
     burner.hold_gpu_for(Duration::from_millis(200));
     polled.offer_next_frame();
-    let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
+    let now = SystemTimeSource.monotonic().expect("часы");
     polled.bench.backend.run_video_steps(now);
     assert_eq!(
         polled.bench.backend.video_gpu_watch(),
@@ -473,7 +474,7 @@ fn the_thread_polls_gpu_completion_only_when_no_wake_handle_exists_and_the_statu
     let mut burner = GpuBurner::new(evented.bench.backend.context());
     burner.hold_gpu_for(Duration::from_millis(200));
     evented.offer_next_frame();
-    let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
+    let now = SystemTimeSource.monotonic().expect("часы");
     evented.bench.backend.run_video_steps(now);
     assert_eq!(
         evented.bench.backend.video_gpu_watch(),
@@ -525,7 +526,7 @@ fn settle_until_nothing_in_flight(armed: &mut ArmedBench) {
     while armed.bench.backend.video_gpu_watch() != VideoGpuWatch::NothingInFlight
         && started.elapsed() < Duration::from_secs(5)
     {
-        let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
+        let now = SystemTimeSource.monotonic().expect("часы");
         armed.bench.backend.run_video_steps(now);
         std::thread::sleep(Duration::from_millis(1));
     }

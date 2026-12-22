@@ -17,6 +17,7 @@ use fasticamera::app_assembly::{AppLaunch, PerformanceHintSupport, PlatformParts
 use fasticamera::app_directory::AppDirectory;
 use fasticamera::flight_recorder::{FlightRecorder, RecorderIdentity, SimulatorRun};
 use shell_contract::event_queue::{ShellQueueConfig, shell_event_channel};
+use shell_contract::time_source::SystemTimeSource;
 
 use super::agent_hooks::AgentHooks;
 use super::camera::{DesktopCameraFeed, DesktopCameraPlatform};
@@ -29,8 +30,6 @@ use super::scenarios::{DesktopScenarioOutput, ScenarioRecord, ScenarioRunner, Sh
 use super::shell::DesktopShellPlatform;
 use super::source_events::DesktopSourceEvents;
 use super::source_settings::{SourceProfile, SourceSettingsError, prepare_source_profile};
-use super::system_clock::SystemMonotonicClock;
-use crate::clock::MonotonicClock;
 use crate::event_link::EventLink;
 use crate::run_journal::{JournalError, RunJournal, StubOutcome, StubService};
 use crate::screen_profile::{PhoneScreenProfile, ScreenProfileError};
@@ -225,9 +224,12 @@ pub fn launch_desktop_app_in(
     run_dir: PathBuf,
 ) -> Result<DesktopApp, DesktopLaunchError> {
     let directories = DesktopDirectories::prepare(&options.data_root)?;
-    let clock: Arc<dyn MonotonicClock> = Arc::new(SystemMonotonicClock::default());
-    let journal = RunJournal::open(&run_dir, Arc::clone(&clock))?;
     let source = options.source.clone();
+    // Часы приложения — часы источника (на них стоят метки его кадров и датчиков); без источника — настоящие.
+    let time = source
+        .as_ref()
+        .map_or_else(SystemTimeSource::shared, |source| source.time());
+    let journal = RunJournal::open(&run_dir, Arc::clone(&time))?;
     let notices = source.as_ref().map(|source| source.notices()).unwrap_or_default();
     let mut profile = source_profile(options, &directories, source.as_deref(), &journal)?;
     // Перематываемый источник — запись: её экспозиция уже в кадрах.
@@ -265,7 +267,7 @@ pub fn launch_desktop_app_in(
             refresh_rate: options.refresh_rate,
             mode: vsync_mode(options.surface),
         },
-        Arc::clone(&clock),
+        Arc::clone(&time),
     ));
     let (text_input, text_tool) = text_input_channel(journal.clone(), events.clone());
     let services = source.as_ref().map(|source| source.services()).unwrap_or_default();
@@ -289,12 +291,15 @@ pub fn launch_desktop_app_in(
             video_recorder,
             source_services: services,
             notices: notices.clone(),
+            time: Arc::clone(&time),
         }),
         display: Box::new(display),
         camera: Box::new(DesktopCameraPlatform::new(journal.clone(), camera_feed)),
         performance_hints: PerformanceHintSupport::Platform(Arc::new(DesktopPerformanceHints::new(journal.clone()))),
         // Строки сценариев — в журнал процесса (на ПК подписчик пишет в stderr) и агенту.
         scenario_output: Box::new(DesktopScenarioOutput::new(Arc::clone(&scenario_record))),
+        // Те же часы — движку, рендеру, потоку кадров, записи и «чёрному ящику».
+        time: Arc::clone(&time),
     };
     let app = assemble_app(
         AppLaunch {
@@ -318,7 +323,7 @@ pub fn launch_desktop_app_in(
     let control = Arc::new(DesktopControl::new(ControlParts {
         events,
         profile: screen,
-        clock,
+        time,
         permission,
         snapshots,
         text_answers: text_tool.answers,

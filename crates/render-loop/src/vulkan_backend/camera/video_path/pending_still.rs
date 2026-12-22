@@ -119,7 +119,7 @@ mod tests {
 
     fn request(age: Duration) -> VideoStillRequest {
         let (sender, _receiver) = std::sync::mpsc::sync_channel(1);
-        VideoStillRequest::new(VideoStillFormat::Jpeg, StillResponder::new(sender)).aged_by(age)
+        VideoStillRequest::new(VideoStillFormat::Jpeg, StillResponder::new(sender), Instant::now()).aged_by(age)
     }
 
     #[test]

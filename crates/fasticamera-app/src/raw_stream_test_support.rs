@@ -16,7 +16,7 @@ use render_loop::camera_diagnostics::{CameraStreamDiagnostics, PresentedCameraFr
 use shell_contract::clock::MonotonicNanos;
 
 use crate::camera_test_support::{FakeCameraRig, FrameFeeder};
-use crate::clock_offset::{ClockOffsetSource, SystemClocks};
+use crate::clock_offset::{ClockOffsetSource, PortClocks};
 use crate::gpu_test_support::FakeRenderStatus;
 
 /// Интервал между кадрами сенсора в тестах, нс (60 к/с).
@@ -107,7 +107,7 @@ impl StreamPump {
         let join = thread::spawn(move || {
             let mut frame_index: u64 = 0;
             // Метки сенсора синтетические: точка отсчёта — «сейчас» по BOOTTIME.
-            let offset = SystemClocks.sample_offset();
+            let offset = PortClocks::system().sample_offset();
             let base_boottime = offset
                 .as_ref()
                 .map(|offset| offset.monotonic_to_boottime(MonotonicNanos::from_nanos(0)).as_nanos())
@@ -178,7 +178,7 @@ fn show_frame(render: &FakeRenderStatus, frame_index: u64, base_boottime: i64, c
     let sensor_nanos = base_boottime.saturating_add(index.saturating_mul(interval));
     // Момент показа в часах MONOTONIC: от метки сенсора + задержка, через то же смещение, что читает сценарий.
     let present_monotonic = if clocks_ok {
-        let offset = SystemClocks.sample_offset().ok();
+        let offset = PortClocks::system().sample_offset().ok();
         offset.map_or(0, |offset| {
             let zero = offset.monotonic_to_boottime(MonotonicNanos::from_nanos(0)).as_nanos();
             sensor_nanos - zero + SIMULATED_LATENCY_MS * 1_000_000

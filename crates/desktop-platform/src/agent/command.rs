@@ -20,14 +20,22 @@
 //! playback                      где воспроизведение материала
 //! restart                       играть материал сначала
 //! repeat on|off                 повторять ли материал в конце
+//! pause                         стоп-кадр: кадр материала повторяется, камера и приложение живут
+//! resume                        продолжить материал со следующего кадра
+//! step [N]                      сдвинуть стоп-кадр на N кадров вперёд (по умолчанию 1)
+//! speed X|max                   темп: X — во сколько раз быстрее жизни, max — предельный
+//! freeze                        остановить часы приложения совсем: кадры не подаются, сроки не истекают
+//! unfreeze                      пустить часы дальше
+//! step-exact                    на стоящих часах подать ровно один кадр, перенеся часы к его сроку
 //! scenario ИМЯ                  сценарий приложения: ответ — итог и стадии
-//! wait MS                       пауза
+//! wait MS                       настоящая пауза (часы приложения тут ни при чём)
 //! quit                          закончить сеанс агента
 //! ```
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
-use camera_source::EndOfMaterial;
+use camera_source::{EndOfMaterial, PlaybackPace, SpeedFactor};
 use shell_contract::orientation::DeviceOrientation;
 use shell_contract::touch::SurfacePoint;
 
@@ -92,9 +100,23 @@ pub enum AgentCommand {
     Restart,
     /// Что делать в конце материала.
     Repeat(EndOfMaterial),
+    /// Стоп-кадр.
+    Pause,
+    /// Продолжить после стоп-кадра.
+    Resume,
+    /// Сдвинуть стоп-кадр на столько кадров вперёд.
+    StepStill(NonZeroU32),
+    /// Темп воспроизведения.
+    Speed(PlaybackPace),
+    /// Остановить часы.
+    FreezeTime,
+    /// Пустить часы.
+    UnfreezeTime,
+    /// Точный шаг на стоящих часах.
+    StepExact,
     /// Наблюдающий сценарий приложения по имени.
     Scenario(String),
-    /// Пауза.
+    /// Настоящая пауза.
     Wait(Duration),
     /// Конец сеанса.
     Quit,
@@ -218,6 +240,16 @@ impl AgentCommand {
                     other => Err(argument("repeat", other, "ждём on или off")),
                 }
             }
+            "pause" => no_args("pause", &args).map(|()| Self::Pause),
+            "resume" => no_args("resume", &args).map(|()| Self::Resume),
+            "step" => Ok(Self::StepStill(step_count(&args)?)),
+            "speed" => {
+                let [pace] = exact::<1>("speed", "speed X|max", &args)?;
+                parse_pace(pace).map(Self::Speed)
+            }
+            "freeze" => no_args("freeze", &args).map(|()| Self::FreezeTime),
+            "unfreeze" => no_args("unfreeze", &args).map(|()| Self::UnfreezeTime),
+            "step-exact" => no_args("step-exact", &args).map(|()| Self::StepExact),
             "scenario" => {
                 let [name] = exact::<1>("scenario", "scenario ИМЯ", &args)?;
                 Ok(Self::Scenario(name.to_owned()))
@@ -229,6 +261,33 @@ impl AgentCommand {
             "quit" => no_args("quit", &args).map(|()| Self::Quit),
             other => Err(CommandParseError::Unknown(other.to_owned())),
         }
+    }
+}
+
+/// Темп словами команды и флага запуска: множитель (`0.25`, `4`) или `max` — предельный. Пределы множителя
+/// проверяет источник: у каждого они свои.
+pub fn parse_pace(text: &str) -> Result<PlaybackPace, CommandParseError> {
+    if text == "max" {
+        return Ok(PlaybackPace::Unlimited);
+    }
+    text.parse::<f64>()
+        .ok()
+        .and_then(|factor| SpeedFactor::new(factor).ok())
+        .map(PlaybackPace::Speed)
+        .ok_or_else(|| argument("speed", text, "ждём число больше нуля или max"))
+}
+
+/// Число кадров шага: без аргумента — один.
+fn step_count(args: &[&str]) -> Result<NonZeroU32, CommandParseError> {
+    match args {
+        [] => Ok(NonZeroU32::MIN),
+        [frames] => frames
+            .parse::<NonZeroU32>()
+            .map_err(|_| argument("step", frames, "ждём целое число кадров от 1")),
+        _ => Err(CommandParseError::Usage {
+            command: "step",
+            usage: "step [N]",
+        }),
     }
 }
 

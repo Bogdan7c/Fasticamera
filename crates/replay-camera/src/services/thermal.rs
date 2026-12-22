@@ -7,15 +7,14 @@ use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, 
 
 use super::Context;
 use super::library::ThermalTrack;
-use super::worker::{Worker, boottime_now_ns};
+use super::worker::Worker;
 
 /// Нагрев «сейчас»: дорожка и число уже случившихся смен. До начала показа — начало первой сцены.
 fn reading(context: &Context) -> Option<(&ThermalTrack, ThermalStatus, usize)> {
     if let Some((leg, scene)) = context.current() {
         let track = scene.thermal.as_ref()?;
-        let until = leg
-            .pc_end_ns
-            .map_or_else(boottime_now_ns, |end| end.min(boottime_now_ns()));
+        let now = context.time.boottime_ns();
+        let until = leg.pc_end_ns.map_or(now, |end| end.min(now));
         let (status, passed) = track.status_at(leg.to_scene(until));
         return Some((track, status, passed));
     }

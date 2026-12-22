@@ -3,6 +3,9 @@
 //! Оси и единицы — те же, что записал телефон (`SensorEvent` Android); метка — `leg.to_pc` записанной. Гравитация,
 //! как на телефоне, общая: все подписки смотрят в один ящик, и поздняя видит его историю. Гироскоп у каждой подписки
 //! свой (телефон вторую подписку отвергает; здесь она разрешена и получает отсчёты с места подключения).
+//!
+//! На стоп-кадре отсчёты продолжают идти в записанном темпе от «телефона на штативе»: гироскоп — нули, гравитация —
+//! значение в момент стоящего кадра.
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -10,13 +13,15 @@ use camera_source::NoticeKind;
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::{GravitySample, GravitySlot, GravitySource, GravitySubscription};
 use shell_contract::motion::{
-    GyroRequest, GyroSample, GyroSubscription, MotionRing, MotionSource, OrientationSubscription, SensorSourceError,
+    AngularVelocity, GyroRequest, GyroSample, GyroSubscription, MotionRing, MotionSource, OrientationSubscription,
+    SensorSourceError,
 };
 
-use super::cursor::{Stamped, TrackCursor};
+use super::cursor::{Stamped, TrackCursor, typical_period_ns, value_at};
 use super::library::SceneTracks;
-use super::worker::{Worker, boottime_now_ns};
+use super::worker::{SensorPump, Worker};
 use super::{Context, orientation};
+use crate::timeline::LegKind;
 
 const GYRO_SENSOR: &str = "gyroscope";
 const GRAVITY_SENSOR: &str = "gravity";
@@ -51,16 +56,20 @@ impl SceneMotion {
 }
 
 /// Запускает поток, который по мере наступления меток отдаёт отсчёты дорожки `track` в `publish`.
+///
+/// `at_rest` — что показывает этот датчик у неподвижного телефона, если в стоящий момент сцены он показывал аргумент.
 fn spawn_feeder<Value: Copy + 'static>(
     context: Arc<Context>,
     sensor: &'static str,
     track: fn(&SceneTracks) -> &[Stamped<Value>],
+    at_rest: fn(Value) -> Value,
     mut publish: impl FnMut(BoottimeNanos, Value) + Send + 'static,
 ) -> Result<Worker, SensorSourceError> {
     let prehistory_ns = i64::try_from(context.config.prehistory.as_nanos()).unwrap_or(i64::MAX);
-    let mut cursor = TrackCursor::new(boottime_now_ns(), prehistory_ns);
+    let mut cursor = TrackCursor::new(context.time.boottime_ns(), prehistory_ns);
     let tick = context.config.sensor_tick;
-    let step = move || {
+    let timeline = context.timeline.clone();
+    let pump = SensorPump::new(move || {
         let Some((leg, scene)) = context.current() else { return };
         let samples = track(scene);
         if samples.is_empty() {
@@ -70,15 +79,33 @@ fn spawn_feeder<Value: Copy + 'static>(
                 format!("в сцене нет датчика {sensor}"),
             );
         }
-        for index in cursor.take_due(&leg, samples, boottime_now_ns()) {
+        let now = context.time.boottime_ns();
+        if matches!(leg.kind, LegKind::Still { .. }) {
+            let Some(held) = value_at(samples, leg.scene_start_ns) else {
+                return;
+            };
+            let period_ns = typical_period_ns(samples).unwrap_or_else(|| nanos_of(context.config.sensor_tick));
+            for stamp_ns in cursor.take_still(&leg, period_ns, now) {
+                publish(BoottimeNanos::from_nanos(stamp_ns), at_rest(held));
+            }
+            return;
+        }
+        for index in cursor.take_due(&leg, samples, now) {
             let sample = samples[index];
             publish(BoottimeNanos::from_nanos(leg.to_pc(sample.scene_ns)), sample.value);
         }
-    };
-    Worker::spawn(&format!("sim-{sensor}"), tick, step).map_err(|error| SensorSourceError::PlatformFailure {
-        sensor,
-        reason: error.to_string(),
+    });
+    timeline.attach_pump(&pump);
+    Worker::spawn(&format!("sim-{sensor}"), tick, move || pump.run()).map_err(|error| {
+        SensorSourceError::PlatformFailure {
+            sensor,
+            reason: error.to_string(),
+        }
     })
+}
+
+fn nanos_of(duration: std::time::Duration) -> i64 {
+    i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
 }
 
 impl MotionSource for SceneMotion {
@@ -90,6 +117,12 @@ impl MotionSource for SceneMotion {
             Arc::clone(&self.context),
             GYRO_SENSOR,
             |scene| &scene.gyro,
+            // Неподвижный телефон не вращается.
+            |_| AngularVelocity {
+                x_rad_per_s: 0.0,
+                y_rad_per_s: 0.0,
+                z_rad_per_s: 0.0,
+            },
             move |time, velocity| {
                 // Отказы кольца (не-число) считает оно само; порядок меток обеспечил курсор.
                 let _ = writer.push(GyroSample { time, velocity });
@@ -119,6 +152,7 @@ impl MotionSource for SceneMotion {
                     Arc::clone(&self.context),
                     GRAVITY_SENSOR,
                     |scene| &scene.gravity,
+                    |held| held,
                     move |time, vector| writer.publish(GravitySample { time, vector }),
                 )?;
                 let shared = Arc::new(SharedGravity { slot, _worker: worker });

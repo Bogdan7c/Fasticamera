@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
 use shell_contract::audio_capture::{AudioCaptureError, AudioReadStatus, AudioSampleEncoding};
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 
 #[repr(C)]
 struct AAudioStreamBuilder {
@@ -268,13 +269,8 @@ impl AAudioInputHandle {
     }
 }
 
+/// Метка куска звука, когда AAudio не дал своей: микрофон телефона — настоящее железо, часы тоже настоящие.
+/// Отказ чтения даёт ноль.
 fn current_boottime_ns() -> i64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: ts валиден, CLOCK_BOOTTIME присутствует на Android/Linux.
-    let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
-    if rc == 0 {
-        ts.tv_sec.saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec)
-    } else {
-        0
-    }
+    SystemTimeSource.boottime().map_or(0, |moment| moment.as_nanos())
 }

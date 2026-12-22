@@ -26,12 +26,12 @@ mod video_path_rig;
 mod viewfinder_rig;
 mod vulkan_support;
 
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use std::time::Duration;
 
 use camera_contract::geometry::PixelSize;
 use lens_flip_rig::{offer_with_noise, timing_at};
 use live_orientation_rig::{Bench, BenchSetup, stabilized_spec};
-use render_loop::thread::{MonotonicTimer, SystemMonotonicTimer};
 use render_loop::viewfinder::{
     RecordBoundary, StabilizationRequest, VideoArmSpec, VideoPathPhase, VideoProbeCommand, VideoProbeCommandOutcome,
     VideoProbeSinkDiagnostics, VideoStabilizationAttachConfig, look_ahead_delay_of_armed_path,
@@ -139,8 +139,8 @@ fn tick_after_stop(bench: &mut Bench, render_clock_ns: i64, camera_delivers_fram
 
 /// Реальные монотонные часы (те же, по которым команда стопа читает «сейчас»).
 fn real_now_ns() -> i64 {
-    SystemMonotonicTimer
-        .now()
+    SystemTimeSource
+        .monotonic()
         .map(MonotonicNanos::as_nanos)
         .expect("монотонные часы читаются")
 }

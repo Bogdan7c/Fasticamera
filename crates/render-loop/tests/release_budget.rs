@@ -13,6 +13,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -49,6 +50,7 @@ fn start_rig<C: FrameClock>(clock: C, configure: impl FnOnce(&Probe)) -> Rig {
     let probe = Probe::new(Arc::clone(&journal));
     configure(&probe);
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig::default(),
         backend: FakeBackend::new(Arc::clone(&probe)),
         clock,

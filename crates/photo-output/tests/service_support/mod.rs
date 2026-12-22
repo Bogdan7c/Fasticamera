@@ -23,6 +23,7 @@ pub use facts::{facts_for, raw_for, readback_for};
 #[allow(unused_imports, reason = "каждый тестовый бинарь берёт свою часть")]
 pub use fakes::{DraftState, EncoderEvent, FakeFormats, FakeHeif, FakeJpeg, FakeStore, FixedCameras, FixedClock};
 use photo_output::service::{StillService, StillServiceConfig, StillServiceDeps, StillServiceHandle};
+use shell_contract::time_source::{SharedTimeSource, SystemTimeSource};
 #[allow(unused_imports, reason = "каждый тестовый бинарь берёт свою часть")]
 pub use sinks::{PhaseCollector, TargetCollector};
 use still_contract::develop::{DevelopEvent, PrimaryTargetOffer};
@@ -63,6 +64,11 @@ impl Rig {
     }
 
     pub fn start_with(config: StillServiceConfig) -> Self {
+        Self::start_with_time(config, SystemTimeSource::shared())
+    }
+
+    /// Стенд на часах `time` (тесты сроков на ручных часах).
+    pub fn start_with_time(config: StillServiceConfig, time: SharedTimeSource) -> Self {
         let store = Arc::new(FakeStore::default());
         let heif = Arc::new(FakeHeif::default());
         let jpeg = Arc::new(FakeJpeg::default());
@@ -76,6 +82,7 @@ impl Rig {
             jpeg: jpeg.clone(),
             formats: formats.clone(),
             clock: Arc::new(FixedClock),
+            time,
             cameras: cameras.clone(),
             phases: phases.clone(),
             targets: targets.clone(),

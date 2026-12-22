@@ -18,6 +18,7 @@ use camera_core::backend::{
 };
 use camera_core::request_controls::RequestControls;
 use raw_frame_stream::RawFrameProducer;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::config::AndroidCameraConfig;
 use crate::cpu_access_probe::CpuAccessProbe;
@@ -49,6 +50,8 @@ pub(super) struct SessionEnv<'a> {
     pub retired_readers: &'a Arc<RetiredNdkReaders>,
     /// Переключатель копии полного ответа камеры (сцена, E97): уходит в контекст колбэков результатов сессии.
     pub full_result_copy: &'a FullResultCopySwitch,
+    /// Часы приложения: по ним reader и колбэки результатов отмечают приход.
+    pub time: &'a SharedTimeSource,
 }
 
 /// Собранная сессия: сама сессия, контекст её состояния (бэкенд хранит его до конца жизни) и итог для движка.
@@ -140,6 +143,7 @@ pub(super) fn build_session(
         probe: env.cpu_probe.clone(),
         diagnostics: Arc::clone(env.diagnostics),
         retirement: Arc::clone(env.retired_readers),
+        time: Arc::clone(env.time),
     })
     .map_err(ConfigureFailure::Backend)?;
     // Шаблон параметров сессии — PREVIEW: единственный их ключ (диапазон AE) от шаблона не зависит.
@@ -159,6 +163,7 @@ pub(super) fn build_session(
         },
         role,
         full_result_copy: env.full_result_copy.clone(),
+        time: env.time,
     };
     let (session, state_context) = ActiveSession::create(device, reader, &spec, env.events, env.diagnostics)?;
     tracing::info!(target: LOG_TARGET, camera = %stream.camera, ?mechanism, ?role, "сессия сконфигурирована");

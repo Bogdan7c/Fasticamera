@@ -20,9 +20,10 @@ use shell_contract::surface::{
     NativeSurface, PlatformWindow, SurfaceGeneration, SurfaceReleaseOutcome, surface_release_handoff,
 };
 use shell_contract::text_input::TextRequestId;
+use shell_contract::time_source::SharedTimeSource;
 
 use super::display::SnapshotPortSlot;
-use crate::clock::MonotonicClock;
+use crate::clock::MonotonicReader;
 use crate::event_link::EventLink;
 use crate::input::keys::{DesktopKey, KeyEdge, KeyTranslator};
 use crate::input::pointer::{ButtonState, PointerInput, PointerTranslator};
@@ -72,7 +73,8 @@ enum ScreenState {
 pub(super) struct ControlParts {
     pub(super) events: EventLink,
     pub(super) profile: PhoneScreenProfile,
-    pub(super) clock: Arc<dyn MonotonicClock>,
+    /// Часы приложения: по ним стоят времена касаний, клавиш и тиков окна.
+    pub(super) time: SharedTimeSource,
     pub(super) permission: PermissionPolicyHandle,
     pub(super) snapshots: SnapshotPortSlot,
     pub(super) text_answers: TextAnswerHandle,
@@ -96,7 +98,7 @@ pub struct DesktopControl {
     /// Связь с очередью событий (общая со службами платформы); отозвана — приложение остановлено.
     events: EventLink,
     profile: PhoneScreenProfile,
-    clock: Arc<dyn MonotonicClock>,
+    clock: MonotonicReader,
     permission: PermissionPolicyHandle,
     snapshots: SnapshotPortSlot,
     text_answers: TextAnswerHandle,
@@ -110,7 +112,7 @@ impl DesktopControl {
         Self {
             events: parts.events,
             profile: parts.profile,
-            clock: parts.clock,
+            clock: MonotonicReader::new(parts.time),
             permission: parts.permission,
             snapshots: parts.snapshots,
             text_answers: parts.text_answers,
@@ -226,6 +228,11 @@ impl DesktopControl {
         self.clock.now()
     }
 
+    /// Часы приложения: по ним агент отмеряет длительности жестов — иначе на другой скорости тап стал бы удержанием.
+    pub fn time(&self) -> &SharedTimeSource {
+        self.clock.time()
+    }
+
     /// Окно потеряло фокус: начатые жесты мыши обрываются, зажатые кнопки громкости отпускаются (отпускание мог
     /// получить другой клиент, и без этого приложение считало бы кнопку зажатой до ухода экрана).
     pub fn focus_lost(&self) -> Result<(), ControlError> {
@@ -256,6 +263,7 @@ impl DesktopControl {
     }
 
     /// Снимок экрана телефона: первый кадр, показанный после запроса (E154). Ждёт не дольше `timeout`.
+    /// На замороженных часах тоже отвечает: такт перерисовывает стоящий миг.
     pub fn snapshot(&self, timeout: Duration) -> Result<Arc<ScreenImage>, ControlError> {
         let port = self.snapshots.port().ok_or(ControlError::NoDisplay)?;
         Ok(port.request(timeout)?)

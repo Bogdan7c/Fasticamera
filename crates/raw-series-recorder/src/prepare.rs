@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::channel;
-use std::time::Instant;
 
 use camera_contract::frame_passport::StreamPassport;
 use frame_journal::JournalSink;
@@ -23,6 +22,9 @@ use frame_journal::record::SceneJournalId;
 use raw_frame_stream::LosslessPoll;
 use raw_series::scene::{SceneId, SceneLimits, SceneStart, SceneStream, SceneWriter, WarmUpPlan};
 use raw_series::{BufferLayout, DurableWrite, RecordingEnvironment, SeriesOrigin, SeriesStamp};
+
+use shell_contract::clock::BoottimeNanos;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::capacity::record_bytes_per_frame;
 use crate::cells::CellPool;
@@ -83,7 +85,7 @@ pub fn prepare(parts: SceneParts, ports: &ScenePorts) -> Result<PreparedScene, P
             message: error.to_string(),
         })?;
     let (request, inputs, sensors) = split(parts);
-    let probed = probe_streams(inputs, &request.config)?;
+    let probed = probe_streams(inputs, &request.config, &ports.time)?;
     let opened = open_scene(&request, &probed, sensors, ports)?;
     launch(request, probed, opened, journal_id, ports)
 }
@@ -121,10 +123,14 @@ fn split(parts: SceneParts) -> (SceneRequest, Vec<StreamInput>, Vec<SensorFeed>)
 // --- Зонд потоков -----------------------------------------------------------------------------------------
 
 /// Ждёт по одному кадру на поток, читает паспорт и раскладку, возвращает кадр камере и выключает приём.
-fn probe_streams(inputs: Vec<StreamInput>, config: &SceneRecorderConfig) -> Result<Vec<ProbedStream>, PrepareRefusal> {
+fn probe_streams(
+    inputs: Vec<StreamInput>,
+    config: &SceneRecorderConfig,
+    time: &SharedTimeSource,
+) -> Result<Vec<ProbedStream>, PrepareRefusal> {
     let mut probed = Vec::with_capacity(inputs.len());
     for input in inputs {
-        let outcome = probe_one(&input, config);
+        let outcome = probe_one(&input, config, time);
         // Приём выключаем при любом исходе: очередь не должна копиться, пока готовится сцена.
         input.frames.stop_receiving();
         let (passport, layout, rate) = outcome?;
@@ -141,18 +147,21 @@ fn probe_streams(inputs: Vec<StreamInput>, config: &SceneRecorderConfig) -> Resu
 fn probe_one(
     input: &StreamInput,
     config: &SceneRecorderConfig,
+    time: &SharedTimeSource,
 ) -> Result<(Arc<StreamPassport>, BufferLayout, StreamRate), PrepareRefusal> {
     input.frames.start_receiving();
-    let deadline = Instant::now() + config.first_frame_timeout();
+    let deadline = time.instant() + config.first_frame_timeout();
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(time.instant());
         if left.is_zero() {
             return Err(PrepareRefusal::NoFrameFromCamera {
                 stream: input.stream,
                 waited_ms: config.first_frame_timeout_ms,
             });
         }
-        match input.frames.wait_next(left.min(config.wait_tick())) {
+        // Ждём кадр короткими настоящими отрезками и заново сверяем срок по часам приложения: пустое ожидание само
+        // по себе срок не истощает (часы могут стоять).
+        match input.frames.wait_next(time.real_wait(left).min(config.wait_tick())) {
             LosslessPoll::Frame(lease) => {
                 // Страж вернёт кадр камере при любом выходе, в том числе ошибке чтения раскладки.
                 let guard = LeaseGuard::new(lease);
@@ -206,15 +215,19 @@ fn open_scene(
         message: format!("каталог сцены не создан: {error}"),
     })?;
     let limit_bytes = space_limit(request, probed, ports)?;
-    let started = ports.clock.now();
+    // Часы не прочитались — ноль, как и раньше: вызов не падает, а ноль заметен в манифесте как явный сбой.
+    let started_boottime = ports.time.boottime().unwrap_or_else(|error| {
+        tracing::error!(%error, "рекордер сцены: часы CLOCK_BOOTTIME не прочитаны, время начала сцены нулевое");
+        BoottimeNanos::from_nanos(0)
+    });
     let start = SceneStart {
         scene_id: request.scene_id.clone(),
         origin: request.origin.clone(),
         environment: request.environment.clone(),
         build_revision: request.build_revision.clone(),
         started: SeriesStamp {
-            boottime: started.boottime,
-            wall_clock_millis: started.unix_millis,
+            boottime: started_boottime,
+            wall_clock_millis: ports.date.unix_millis(),
         },
         start_facts: collect_facts(ports.thermal.as_ref(), ports.free_space.as_ref(), &request.directory),
         limits: SceneLimits {
@@ -351,6 +364,7 @@ fn launch(
         status,
         journal: request.journal,
         config: config.clone(),
+        time: Arc::clone(&ports.time),
         descriptions: Arc::clone(&ports.camera_descriptions),
     });
     let (commands, command_receiver) = channel::<WriterCommand>();

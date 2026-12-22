@@ -43,6 +43,7 @@ use latency_bench_interference::{Interference, MAX_REMEASURES_PER_WINDOW, Window
 use latency_bench_platform::{
     JITTER_SEED, Jitter, JitteredCamera, VSYNC_PERIOD_NANOS, monotonic_now, vsync_clock_60_hz,
 };
+use shell_contract::time_source::SystemTimeSource;
 mod support;
 mod vulkan_support;
 
@@ -413,6 +414,7 @@ fn run_window(profile: Profile, phase: f64) -> Option<WindowResult> {
     // Общий якорь vsync и камеры чуть в будущем: оба потока успевают стартовать до первого момента.
     let anchor = monotonic_now() + 100_000_000;
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config,
         backend: SpyBackend {
             inner: backend,

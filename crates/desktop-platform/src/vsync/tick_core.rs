@@ -10,8 +10,8 @@
 //! * метроном тикает, только если сигналов композитора нет дольше полутора периодов (режим
 //!   `CompositorWithFallback`) или всегда (режим `MetronomeOnly`), и не чаще раза в период;
 //! * время тика метронома — по сетке (запланированный момент), а не момент пробуждения потока: так
-//!   пробуждения с дрожанием не накапливают дрейф. Если поток проспал больше периода, тик один, «сейчас»,
-//!   без пачки догоняющих.
+//!   пробуждения с дрожанием не накапливают дрейф. Если с запланированного момента прошёл период или больше
+//!   (поток проспал, часы приложения прыгнули), тик один, «сейчас», без пачки догоняющих.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -161,8 +161,9 @@ impl TickCore {
             let wait = u64::try_from(due - now_nanos).unwrap_or(0);
             return MetronomeStep::WaitFor(Duration::from_nanos(wait));
         }
-        // Опоздали больше периода: один тик «сейчас», без пачки догоняющих.
-        let frame_time = if now_nanos - due > self.period_nanos {
+        // Опоздали на период и больше: следующий по сетке тоже уже наступил, поэтому один тик «сейчас», без пачки
+        // догоняющих (так же — после прыжка часов приложения ровно на два периода, кадр сцены 30 к/с).
+        let frame_time = if now_nanos - due >= self.period_nanos {
             now_nanos
         } else {
             due
@@ -181,6 +182,18 @@ impl TickCore {
         self.publish_locked(&mut state, frame_nanos);
         self.counters.metronome_ticks.fetch_add(1, Ordering::Relaxed);
         true
+    }
+
+    /// Период такта.
+    pub(super) fn period(&self) -> Duration {
+        Duration::from_nanos(u64::try_from(self.period_nanos).unwrap_or(0))
+    }
+
+    /// Тик «перерисуй» на стоящих часах: время кадра — стоящее «сейчас», поэтому правило полупериода не действует, а
+    /// в счётчики источников тик не входит — время приложения не прошло.
+    pub(super) fn publish_redraw_tick(&self, frame_time: MonotonicNanos) {
+        let mut state = self.lock_state();
+        self.publish_locked(&mut state, frame_time.as_nanos());
     }
 
     /// Ближе ли `frame_nanos` к последнему тику, чем полпериода (в том числе время «назад»).

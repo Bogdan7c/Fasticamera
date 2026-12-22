@@ -8,18 +8,18 @@ use std::sync::Arc;
 use shell_contract::event::ShellEvent;
 use shell_contract::event_queue::{ShellEventReceiver, ShellQueueConfig, shell_event_channel};
 use shell_contract::hardware_key::{HardwareKey, KeyPhase};
+use shell_contract::time_source::SharedTimeSource;
 use shell_contract::touch::{SurfacePoint, TouchPhase};
 
 use super::control::{ControlParts, DesktopControl};
 use super::display::SnapshotPortSlot;
-use crate::clock::MonotonicClock;
 use crate::event_link::EventLink;
 use crate::input::keys::{DesktopKey, KeyEdge};
 use crate::input::pointer::{ButtonState, PointerInput};
 use crate::run_journal::RunJournal;
 use crate::screen_profile::PhoneScreenProfile;
 use crate::stubs::commands::{PermissionPolicy, PermissionPolicyHandle};
-use crate::test_support::{ManualClock, TempDir};
+use crate::test_support::{TempDir, manual_time};
 use crate::text_input::text_input_channel;
 use crate::vsync::{DesktopVsync, RefreshRate, VsyncConfig, VsyncMode};
 use crate::window_fit::{CursorMapping, CursorPlacement};
@@ -39,8 +39,8 @@ fn owner_screen_profile() -> PhoneScreenProfile {
 
 fn harness() -> Harness {
     let run_dir = TempDir::new("control");
-    let clock: Arc<dyn MonotonicClock> = ManualClock::starting_at(1_000_000_000);
-    let journal = RunJournal::open(run_dir.path(), Arc::clone(&clock)).expect("журнал прогона");
+    let time: SharedTimeSource = manual_time(1_000_000_000);
+    let journal = RunJournal::open(run_dir.path(), Arc::clone(&time)).expect("журнал прогона");
     let (sender, receiver) = shell_event_channel(ShellQueueConfig::default()).expect("очередь событий");
     let events = EventLink::new(sender);
     let vsync = DesktopVsync::new(
@@ -48,13 +48,13 @@ fn harness() -> Harness {
             refresh_rate: RefreshRate::from_millihertz(60_000).expect("60 Гц"),
             mode: VsyncMode::MetronomeOnly,
         },
-        Arc::clone(&clock),
+        Arc::clone(&time),
     );
     let (_text_input, text_tool) = text_input_channel(journal, events.clone());
     let control = DesktopControl::new(ControlParts {
         events,
         profile: owner_screen_profile(),
-        clock,
+        time,
         permission: PermissionPolicyHandle::new(PermissionPolicy::Granted),
         snapshots: SnapshotPortSlot::default(),
         text_answers: text_tool.answers,

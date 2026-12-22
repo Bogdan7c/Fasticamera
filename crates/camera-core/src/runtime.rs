@@ -26,6 +26,7 @@ use crate::lens_wiring::LensWiring;
 use crate::status::AppPresence;
 use crate::three_a_wiring::ThreeAWiring;
 use frame_journal::JournalSink;
+use shell_contract::time_source::{SharedTimeSource, SystemTimeSource, TimeSource};
 
 const LOG_TARGET: &str = "fasticamera::camera::runtime";
 
@@ -81,7 +82,15 @@ impl CameraRuntime {
         factory: BackendFactory,
         wiring: ThreeAWiring,
     ) -> Result<(CameraRuntime, CameraHandle), RuntimeSpawnError> {
-        Self::spawn_inner(config, presence, factory, wiring, None, JournalSink::disabled())
+        Self::spawn_inner(
+            config,
+            presence,
+            factory,
+            wiring,
+            None,
+            JournalSink::disabled(),
+            SystemTimeSource::shared(),
+        )
     }
 
     /// То же, что [`CameraRuntime::spawn_with_wiring`], плюс ящик намерений объектива от экрана
@@ -94,12 +103,24 @@ impl CameraRuntime {
         wiring: ThreeAWiring,
         lens: LensWiring,
     ) -> Result<(CameraRuntime, CameraHandle), RuntimeSpawnError> {
-        Self::spawn_inner(config, presence, factory, wiring, Some(lens), JournalSink::disabled())
+        Self::spawn_inner(
+            config,
+            presence,
+            factory,
+            wiring,
+            Some(lens),
+            JournalSink::disabled(),
+            SystemTimeSource::shared(),
+        )
     }
 
     /// То же, что [`CameraRuntime::spawn_with_lens_wiring`], плюс приёмник журнала («чёрный ящик»): движок на
     /// потоке камеры сам отдаёт в него смену объектива и откат частоты потока ([`CameraEngine::with_journal`]).
     /// Выключенный приёмник (`JournalSink::disabled()`) даёт ровно то же поведение, что `spawn_with_lens_wiring`.
+    ///
+    /// Это продуктовый вход, поэтому `time` обязателен: по этим часам идут все сроки движка (восстановление,
+    /// фокус, серия, вспышка, белое, тёплая камера). Остальные `spawn_*` подставляют настоящие часы. Ожидания
+    /// самих потоков ([`CameraRuntime::shutdown`], [`CameraHandle::wait_until_status`]) всегда настоящие.
     pub fn spawn_with_journal(
         config: CameraEngineConfig,
         presence: AppPresence,
@@ -107,8 +128,9 @@ impl CameraRuntime {
         wiring: ThreeAWiring,
         lens: LensWiring,
         journal: JournalSink,
+        time: SharedTimeSource,
     ) -> Result<(CameraRuntime, CameraHandle), RuntimeSpawnError> {
-        Self::spawn_inner(config, presence, factory, wiring, Some(lens), journal)
+        Self::spawn_inner(config, presence, factory, wiring, Some(lens), journal, time)
     }
 
     fn spawn_inner(
@@ -118,6 +140,7 @@ impl CameraRuntime {
         wiring: ThreeAWiring,
         lens: Option<LensWiring>,
         journal: JournalSink,
+        time: SharedTimeSource,
     ) -> Result<(CameraRuntime, CameraHandle), RuntimeSpawnError> {
         config.validate()?;
         let drop_shutdown_timeout = Duration::from_millis(config.runtime.drop_shutdown_timeout_ms);
@@ -143,6 +166,7 @@ impl CameraRuntime {
             wiring,
             lens,
             journal,
+            time,
             inbox: Arc::clone(&inbox),
             output: Arc::clone(&output),
             finished_signal,
@@ -218,6 +242,7 @@ struct Worker {
     wiring: ThreeAWiring,
     lens: Option<LensWiring>,
     journal: JournalSink,
+    time: SharedTimeSource,
     inbox: Arc<CameraInbox>,
     output: Arc<EngineOutput>,
     finished_signal: Sender<()>,
@@ -232,6 +257,7 @@ impl Worker {
             wiring,
             lens,
             journal,
+            time,
             inbox,
             output,
             finished_signal,
@@ -244,6 +270,7 @@ impl Worker {
             engine,
             inbox: &inbox,
             output: &output,
+            time: time.as_ref(),
         };
         state.start();
         state.run_loop();
@@ -308,6 +335,8 @@ struct LoopState<'a> {
     engine: CameraEngine,
     inbox: &'a CameraInbox,
     output: &'a EngineOutput,
+    /// Одни часы и для ожидания срока, и для «сейчас», которое получает движок.
+    time: &'a dyn TimeSource,
 }
 
 impl LoopState<'_> {
@@ -322,7 +351,7 @@ impl LoopState<'_> {
 
     fn run_loop(&mut self) {
         loop {
-            match self.inbox.wait_next(self.engine.next_deadline()) {
+            match self.inbox.wait_next(self.engine.next_deadline(), self.time) {
                 InboxItem::Stop => return,
                 InboxItem::Timeout => {
                     self.guarded(|engine, now| engine.on_timer(now));
@@ -353,7 +382,7 @@ impl LoopState<'_> {
 
     /// Одна итерация движка под перехватом паники; затем публикация.
     fn guarded(&mut self, step: impl FnOnce(&mut CameraEngine, Instant)) -> StepResult {
-        let now = Instant::now();
+        let now = self.time.instant();
         let outcome = catch_unwind(AssertUnwindSafe(|| step(&mut self.engine, now)));
         let result = match outcome {
             Ok(()) => StepResult::Completed,
@@ -392,3 +421,7 @@ mod tests;
 #[cfg(test)]
 #[path = "runtime_journal_tests.rs"]
 mod journal_tests;
+
+#[cfg(test)]
+#[path = "runtime_time_tests.rs"]
+mod time_tests;

@@ -10,6 +10,8 @@ mod front_ring;
 mod import;
 mod paired;
 pub(super) mod pairing;
+#[cfg(test)]
+mod port_time_tests;
 mod scene_reset;
 mod secondary_isp;
 
@@ -36,6 +38,7 @@ use isp_vulkan::quality::StreamGeneration;
 use isp_vulkan::viewfinder::ViewfinderIspConfig;
 use look_contract::{LookSettings, ToneBaseModel};
 use raw_frame_stream::{RawFrameLease, ViewfinderFrames, ViewfinderPoll};
+use shell_contract::time_source::SharedTimeSource;
 
 use self::compose::{PreparedLayer, ResolvedPipPair, project_pip_for_encoder, resolve_pip_layers};
 pub(super) use self::paired::{EncoderFront, FrontStepPoll, RearStreamActivity, encoder_front_for_rear};
@@ -140,6 +143,8 @@ pub(in crate::vulkan_backend::camera) struct DualCamCoordinator {
     paired: Option<paired::PairedFronts>,
     /// Граница RAW-сцены для памяти второй камеры (удержание белого), см. `scene_reset`.
     scene_reset: scene_reset::SecondarySceneReset,
+    /// Часы порта: сроки спаривания у очереди второй камеры на той же шкале, что `arrived_at` кадра.
+    time: SharedTimeSource,
 }
 
 impl DualCamCoordinator {
@@ -160,6 +165,7 @@ impl DualCamCoordinator {
         tone_base: ToneBaseModel,
         lens_shading: LensShadingControl,
         config: DualCamRenderConfig,
+        time: SharedTimeSource,
     ) -> Result<Self, Box<super::CameraImportError>> {
         let importer = make_importer.make(context).map_err(Box::new)?;
         let params = IspParamsCache::default()
@@ -169,6 +175,7 @@ impl DualCamCoordinator {
             .with_look(look)
             .with_tone_base_model(tone_base);
         Ok(Self {
+            time,
             frames,
             importer,
             ledger: LeaseLedger::default(),
@@ -270,7 +277,7 @@ impl DualCamCoordinator {
             return PreparedSecondary::Inactive;
         };
 
-        let update = frames.poll_for_vsync(std::time::Instant::now());
+        let update = frames.poll_for_vsync(self.time.instant());
         if !self.config.enabled {
             if let ViewfinderPoll::NewFrame(lease) = update {
                 lease.release_unused();

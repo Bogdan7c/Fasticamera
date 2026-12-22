@@ -11,7 +11,6 @@
 //!   вида и переключении `Bilateral5x5 ↔ ChromaOnlyHalfRes` (`DN105`).
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use ash::vk;
 use camera_contract::{
@@ -47,6 +46,7 @@ use super::{
 };
 use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
+use shell_contract::time_source::SharedTimeSource;
 
 mod errors;
 mod journal_facts;
@@ -102,6 +102,7 @@ impl ViewfinderDenoisePass {
         front_config: &ViewfinderFrontPassConfig,
         runtime: ViewfinderDenoiseRuntime,
         initial_reset: Option<MemoryResetCause>,
+        time: SharedTimeSource,
     ) -> Self {
         let raw_config = FusedRawConfig {
             awb_statistics: front_config.awb_statistics,
@@ -116,7 +117,8 @@ impl ViewfinderDenoisePass {
         );
         // Видоискатель и видео всегда используют автономный скользящий ключевой кадр и SoftRebase.
         motion_bridge.enable_sliding_keyframe();
-        let policy = ViewfinderDenoisePolicyController::new(runtime.policy_config, ViewfinderDenoisePolicy::default());
+        let policy =
+            ViewfinderDenoisePolicyController::new(runtime.policy_config, ViewfinderDenoisePolicy::default(), time);
         Self {
             context: context.clone(),
             raw_config,
@@ -215,8 +217,8 @@ impl ViewfinderDenoisePass {
     pub(super) fn note_awb_statistics(&mut self, statistics: &AwbStatistics, luminance: LuminanceWeights) {
         self.policy.note_awb_statistics(statistics, luminance);
     }
-    pub(super) fn notify_burst(&mut self, now: Instant) {
-        self.policy.notify_burst(now);
+    pub(super) fn notify_burst(&mut self) {
+        self.policy.notify_burst();
     }
     pub(super) fn is_active_for_record(&self) -> bool {
         self.prepared.is_some() && self.policy.last_decision().layers.is_any_active()
@@ -260,7 +262,7 @@ impl ViewfinderDenoisePass {
         strength: DenoiseStrength,
     ) {
         self.strength = strength;
-        let decision = self.policy.evaluate(policy, mode, alignment, None, Instant::now());
+        let decision = self.policy.evaluate(policy, mode, alignment, None);
         self.apply_policy_decision(&decision);
     }
 
@@ -315,9 +317,7 @@ impl ViewfinderDenoisePass {
         alignment_policy: ViewfinderDenoiseAlignment,
         policy: ViewfinderDenoisePolicy,
     ) {
-        let decision = self
-            .policy
-            .evaluate(policy, mode, alignment_policy, Some(passport), Instant::now());
+        let decision = self.policy.evaluate(policy, mode, alignment_policy, Some(passport));
         self.apply_policy_decision(&decision);
         if !decision.layers.is_any_active() {
             self.prepared = None;

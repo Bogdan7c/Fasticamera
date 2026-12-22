@@ -15,14 +15,13 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::services::boottime_now_ns;
+use crate::scene_time::SceneTime;
 
 /// Сколько ждать записи очереди на диск при остановке.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 /// Через сколько без строк поток сбрасывает буфер файла на диск.
 const IDLE_FLUSH: Duration = Duration::from_millis(100);
 
-/// Какой камеры строка.
 /// Перевод времени сцены на часы ПК: метке сцены `scene_ns` отвечает метка ПК `pc_ns`, дальше сдвиг постоянен.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LegRecord {
@@ -31,6 +30,7 @@ pub struct LegRecord {
     pub pc_ns: i64,
 }
 
+/// Какой камеры строка.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamRole {
@@ -94,6 +94,21 @@ pub enum OneShotOutcome {
     Ignored,
 }
 
+/// Команда управления воспроизведением: без неё темп и повторы в журнале не объяснить.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "command")]
+pub enum TransportCommand {
+    Pause,
+    Resume,
+    StepStill { frames: u32 },
+    Speed { factor: f64 },
+    Unlimited,
+    FreezeTime,
+    UnfreezeTime,
+    StepFrozen,
+    Restart,
+}
+
 /// Что из просьбы не исполнено.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RequestField {
@@ -111,7 +126,7 @@ pub struct RecordedValues {
     pub focus_distance_diopters: Option<f32>,
 }
 
-/// Строка журнала. Время строки (`t`, часы ПК) добавляет писатель.
+/// Строка журнала. Время строки (`t`, часы сцены) добавляет писатель.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Record {
@@ -157,6 +172,9 @@ pub enum Record {
         pc_ns: i64,
         outcome: FrameOutcome,
         lag_ms: f64,
+        /// Который это повтор стоп-кадра (с единицы); поля нет — кадр подан впервые.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        repeat: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -190,6 +208,10 @@ pub enum Record {
     NoticeCleared {
         key: String,
     },
+    Control {
+        #[serde(flatten)]
+        command: TransportCommand,
+    },
     /// Буферы, чьих fence не дождались: они больше не переиспользуются.
     BuffersLeaked {
         buffers: u64,
@@ -217,6 +239,8 @@ pub struct RunJournal {
     lines: Option<SyncSender<Message>>,
     lost: Arc<AtomicU64>,
     writer: Arc<WriterThread>,
+    /// Метки строк — часы сцены, те же, что у кадров.
+    time: Arc<SceneTime>,
 }
 
 struct WriterThread(Option<JoinHandle<()>>);
@@ -235,7 +259,7 @@ impl Drop for RunJournal {
 
 impl RunJournal {
     /// Создаёт файл (и папку) и поток записи; `queue` — сколько строк может ждать.
-    pub fn create(path: &Path, queue: usize) -> std::io::Result<Self> {
+    pub fn create(path: &Path, queue: usize, time: Arc<SceneTime>) -> std::io::Result<Self> {
         if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
             std::fs::create_dir_all(folder)?;
         }
@@ -243,20 +267,22 @@ impl RunJournal {
         let (lines, receiver) = sync_channel(queue.max(1));
         let lost = Arc::new(AtomicU64::new(0));
         let writer_lost = Arc::clone(&lost);
+        let writer_time = Arc::clone(&time);
         let thread = std::thread::Builder::new()
             .name("replay-journal".to_owned())
-            .spawn(move || write_lines(file, &receiver, &writer_lost))?;
+            .spawn(move || write_lines(file, &receiver, &writer_lost, &writer_time))?;
         Ok(Self {
             lines: Some(lines),
             lost,
             writer: Arc::new(WriterThread(Some(thread))),
+            time,
         })
     }
 
     /// Кладёт строку в очередь, не дожидаясь диска.
     pub fn record(&self, record: &Record) {
         let line = Line {
-            t: boottime_now_ns(),
+            t: self.time.boottime_ns(),
             record,
         };
         let text = match serde_json::to_string(&line) {
@@ -291,7 +317,7 @@ impl RunJournal {
     }
 }
 
-fn write_lines(mut file: BufWriter<File>, receiver: &Receiver<Message>, lost: &AtomicU64) {
+fn write_lines(mut file: BufWriter<File>, receiver: &Receiver<Message>, lost: &AtomicU64, time: &SceneTime) {
     let mut reported_lost = 0;
     let mut broken = false;
     loop {
@@ -304,7 +330,7 @@ fn write_lines(mut file: BufWriter<File>, receiver: &Receiver<Message>, lost: &A
         let outcome = (|| -> std::io::Result<()> {
             if total_lost > reported_lost {
                 let line = Line {
-                    t: boottime_now_ns(),
+                    t: time.boottime_ns(),
                     record: &Record::JournalOverflow {
                         lost: total_lost - reported_lost,
                     },

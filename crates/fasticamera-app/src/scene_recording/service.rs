@@ -11,6 +11,7 @@ use camera_contract::zoom::StandbyPolicy;
 use camera_screen::{RawSceneEndReason, RawSceneFacts, RawSceneReadiness};
 use raw_series::scene::SceneStream;
 use raw_series_recorder::{PauseError, StopReason};
+use shell_contract::clock::BoottimeNanos;
 use video_contract::RecordingState;
 
 use super::catalog::{SceneCatalog, SceneCleaner};
@@ -254,7 +255,7 @@ impl SceneRecordingService {
 
     /// Пауза сцены.
     pub fn pause(&mut self) -> Result<(), PauseError> {
-        let at = self.platform.recorder_ports.clock.now().boottime;
+        let at = self.boundary_boottime();
         self.running
             .as_mut()
             .ok_or(PauseError::SceneEnded)
@@ -263,11 +264,20 @@ impl SceneRecordingService {
 
     /// Продолжение сцены после паузы.
     pub fn resume(&mut self) -> Result<(), PauseError> {
-        let at = self.platform.recorder_ports.clock.now().boottime;
+        let at = self.boundary_boottime();
         self.running
             .as_mut()
             .ok_or(PauseError::SceneEnded)
             .and_then(|running| running.resume(at))
+    }
+
+    /// Метка границы паузы на шкале кадров (`BOOTTIME` часов приложения). Отказ чтения не роняет паузу: ноль виден в
+    /// сцене как явный сбой, а причина — в логе.
+    fn boundary_boottime(&self) -> BoottimeNanos {
+        self.platform.recorder_ports.time.boottime().unwrap_or_else(|error| {
+            tracing::error!(target: LOG_TARGET, %error, "часы CLOCK_BOOTTIME не прочитаны: граница паузы нулевая");
+            BoottimeNanos::from_nanos(0)
+        })
     }
 
     /// Каждые сколько просыпаться во время сцены (тот же ритм, что у записи видео задаёт служба видео).

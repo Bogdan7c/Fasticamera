@@ -9,7 +9,8 @@
 
 use std::path::PathBuf;
 
-use camera_source::EndOfMaterial;
+use camera_source::{EndOfMaterial, PlaybackPace};
+use desktop_platform::agent::command::parse_pace;
 use desktop_platform::storage::DataRoot;
 
 /// Код выхода при неверном вызове (`EX_USAGE` из sysexits, как у `scripts/ci-checks.sh`).
@@ -31,6 +32,7 @@ pub const USAGE: &str = "\
     --device ФАЙЛ          открыть виртуальное устройство из virtual-device.json (вместо --scene)
     --scenes-root ПАПКА    папка сцен (по умолчанию из tools/desktop/config/tool.json)
     --repeat on|off        повторять сцену в конце (без флага — как выбрано в панели, сначала on)
+    --speed X|max          темп сцены: X — во сколько раз быстрее жизни (0.25, 4), max — предельный (по умолчанию 1)
 
 Команда запущенной сборке (сокет агента):
   fasticamera-desktop ctl [--socket ПУТЬ] [--data-dir ПАПКА] КОМАНДА…
@@ -40,6 +42,11 @@ pub const USAGE: &str = "\
              | text-enter ТЕКСТ | text-cancel | permission granted|denied | journal | wait МС | quit
              | window-size Ш В | background | foreground (только в режиме окна)
              | scene list | scene open ИМЯ|ПУТЬ | notices | playback | restart | repeat on|off | scenario ИМЯ
+             | pause | resume | step [N] | speed X|max | freeze | unfreeze | step-exact
+    длительности press, drag, key и колеса — по часам приложения (на скорости 4× жест вчетверо короче по настоящему
+    времени, на замороженных часах — отказ); wait МС — настоящая пауза
+    pause — стоп-кадр (кадр сцены повторяется, приложение живёт), step — сдвинуть стоп-кадр; freeze — часы стоят
+    совсем, step-exact подаёт ровно один кадр
     ответ — одна строка JSON; код выхода 0 при {\"ok\":true}, иначе 1
 
 Окно: Ctrl+= крупнее, Ctrl+- мельче, Ctrl+0 по высоте монитора; колесо — щипок; Ctrl+перетаскивание — точный щипок;
@@ -101,7 +108,7 @@ pub enum SceneSelection {
 }
 
 /// Параметры камеры симулятора.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SimulatorArgs {
     /// `None` — сцена не открывается: камеры нет, пока её не выберут в панели.
     pub selection: Option<SceneSelection>,
@@ -109,10 +116,12 @@ pub struct SimulatorArgs {
     pub scenes_root: Option<PathBuf>,
     /// Повтор в конце сцены; `None` — как запомнено.
     pub repeat: Option<EndOfMaterial>,
+    /// Темп сцены; `None` — как записана.
+    pub pace: Option<PlaybackPace>,
 }
 
 /// Параметры запуска приложения.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RunArgs {
     /// Окно или без окна.
     pub mode: RunMode,
@@ -140,7 +149,7 @@ pub struct ControlArgs {
 }
 
 /// Что просит вызов.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Invocation {
     /// Запустить приложение.
     Run(RunArgs),
@@ -243,6 +252,14 @@ fn parse_run(args: &[String], defaults: &RepoDefaults) -> Result<Invocation, Cli
                         });
                     }
                 });
+            }
+            "--speed" => {
+                let value = take_value(argument, &mut rest)?;
+                run.simulator.pace = Some(parse_pace(value).map_err(|_| CliError::BadValue {
+                    flag: argument.clone(),
+                    value: value.clone(),
+                    expected: "число больше нуля или max",
+                })?);
             }
             "--socket" => {
                 return Err(CliError::FlagNotApplicable {

@@ -320,6 +320,7 @@ fn invalid_config_does_not_start_the_service() {
         jpeg: rig.jpeg.clone(),
         formats: Arc::new(PhotoFileFormats),
         clock: Arc::new(service_support::FixedClock),
+        time: shell_contract::time_source::SystemTimeSource::shared(),
         cameras: rig.cameras.clone(),
         phases: rig.phases.clone(),
         targets: rig.targets.clone(),

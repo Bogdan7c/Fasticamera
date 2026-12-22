@@ -11,7 +11,9 @@ use camera_android::CpuAccessProbe;
 use frame_journal::JournalSink;
 use raw_frame_stream::{JournalAttachment, RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError};
 
-use crate::clock_offset::SystemClocks;
+use shell_contract::time_source::SharedTimeSource;
+
+use crate::clock_offset::PortClocks;
 use crate::raw_stream_services::RawStreamServices;
 
 const LOG_TARGET: &str = "fasticamera::raw_stream::wiring";
@@ -68,12 +70,16 @@ fn attach_journal(stream: RawFrameStream, journal: JournalSink) -> RawFrameStrea
 }
 
 /// Наблюдательные сервисы для сценариев над созданным потоком. `probe` — рубильник пробы CPU,
-/// который отдал бэкенд камеры (клоны делят одно состояние).
-pub fn observe_stream(creation: &RawStreamCreation, probe: CpuAccessProbe) -> RawStreamServices {
+/// который отдал бэкенд камеры (клоны делят одно состояние); `time` — часы приложения (смещение шкал для задержек).
+pub fn observe_stream(
+    creation: &RawStreamCreation,
+    probe: CpuAccessProbe,
+    time: SharedTimeSource,
+) -> RawStreamServices {
     RawStreamServices::new(
         Arc::new(creation.stream.clone()),
         probe,
-        Arc::new(SystemClocks),
+        Arc::new(PortClocks::new(time)),
         creation.effective_config.clone(),
     )
     .with_pacing_control(Arc::new(creation.stream.clone()))

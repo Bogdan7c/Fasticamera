@@ -34,6 +34,7 @@ use photo_output::service::{
     CameraCatalog, PhotoFileFormats, PrimaryTargetSink, RenderUnavailable, StillPhaseSink, StillService,
     StillServiceConfig, StillServiceDeps, WallClock,
 };
+use shell_contract::time_source::SystemTimeSource;
 use still_contract::develop::{DevelopEvent, PrimaryTarget, PrimaryTargetOffer};
 use still_contract::phase::StillPhase;
 use still_contract::plan::{PrimaryFormat, RawOutput, StillId};
@@ -95,6 +96,7 @@ fn shoot(photos: &Path, journal: &RunJournal, notices: &NoticeBoard, format: Pri
         jpeg: Arc::new(DesktopJpegCompressor::new(journal.clone())),
         formats: Arc::new(PhotoFileFormats),
         clock: Arc::new(Clock),
+        time: SystemTimeSource::shared(),
         cameras: Arc::new(Cameras),
         phases: Arc::new(Phases(Mutex::new(phase_tx))),
         targets: Arc::new(Targets(Mutex::new(target_tx))),

@@ -15,7 +15,6 @@
 
 mod availability;
 mod backend;
-mod boottime_clock;
 mod callbacks;
 mod companion;
 mod cpu_frame_read;
@@ -36,6 +35,7 @@ use std::sync::Arc;
 use camera_core::backend::{BackendEventSink, BackendFactory};
 
 use raw_frame_stream::RawFrameProducer;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::config::AndroidCameraConfig;
 use crate::cpu_access_probe::CpuAccessProbe;
@@ -43,7 +43,7 @@ use crate::diagnostics::BackendDiagnostics;
 use crate::full_result::FullResultCopySwitch;
 use camera_contract::lens_shading::LensShadingCalibrations;
 
-pub use backend::{AndroidCameraBackend, BackendSwitches};
+pub use backend::{AndroidCameraBackend, BackendSwitches, FrameIntake};
 pub use cpu_frame_read::{CpuFrameMapping, CpuFrameRead};
 pub use description_source::AndroidCameraDescriptionSource;
 
@@ -69,12 +69,14 @@ pub struct AndroidBackendParts {
 /// `lens_shading` — наши калибровки виньетирования камер устройства (из профиля устройства, не из конфига Kotlin).
 /// `producer` — вход потока кадров (`RawFrameStream::producer()`): через него камера отдаёт
 /// кадры в лизинг и сообщает результаты запросов.
+/// `time` — часы приложения (на телефоне настоящие): тот же экземпляр, что у рендера.
 pub fn backend_factory(
     config: AndroidCameraConfig,
     lens_shading: LensShadingCalibrations,
     producer: RawFrameProducer,
+    time: SharedTimeSource,
 ) -> AndroidBackendParts {
-    backend_factory_with_secondary(config, lens_shading, producer, None)
+    backend_factory_with_secondary(config, lens_shading, producer, None, time)
 }
 
 /// Строит фабрику бэкенда с дополнительным потоком кадров для вторичной камеры (`Dual-Cam`).
@@ -83,6 +85,7 @@ pub fn backend_factory_with_secondary(
     lens_shading: LensShadingCalibrations,
     producer: RawFrameProducer,
     secondary_producer: Option<RawFrameProducer>,
+    time: SharedTimeSource,
 ) -> AndroidBackendParts {
     let diagnostics = Arc::new(BackendDiagnostics::new(config.failure_history_capacity));
     let backend_diagnostics = Arc::clone(&diagnostics);
@@ -97,8 +100,11 @@ pub fn backend_factory_with_secondary(
             lens_shading,
             events,
             backend_diagnostics,
-            producer,
-            secondary_producer,
+            FrameIntake {
+                producer,
+                secondary_producer,
+                time,
+            },
             BackendSwitches {
                 cpu_probe: backend_probe,
                 full_result_copy: backend_full_result_copy,

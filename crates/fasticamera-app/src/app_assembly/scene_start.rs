@@ -11,6 +11,7 @@ use app_config::SettingsStore;
 use denoise_model::DenoisePresetBank;
 use shell_contract::motion::{GyroRequest, MotionSource};
 use shell_contract::thermal::ThermalSource;
+use shell_contract::time_source::SharedTimeSource;
 
 use super::platform_parts::{SceneCameraPorts, SceneShellPorts};
 use crate::app_directory::AppDirectory;
@@ -44,6 +45,8 @@ pub(super) struct SceneAssemblyInputs<'inputs> {
     pub control: &'inputs Arc<SceneStreamControl>,
     /// Банк пресетов шумодава (тот же, что у рендера): из него считается память шумодава для разгона сцены.
     pub denoise_presets: &'inputs DenoisePresetBank,
+    /// Часы приложения: метки и таймер записи сцены.
+    pub time: SharedTimeSource,
 }
 
 /// Подключает перезапуск потока к движку камеры и собирает службу сцены.
@@ -62,6 +65,7 @@ pub(super) fn assemble_scene_wiring(inputs: SceneAssemblyInputs<'_>) -> Option<S
         camera_ports,
         control,
         denoise_presets,
+        time,
     } = inputs;
     let denoise_memory = match PresetBankDenoiseMemory::from_bank(denoise_presets) {
         Ok(memory) => Arc::new(memory) as Arc<dyn SceneDenoiseMemorySource>,
@@ -83,6 +87,7 @@ pub(super) fn assemble_scene_wiring(inputs: SceneAssemblyInputs<'_>) -> Option<S
         full_result_copy: camera_ports.full_result_copy,
         config_sources: config_sources(config, launch_config_text, app_directory.path(), look, settings_store),
         denoise_memory,
+        time,
     };
     assemble_wiring(config.raw_scene(), control, parts)
 }

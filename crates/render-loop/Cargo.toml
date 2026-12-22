@@ -27,8 +27,6 @@ denoise-vulkan.workspace = true
 noise-model.workspace = true
 camera-motion.workspace = true
 motion-vulkan.workspace = true
-# Только `clock_gettime(CLOCK_MONOTONIC)` в safety-модуле `thread/monotonic_clock.rs` (план позднего захвата).
-libc.workspace = true
 # Наш AE (замер, контроллер цели) и источники белого («телефон»); нейтральный crate.
 scene-estimation.workspace = true
 raw-frame-stream.workspace = true
@@ -65,8 +63,8 @@ video-stabilization = { workspace = true, features = ["replay"] }
 # Повтор стабилизатора на ПК по файлу журнала, снятому стендом с настоящим движением (flight-recorder 03, тесты повтора).
 # Только dev: проверка границ crate-ов dev-зависимости не считает.
 stab-replay = { path = "../stab-replay" }
-# Подделка службы ADPF для тестов отчётов потока рендера.
-shell-contract = { workspace = true, features = ["fake-performance-hints"] }
+# Подделка службы ADPF для тестов отчётов потока рендера и ручные часы порта (сроки без настоящего ожидания).
+shell-contract = { workspace = true, features = ["fake-performance-hints", "fake-time"] }
 # Интеграционные тесты потока включают швы отказов через самого себя.
 render-loop = { path = ".", features = ["fault-injection", "test-support"] }
 

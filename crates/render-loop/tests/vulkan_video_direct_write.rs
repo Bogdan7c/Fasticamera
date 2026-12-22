@@ -396,7 +396,11 @@ fn run_with(setup: RunSetup) -> Option<RunOutcome> {
 /// Заказывает фото во время записи (JPEG) и возвращает получателя ответа.
 fn request_photo(bench: &mut ViewfinderBench) -> std::sync::mpsc::Receiver<VideoStillAnswer> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    let request = VideoStillRequest::new(VideoStillFormat::Jpeg, StillResponder::new(sender));
+    let request = VideoStillRequest::new(
+        VideoStillFormat::Jpeg,
+        StillResponder::new(sender),
+        std::time::Instant::now(),
+    );
     let outcome = bench
         .backend
         .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(request));

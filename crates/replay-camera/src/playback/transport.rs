@@ -1,49 +1,95 @@
-//! Управление воспроизведением: «сначала», что делать в конце и где сейчас воспроизведение.
+//! Управление воспроизведением: «сначала», конец материала, пауза, шаг, темп, заморозка часов и «где сейчас».
 //!
-//! Команды меняют позицию ([`Director`]) основной камеры; поток подачи замечает это сам и начинает новый поток.
+//! Команды меняют позиции ([`Director`]) и часы сцены ([`SceneTime`]); поток подачи замечает это сам.
 
+use std::num::NonZeroU32;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use camera_source::{EndOfMaterial, PlaybackState, PlaybackStatus, PlaybackTransport, WarmUpState};
+use camera_source::{
+    EndOfMaterial, PaceOutOfRange, PlaybackPace, PlaybackState, PlaybackStatus, PlaybackTransport, SpeedFactor,
+    WarmUpState,
+};
 
 use super::director::Director;
+use crate::journal::{Record, RunJournal, TransportCommand};
+use crate::scene_time::{LifePaceReason, SceneTime};
 
 #[derive(Debug)]
 struct State {
     status: PlaybackStatus,
     /// Позиция камеры, которая сейчас на экране.
     active: Option<Arc<Mutex<Director>>>,
-    /// Все позиции основной камеры: «что в конце» действует и на те, что сейчас не играют.
+    /// Все позиции основной камеры: «что в конце» и пауза действуют и на те, что сейчас не играют.
     directors: Vec<Arc<Mutex<Director>>>,
     /// Самостоятельные позиции второй камеры (своя сцена или свой отсчёт): команды панели действуют и на них.
     independent: Vec<Weak<Mutex<Director>>>,
+    /// Сколько кадров ещё подать на стоящих часах (точный шаг).
+    frozen_steps: u64,
+    /// Сколько точных шагов основная камера уже сделала за весь прогон: по этому счёту шагают вторые камеры.
+    frozen_steps_done: u64,
+}
+
+impl State {
+    /// Позиции, которые видно: основная на экране и самостоятельные вторые.
+    fn shown(&self) -> Vec<Arc<Mutex<Director>>> {
+        let independent = self.independent.iter().filter_map(Weak::upgrade);
+        self.active.iter().cloned().chain(independent).collect()
+    }
+
+    /// Все живые позиции.
+    fn all(&self) -> Vec<Arc<Mutex<Director>>> {
+        let independent = self.independent.iter().filter_map(Weak::upgrade);
+        self.directors.iter().cloned().chain(independent).collect()
+    }
+}
+
+/// Что нужно управлению от сцены и прогона.
+pub(crate) struct TransportSetup {
+    pub(crate) at_end: EndOfMaterial,
+    pub(crate) frames_total: u64,
+    pub(crate) recorded_fps: f64,
+    pub(crate) speed_limits: RangeInclusive<f64>,
+    pub(crate) time: Arc<SceneTime>,
+    pub(crate) journal: RunJournal,
 }
 
 /// Состояние воспроизведения, общее для панели и потока подачи.
-#[derive(Debug)]
 pub struct SceneTransport {
     state: Mutex<State>,
+    time: Arc<SceneTime>,
+    journal: RunJournal,
+    speed_limits: RangeInclusive<f64>,
 }
 
 impl SceneTransport {
-    pub(crate) fn new(at_end: EndOfMaterial, frames_total: u64, recorded_fps: f64) -> Self {
+    pub(crate) fn new(setup: TransportSetup) -> Self {
         Self {
             state: Mutex::new(State {
                 status: PlaybackStatus {
                     state: PlaybackState::NotStarted,
                     lap: 1,
                     frame: 0,
-                    frames_total,
-                    recorded_fps,
+                    frames_total: setup.frames_total,
+                    recorded_fps: setup.recorded_fps,
                     delivered_fps: 0.0,
                     lag_ms: 0.0,
                     warm_up: WarmUpState::Unknown,
-                    at_end,
+                    at_end: setup.at_end,
+                    paused: false,
+                    time_frozen: false,
+                    pace: PlaybackPace::Speed(SpeedFactor::LIFE),
+                    still_repeats: 0,
                 },
                 active: None,
                 directors: Vec::new(),
                 independent: Vec::new(),
+                frozen_steps: 0,
+                frozen_steps_done: 0,
             }),
+            time: setup.time,
+            journal: setup.journal,
+            speed_limits: setup.speed_limits,
         }
     }
 
@@ -53,12 +99,16 @@ impl SceneTransport {
 
     /// Новая позиция основной камеры: она подчиняется командам.
     pub(crate) fn register(&self, director: Arc<Mutex<Director>>) {
-        self.lock().directors.push(director);
+        let mut state = self.lock();
+        // Новая позиция ещё никому не отдана: замок берётся под замком состояния без риска тупика.
+        lock_director(&director).set_paused(state.status.paused);
+        state.directors.push(director);
     }
 
     /// Самостоятельная позиция второй камеры; живёт, пока жива её сессия.
     pub(crate) fn register_independent(&self, director: &Arc<Mutex<Director>>) {
         let mut state = self.lock();
+        lock_director(director).set_paused(state.status.paused);
         state.independent.retain(|known| known.strong_count() > 0);
         state.independent.push(Arc::downgrade(director));
     }
@@ -71,6 +121,63 @@ impl SceneTransport {
     /// Поток подачи отмечает, что происходит.
     pub(crate) fn update(&self, change: impl FnOnce(&mut PlaybackStatus)) {
         change(&mut self.lock().status);
+    }
+
+    pub(crate) fn pace(&self) -> PlaybackPace {
+        self.lock().status.pace
+    }
+
+    /// Ждёт ли точный шаг своего кадра.
+    pub(crate) fn has_frozen_step(&self) -> bool {
+        self.lock().frozen_steps > 0
+    }
+
+    /// Основная камера сделала точный шаг: подала кадр или убедилась, что подавать дальше нечего.
+    pub(crate) fn consume_frozen_step(&self) {
+        let mut state = self.lock();
+        // Заказ могли снять (часы пустили), пока кадр подавался: тогда и второй камере шагать не за кем.
+        if state.frozen_steps > 0 {
+            state.frozen_steps -= 1;
+            state.frozen_steps_done += 1;
+        }
+    }
+
+    /// Сколько точных шагов уже сделано: вторая камера делает столько же, и всегда после основной.
+    pub(crate) fn frozen_steps_done(&self) -> u64 {
+        self.lock().frozen_steps_done
+    }
+
+    fn record(&self, command: TransportCommand) {
+        self.journal.record(&Record::Control { command });
+    }
+
+    fn set_paused(&self, paused: bool) {
+        let directors = {
+            let mut state = self.lock();
+            state.status.paused = paused;
+            state.all()
+        };
+        // Часы — первыми: стоп-кадр идёт в темпе жизни с того же мгновения.
+        if paused {
+            self.time.hold_life_pace(LifePaceReason::Pause);
+        } else {
+            self.time.release_life_pace(LifePaceReason::Pause);
+        }
+        // Замок транспорта отпущен: замок позиции берётся только без него.
+        for director in directors {
+            lock_director(&director).set_paused(paused);
+        }
+    }
+
+    fn set_frozen(&self, frozen: bool) {
+        let mut state = self.lock();
+        state.status.time_frozen = frozen;
+        state.frozen_steps = 0;
+        if frozen {
+            self.time.freeze();
+        } else {
+            self.time.unfreeze();
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -86,11 +193,8 @@ pub(crate) fn lock_director(director: &Mutex<Director>) -> std::sync::MutexGuard
 
 impl PlaybackTransport for SceneTransport {
     fn restart(&self) {
-        let targets: Vec<Arc<Mutex<Director>>> = {
-            let state = self.lock();
-            let independent = state.independent.iter().filter_map(Weak::upgrade);
-            state.active.iter().cloned().chain(independent).collect()
-        };
+        self.record(TransportCommand::Restart);
+        let targets = self.lock().shown();
         for director in targets {
             lock_director(&director).restart();
         }
@@ -100,13 +204,75 @@ impl PlaybackTransport for SceneTransport {
         let directors = {
             let mut state = self.lock();
             state.status.at_end = at_end;
-            let independent = state.independent.iter().filter_map(Weak::upgrade);
-            state.directors.iter().cloned().chain(independent).collect::<Vec<_>>()
+            state.all()
         };
-        // Замок транспорта отпущен: замок позиции берётся только без него.
         for director in directors {
             lock_director(&director).set_at_end(at_end);
         }
+    }
+
+    fn pause(&self) {
+        self.record(TransportCommand::Pause);
+        self.set_paused(true);
+    }
+
+    fn resume(&self) {
+        self.record(TransportCommand::Resume);
+        self.set_paused(false);
+    }
+
+    fn step_still(&self, frames: NonZeroU32) {
+        self.record(TransportCommand::StepStill { frames: frames.get() });
+        // Шаги — раньше паузы: иначе подача успела бы встать и начать повторы там, где просят идти дальше.
+        let targets = self.lock().shown();
+        for director in targets {
+            lock_director(&director).add_steps(frames.get());
+        }
+        self.set_paused(true);
+    }
+
+    fn set_pace(&self, pace: PlaybackPace) -> Result<(), PaceOutOfRange> {
+        let (speed, command) = match pace {
+            PlaybackPace::Speed(speed) => {
+                if !self.speed_limits.contains(&speed.value()) {
+                    return Err(PaceOutOfRange {
+                        requested: speed.value(),
+                        slowest: *self.speed_limits.start(),
+                        fastest: *self.speed_limits.end(),
+                    });
+                }
+                (speed, TransportCommand::Speed { factor: speed.value() })
+            }
+            // Между прыжками часы идут в темпе жизни: такт экрана и сроки живут.
+            PlaybackPace::Unlimited => (SpeedFactor::LIFE, TransportCommand::Unlimited),
+        };
+        self.record(command);
+        let mut state = self.lock();
+        state.status.pace = pace;
+        self.time.set_speed(speed);
+        Ok(())
+    }
+
+    fn speed_limits(&self) -> RangeInclusive<f64> {
+        self.speed_limits.clone()
+    }
+
+    fn freeze_time(&self) {
+        self.record(TransportCommand::FreezeTime);
+        self.set_frozen(true);
+    }
+
+    fn unfreeze_time(&self) {
+        self.record(TransportCommand::UnfreezeTime);
+        self.set_frozen(false);
+    }
+
+    fn step_frozen(&self) {
+        if !self.time.is_frozen() {
+            self.set_frozen(true);
+        }
+        self.record(TransportCommand::StepFrozen);
+        self.lock().frozen_steps += 1;
     }
 
     fn status(&self) -> PlaybackStatus {

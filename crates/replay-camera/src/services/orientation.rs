@@ -13,8 +13,9 @@ use shell_contract::clock::BoottimeNanos;
 use shell_contract::motion::{OrientationSubscription, SensorSourceError};
 
 use super::Context;
-use super::cursor::TrackCursor;
-use super::worker::{Worker, boottime_now_ns};
+use super::cursor::{TrackCursor, typical_period_ns, value_at};
+use super::worker::{SensorPump, Worker};
+use crate::timeline::LegKind;
 
 pub(super) const ACCELEROMETER_SENSOR: &str = "accelerometer";
 
@@ -30,29 +31,46 @@ pub(super) fn subscribe(context: Arc<Context>) -> Result<OrientationSubscription
     )
     .map_err(|error| failure(error.to_string()))?;
     let prehistory_ns = i64::try_from(context.config.prehistory.as_nanos()).unwrap_or(i64::MAX);
-    let mut cursor = TrackCursor::new(boottime_now_ns(), prehistory_ns);
+    let mut cursor = TrackCursor::new(context.time.boottime_ns(), prehistory_ns);
     let samples_seen = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&samples_seen);
     let tick = context.config.sensor_tick;
-    let step = move || {
+    let timeline = context.timeline.clone();
+    let pump = SensorPump::new(move || {
         // Пока событие некому отдать, отсчёты не тратим: иначе первая ориентация пропала бы.
         let Some(listener) = context.listener() else { return };
         let Some((leg, scene)) = context.current() else { return };
-        for index in cursor.take_due(&leg, &scene.accelerometer, boottime_now_ns()) {
-            let sample = scene.accelerometer[index];
-            let [x, y, z] = sample.value;
+        let track = &scene.accelerometer;
+        let mut observe = |time_ns: i64, [x, y, z]: [f32; 3]| {
             counter.fetch_add(1, Ordering::Relaxed);
             let changed = input.observe(AccelerationSample {
                 x,
                 y,
                 z,
-                time: BoottimeNanos::from_nanos(leg.to_pc(sample.scene_ns)),
+                time: BoottimeNanos::from_nanos(time_ns),
             });
             if let Some(orientation) = changed {
                 listener.deliver(SourceEvent::Orientation(orientation));
             }
+        };
+        let now = context.time.boottime_ns();
+        if matches!(leg.kind, LegKind::Still { .. }) {
+            // Неподвижный телефон: акселерометр показывает то же, что в стоящий момент сцены.
+            let (Some(held), Some(period_ns)) = (value_at(track, leg.scene_start_ns), typical_period_ns(track)) else {
+                return;
+            };
+            for stamp_ns in cursor.take_still(&leg, period_ns, now) {
+                observe(stamp_ns, held);
+            }
+            return;
         }
-    };
-    let worker = Worker::spawn("sim-orientation", tick, step).map_err(|error| failure(error.to_string()))?;
+        for index in cursor.take_due(&leg, track, now) {
+            let sample = track[index];
+            observe(leg.to_pc(sample.scene_ns), sample.value);
+        }
+    });
+    timeline.attach_pump(&pump);
+    let worker =
+        Worker::spawn("sim-orientation", tick, move || pump.run()).map_err(|error| failure(error.to_string()))?;
     Ok(OrientationSubscription::new(samples_seen, Box::new(worker)))
 }

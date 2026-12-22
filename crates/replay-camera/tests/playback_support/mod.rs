@@ -140,9 +140,14 @@ impl Scene {
 
 /// Пишет сцену по действиям: камера 2 с начала, описания камер 1–4 (у 4 записи нет), полные ответы камеры.
 pub fn scene(label: &str, acts: Vec<SyntheticAct>) -> Scene {
+    scene_with(label, |plan| plan.acts = acts)
+}
+
+/// То же с любой правкой плана синтетической сцены.
+pub fn scene_with(label: &str, adjust: impl FnOnce(&mut SyntheticScenePlan)) -> Scene {
     let root = root(label);
     let mut plan = SyntheticScenePlan::plain(SceneId::new(label).expect("имя сцены"), 0);
-    plan.acts = acts;
+    adjust(&mut plan);
     plan.content.camera_descriptions = false;
     plan.content.raw_results = true;
     let inputs = SyntheticInputs {
@@ -161,19 +166,41 @@ pub fn scene(label: &str, acts: Vec<SyntheticAct>) -> Scene {
     Scene { root, truth }
 }
 
+/// Что сделать посреди подачи кадра (на потоке подачи).
+type MidDelivery = Box<dyn FnOnce() + Send>;
+
 /// События бэкенда по порядку.
 #[derive(Default)]
-pub struct Events(Mutex<Vec<BackendEvent>>);
+pub struct Events {
+    log: Mutex<Vec<BackendEvent>>,
+    on_next_capture: Mutex<Option<MidDelivery>>,
+}
 
 impl BackendEventListener for Events {
     fn deliver(&self, event: BackendEvent) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(event);
+        if matches!(event, BackendEvent::CaptureCompleted { .. }) {
+            let action = self
+                .on_next_capture
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(action) = action {
+                action();
+            }
+        }
+        self.log.lock().unwrap_or_else(PoisonError::into_inner).push(event);
     }
 }
 
 impl Events {
     pub fn all(&self) -> Vec<BackendEvent> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.log.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Выполнит `action` внутри подачи следующего кадра: ответ камеры приходит, когда кадр уже отдан потоку, а
+    /// подача ещё не закончена. Так гонка «команда посреди кадра» повторяется без случайности.
+    pub fn on_next_capture(&self, action: impl FnOnce() + Send + 'static) {
+        *self.on_next_capture.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(action));
     }
 }
 

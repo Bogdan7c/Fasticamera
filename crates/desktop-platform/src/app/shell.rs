@@ -25,6 +25,7 @@ use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::event_queue::ShellEventReceiver;
 use shell_contract::motion::MotionSource;
 use shell_contract::thermal::ThermalSource;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::run_journal::RunJournal;
 use crate::stubs::commands::{DesktopShellCommands, PermissionPolicyHandle};
@@ -67,6 +68,8 @@ pub struct DesktopShellPlatform {
     pub source_services: SourceServices,
     /// Доска пометок: на неё службы пишут, чего не исполнили.
     pub notices: NoticeBoard,
+    /// Часы приложения: по ним идёт тихий звук, когда своего звука у источника нет.
+    pub time: SharedTimeSource,
 }
 
 impl ShellPlatform for DesktopShellPlatform {
@@ -86,6 +89,7 @@ impl ShellPlatform for DesktopShellPlatform {
             video_recorder,
             source_services,
             notices,
+            time,
         } = *self;
         let journal = refusals.journal().clone();
         // Черновики прошлого запуска убираются при установке, как Kotlin убирает сирот MediaStore на старте.
@@ -114,7 +118,7 @@ impl ShellPlatform for DesktopShellPlatform {
         };
         let audio: Arc<dyn AudioCaptureService> = match audio {
             Some(audio) => audio,
-            None => Arc::new(SilentAudioCapture::new(journal.clone(), notices)),
+            None => Arc::new(SilentAudioCapture::new(journal.clone(), notices, time)),
         };
         Ok(InstalledShell {
             events,

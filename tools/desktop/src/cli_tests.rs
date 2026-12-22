@@ -9,6 +9,8 @@
 
 use std::path::PathBuf;
 
+use camera_source::SpeedFactor;
+
 use super::*;
 
 fn defaults() -> RepoDefaults {
@@ -122,4 +124,20 @@ fn contradicting_simulator_arguments_are_refused() {
         parse_invocation(&words("--repeat maybe"), &defaults()),
         Err(CliError::BadValue { .. })
     ));
+}
+
+#[test]
+fn the_speed_flag_sets_the_scene_tempo_and_refuses_nonsense() {
+    let speed = |factor| PlaybackPace::Speed(SpeedFactor::new(factor).expect("темп"));
+    assert_eq!(run_args("--speed 0.25").simulator.pace, Some(speed(0.25)));
+    assert_eq!(run_args("--speed max").simulator.pace, Some(PlaybackPace::Unlimited));
+    assert_eq!(run_args("").simulator.pace, None);
+    assert!(matches!(
+        parse_invocation(&words("--speed 0"), &defaults()),
+        Err(CliError::BadValue { .. })
+    ));
+    assert_eq!(
+        parse_invocation(&words("--speed"), &defaults()),
+        Err(CliError::MissingValue("--speed".to_owned()))
+    );
 }

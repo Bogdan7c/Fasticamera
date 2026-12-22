@@ -26,7 +26,7 @@ use gpu_vulkan::swapchain::PastPresentation;
 
 use super::RenderJournal;
 use crate::backend::PresentOutcome;
-use crate::thread::{MonotonicTimer, SystemMonotonicTimer};
+use shell_contract::time_source::TimeSource;
 
 /// Почему тик вернул `TimedOut` (их различает только место рождения).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,10 +134,11 @@ pub(in crate::vulkan_backend) fn screen_presented_record(
     }
 }
 
-/// Сдвиг `BOOTTIME − MONOTONIC` сейчас, нс. `None` — монотонные часы не прочитались.
-fn boottime_minus_monotonic_now() -> Option<i64> {
-    let monotonic = SystemMonotonicTimer.now().ok()?.as_nanos();
-    let boottime = i64::try_from(frame_journal::boottime_ns()).ok()?;
+/// Сдвиг `BOOTTIME − MONOTONIC` сейчас, нс. Оба чтения — из часов порта: метки журнала живут на его шкале.
+/// `None` — часы не прочитались.
+fn boottime_minus_monotonic_now(time: &dyn TimeSource) -> Option<i64> {
+    let monotonic = time.monotonic().ok()?.as_nanos();
+    let boottime = time.boottime().ok()?.as_nanos();
     Some(boottime.saturating_sub(monotonic))
 }
 
@@ -181,15 +182,15 @@ impl RenderJournal {
     }
 
     /// Система сообщила реальное время показа: запись `screen_presented`.
-    pub(in crate::vulkan_backend) fn emit_screen_presented(&self, past: &PastPresentation) {
+    pub(in crate::vulkan_backend) fn emit_screen_presented(&self, past: &PastPresentation, time: &dyn TimeSource) {
         if !self.sink.is_base_active() {
             return;
         }
-        let Some(offset) = boottime_minus_monotonic_now() else {
+        let Some(offset) = boottime_minus_monotonic_now(time) else {
             tracing::warn!(
                 target: "fasticamera::render::journal",
                 present_id = past.present_id,
-                "монотонные часы не прочитались: время показа не записано в журнал"
+                "часы порта не прочитались: время показа не записано в журнал"
             );
             return;
         };
@@ -201,6 +202,9 @@ impl RenderJournal {
 
 #[cfg(test)]
 mod tests {
+    use shell_contract::clock::BoottimeNanos;
+    use shell_contract::time_source::fake::ManualTimeSource;
+
     use shell_contract::clock::MonotonicNanos;
 
     use super::*;
@@ -299,6 +303,19 @@ mod tests {
         assert_eq!(
             (record.present_id, record.shown_seq, record.shown_sensor_ns),
             (None, None, None)
+        );
+    }
+
+    /// Сдвиг берётся из обоих чтений часов порта, а не из настоящих часов машины.
+    #[test]
+    fn the_boottime_offset_comes_from_the_port_clocks() {
+        let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(1_000), BoottimeNanos::from_nanos(5_000));
+        assert_eq!(boottime_minus_monotonic_now(time.as_ref()), Some(4_000));
+        time.advance(std::time::Duration::from_secs(1));
+        assert_eq!(
+            boottime_minus_monotonic_now(time.as_ref()),
+            Some(4_000),
+            "обе шкалы идут вместе"
         );
     }
 

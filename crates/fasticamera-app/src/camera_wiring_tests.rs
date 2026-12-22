@@ -4,6 +4,7 @@ use camera_core::AppPresence;
 
 use super::*;
 use crate::camera_test_support::{FakeCameraRig, WAIT};
+use shell_contract::time_source::SystemTimeSource;
 
 #[test]
 fn started_engine_reads_the_catalog_and_begins_in_background() {
@@ -162,6 +163,7 @@ fn white_boxes_of_the_composition_root_are_connected_to_the_engine() {
             white_answers: answers.clone(),
             ..CameraLinks::default()
         },
+        SystemTimeSource::shared(),
     );
     let wait_for = |wanted: &dyn Fn(&WhiteDirective) -> bool| {
         let deadline = std::time::Instant::now() + WAIT;
@@ -253,6 +255,7 @@ fn white_memory_opened_by_the_composition_root_receives_the_manual_white_and_rep
             white_memory: WhiteMemoryHandoff::holding(open_white_memory(&directory, &WhiteMemoryConfig::default())),
             ..CameraLinks::default()
         },
+        SystemTimeSource::shared(),
     );
 
     let manual = WhiteBalanceSetting {
@@ -330,6 +333,7 @@ mod auto_exposure_composition {
                 raw_stream: RawStreamServices::detached(),
             },
             links,
+            SystemTimeSource::shared(),
         );
         (services, control)
     }

@@ -5,7 +5,7 @@ use shell_contract::event_queue::{ShellEventReceiver, ShellQueueConfig, shell_ev
 use super::*;
 use crate::event_link::EventLink;
 use crate::run_journal::JOURNAL_FILE_NAME;
-use crate::test_support::{ManualClock, TempDir, read_json_lines};
+use crate::test_support::{TempDir, manual_time, read_json_lines};
 
 struct Rig {
     dir: TempDir,
@@ -16,7 +16,7 @@ struct Rig {
 
 fn rig_with_queue(config: ShellQueueConfig) -> Rig {
     let dir = TempDir::new("text-input");
-    let journal = RunJournal::open(dir.path(), ManualClock::starting_at(0)).expect("журнал");
+    let journal = RunJournal::open(dir.path(), manual_time(0)).expect("журнал");
     let (sender, receiver) = shell_event_channel(config).expect("очередь");
     let (service, tool) = text_input_channel(journal, EventLink::new(sender));
     Rig {

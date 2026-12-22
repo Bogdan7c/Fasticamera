@@ -9,7 +9,8 @@
 //! * [`device`] и [`material`] — виртуальное устройство и индекс сцены;
 //! * [`playback`] — позиция, пул буферов, чтение, освобождение по fence и поток подачи; `backend` — контракт камеры;
 //! * [`journal`] — журнал прогона `replay.jsonl`;
-//! * [`timeline`] — единственное место, где время сцены переводится на часы ПК (E55).
+//! * [`scene_time`] — часы сцены: по ним идут все решения и метки (пауза, скорость, заморозка, шаг);
+//! * [`timeline`] — отрезки: где метка сцены приходится на часы прогона и что вставлено между ними (E55).
 //!
 //! На Android crate пустой: в APK он не входит, но стадия `clippy-android --workspace` его собирает.
 #![cfg(not(target_os = "android"))]
@@ -21,6 +22,7 @@ pub mod journal;
 pub mod library;
 pub mod material;
 pub mod playback;
+pub mod scene_time;
 pub mod services;
 mod source;
 pub mod timeline;

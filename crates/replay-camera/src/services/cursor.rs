@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use crate::timeline::{Leg, LegId};
+use crate::timeline::{Leg, LegId, LegKind};
 
 /// Значение с меткой сцены (нс, часы телефона).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,4 +64,52 @@ impl TrackCursor {
         }
         start..end
     }
+
+    /// Метки прогона для отсчётов стоп-кадра: в темпе датчика после уже отданных, не позже `now_pc_ns` и горизонта
+    /// стоп-кадра. Значения у них — от неподвижного телефона, их даёт вызывающий. Не стоп-кадр — пусто.
+    pub(super) fn take_still(&mut self, leg: &Leg, period_ns: i64, now_pc_ns: i64) -> impl Iterator<Item = i64> {
+        let (mut next, until) = match leg.kind {
+            LegKind::Still {
+                frame_pc_ns,
+                horizon_ns,
+            } => {
+                let until = horizon_ns.min(now_pc_ns).min(leg.pc_end_ns.unwrap_or(i64::MAX));
+                let first = if self.last_pc_ns == i64::MIN {
+                    // Подписка открыта на стоп-кадре: как у включённого датчика, есть немного истории.
+                    frame_pc_ns.max(self.born_pc_ns).saturating_sub(self.prehistory_ns)
+                } else {
+                    self.last_pc_ns.saturating_add(period_ns)
+                };
+                // После прыжка часов досылается не больше предыстории: кольцу потребителя старее не нужно.
+                (first.max(until.saturating_sub(self.prehistory_ns)), until)
+            }
+            LegKind::Running | LegKind::Resumed => (1, 0),
+        };
+        let period_ns = period_ns.max(1);
+        let stamps: Vec<i64> = std::iter::from_fn(|| {
+            (next <= until).then(|| {
+                let stamp = next;
+                next = next.saturating_add(period_ns);
+                stamp
+            })
+        })
+        .collect();
+        if let Some(&last) = stamps.last() {
+            self.last_pc_ns = last;
+        }
+        stamps.into_iter()
+    }
+}
+
+/// Средний шаг дорожки, нс: в этом темпе идут отсчёты стоп-кадра. `None` — по одному отсчёту темпа не узнать.
+pub(super) fn typical_period_ns<Value>(track: &[Stamped<Value>]) -> Option<i64> {
+    let intervals = i64::try_from(track.len().checked_sub(1)?).ok()?;
+    let span = track.last()?.scene_ns.saturating_sub(track.first()?.scene_ns);
+    span.checked_div(intervals).filter(|period| *period > 0)
+}
+
+/// Показание дорожки, действующее в момент `scene_ns`: последнее не позже него, а до начала дорожки — первое.
+pub(super) fn value_at<Value: Copy>(track: &[Stamped<Value>], scene_ns: i64) -> Option<Value> {
+    let passed = track.partition_point(|sample| sample.scene_ns <= scene_ns);
+    track.get(passed.saturating_sub(1)).map(|sample| sample.value)
 }

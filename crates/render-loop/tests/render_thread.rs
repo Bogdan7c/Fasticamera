@@ -10,6 +10,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -44,6 +45,7 @@ fn start_rig(configure: impl FnOnce(&Probe)) -> Rig {
     let (clock, clock_stop) = FakeClock::new();
     let commands = Arc::new(FakeCommands::default());
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig {
             // Fake показывает кадры по 120 Гц; по умолчанию просим 60.
             preferred_frame_rate_hz: 120.0,
@@ -515,6 +517,7 @@ fn invalid_config_is_rejected_before_thread_starts() {
         ..RenderLoopConfig::default()
     };
     let result = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config,
         backend: FakeBackend::new(Probe::new(journal)),
         clock,

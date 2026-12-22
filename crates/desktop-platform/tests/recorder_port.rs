@@ -16,12 +16,10 @@ mod audio_fakes;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use camera_source::{NoticeBoard, NoticeKind};
-use desktop_platform::clock::MonotonicClock;
 use desktop_platform::event_link::EventLink;
 use desktop_platform::run_journal::{JOURNAL_FILE_NAME, RunJournal};
 use desktop_platform::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
@@ -29,11 +27,12 @@ use desktop_platform::stubs::video_recorder::{
     DesktopVideoRecorder, FILE_NOT_WRITTEN_NOTICE_KEY, RecordingLog, RecordingState,
 };
 use fasticamera::video_recording::ShellVideoEncoderPort;
-use shell_contract::clock::MonotonicNanos;
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
 use shell_contract::event::ShellEvent;
 use shell_contract::event_queue::{ShellEventReceiver, ShellQueueConfig, shell_event_channel};
 use shell_contract::permission::AudioPermission;
 use shell_contract::surface::{NativeSurface, PresentedFrame};
+use shell_contract::time_source::fake::ManualTimeSource;
 use shell_contract::video_recorder::{VideoOutputTarget, VideoRecorderService};
 use video_contract::{
     AudioFormat, AudioRecordingConfig, ContainerFormat, Mp4MuxerBackend, PcmBitDepth, StorageDestination, VideoCodec,
@@ -50,15 +49,6 @@ const FIRST_PTS_NS: i64 = 5_000_000_000;
 const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
 /// Сколько ждём первый кусок звука от потока захвата.
 const AUDIO_WAIT: Duration = Duration::from_secs(10);
-
-struct TestClock(AtomicU64);
-
-impl MonotonicClock for TestClock {
-    fn now(&self) -> MonotonicNanos {
-        let tick = self.0.fetch_add(1, Ordering::Relaxed);
-        MonotonicNanos::from_nanos(i64::try_from(tick).expect("тиков немного"))
-    }
-}
 
 /// Папка теста, удаляется с тестом.
 struct Folder(PathBuf);
@@ -104,7 +94,11 @@ enum Sound {
 fn stand(label: &str, sound: Sound) -> Stand {
     let journal_folder = Folder::new(&format!("{label}-journal"));
     let video_folder = Folder::new(&format!("{label}-video"));
-    let journal = RunJournal::open(&journal_folder.0, Arc::new(TestClock(AtomicU64::new(1)))).expect("журнал");
+    let journal = RunJournal::open(
+        &journal_folder.0,
+        ManualTimeSource::starting_at(MonotonicNanos::from_nanos(1), BoottimeNanos::from_nanos(1)),
+    )
+    .expect("журнал");
     let (sender, events) = shell_event_channel(ShellQueueConfig::default()).expect("очередь");
     let refusals = CommandRefusals::new(journal, EventLink::new(sender), PlatformFailureCounter::new());
     let notices = NoticeBoard::default();

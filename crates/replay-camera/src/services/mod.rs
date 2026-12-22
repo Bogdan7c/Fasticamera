@@ -32,10 +32,11 @@ use shell_contract::thermal::ThermalSource;
 use thiserror::Error;
 
 pub use library::ServiceScene;
-pub use worker::boottime_now_ns;
+pub(crate) use worker::SensorPump;
 
 use self::library::SceneTracks;
 use self::worker::Worker;
+use crate::scene_time::SceneTime;
 use crate::timeline::{Leg, PlaybackTimeline, SceneName};
 
 /// Настройки служб.
@@ -82,6 +83,8 @@ type ListenerSlot = Mutex<Option<Arc<dyn SourceEventListener>>>;
 struct Context {
     scenes: Vec<SceneTracks>,
     timeline: PlaybackTimeline,
+    /// Часы сцены: по ним наступают отсчёты и блоки звука.
+    time: Arc<SceneTime>,
     notices: NoticeBoard,
     config: ServicesConfig,
     /// Настройки датчиков телефона по умолчанию: частота и пороги ориентации, длина истории гравитации.
@@ -139,6 +142,7 @@ impl ReplayServices {
         scenes: &[ServiceScene],
         timeline: PlaybackTimeline,
         notices: NoticeBoard,
+        time: Arc<SceneTime>,
         config: ServicesConfig,
     ) -> Result<Self, ServicesError> {
         let scenes = scenes.iter().map(SceneTracks::load).collect::<Result<Vec<_>, _>>()?;
@@ -148,6 +152,7 @@ impl ReplayServices {
         let context = Arc::new(Context {
             scenes,
             timeline,
+            time,
             notices,
             config,
             shell,

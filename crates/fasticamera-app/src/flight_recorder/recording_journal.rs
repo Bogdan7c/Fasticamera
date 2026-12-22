@@ -27,6 +27,7 @@ use frame_journal::{
     SceneJournalStart,
 };
 
+use super::journal_time::JournalTime;
 use super::mux_packets::MuxPacketJournal;
 use super::recording_header::StartEnvironment;
 use super::service_wiring::RecorderIdentity;
@@ -41,6 +42,8 @@ struct Target {
     /// Откуда брать нагрев, питание и режим подсказки для заголовка; части подключаются корнем композиции позже
     /// журнала.
     environment: StartEnvironmentSource,
+    /// Часы меток службы: ими же метится начало записи сэмпла в файл (`muxer_write`).
+    time: JournalTime,
 }
 
 /// Журнал записи видео для одного рекордера. Клон делит состояние «журнал этой записи открыт».
@@ -72,6 +75,7 @@ impl RecordingJournal {
         sink: JournalSink,
         identity: RecorderIdentity,
         environment: StartEnvironmentSource,
+        time: JournalTime,
     ) -> Self {
         Self {
             target: Some(Arc::new(Target {
@@ -79,6 +83,7 @@ impl RecordingJournal {
                 sink,
                 identity,
                 environment,
+                time,
             })),
             started: Arc::new(AtomicBool::new(false)),
         }
@@ -203,7 +208,7 @@ impl RecordingJournal {
     /// Журнал пакетов для сессии записи файла выбранным муксером. Пустышка, если журнал записи не открыт.
     pub fn packet_journal(&self, backend: MuxerBackend) -> MuxPacketJournal {
         match &self.target {
-            Some(target) if self.is_open() => MuxPacketJournal::new(target.sink.clone(), backend),
+            Some(target) if self.is_open() => MuxPacketJournal::new(target.sink.clone(), backend, target.time.clone()),
             Some(_) | None => MuxPacketJournal::disabled(),
         }
     }

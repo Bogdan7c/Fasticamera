@@ -129,8 +129,8 @@ pub fn flash_frame_choice(
     shot: FlashShotId,
     pressed_at: shell_contract::clock::MonotonicNanos,
 ) -> still_contract::frame_choice::FrameChoice {
-    use crate::clock_offset::{ClockOffsetSource, SystemClocks};
-    let offset = SystemClocks.sample_offset().expect("системные часы читаются");
+    use crate::clock_offset::{ClockOffsetSource, PortClocks};
+    let offset = PortClocks::system().sample_offset().expect("системные часы читаются");
     still_contract::frame_choice::FrameChoice::FlashFrame {
         sensor_timestamp: SensorTimestamp::from_nanos(
             offset.monotonic_to_boottime(pressed_at).as_nanos() + 700_000_000,

@@ -11,9 +11,10 @@ use raw_frame_stream::LosslessFrames;
 use raw_series::scene::{ConfigPart, SceneId, SceneStream};
 use raw_series::{RecordingEnvironment, SeriesOrigin};
 use shell_contract::thermal::ThermalSource;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::config::SceneRecorderConfig;
-use crate::ports::{ClockPort, FrameBytesPort, FramesStoragePort, FreeSpacePort, StreamLossPort};
+use crate::ports::{DatePort, FrameBytesPort, FramesStoragePort, FreeSpacePort, StreamLossPort};
 use crate::sensor_feed::SensorFeed;
 
 /// Поток кадров одной камеры сцены: очередь «ни одного молча» и порт чтения буфера.
@@ -54,7 +55,11 @@ pub struct SceneParts {
 #[derive(Clone)]
 pub struct ScenePorts {
     pub free_space: Arc<dyn FreeSpacePort>,
-    pub clock: Arc<dyn ClockPort>,
+    /// Часы приложения: сроки (первый кадр, тишина, возврат потока) и метка `BOOTTIME` начала сцены. Ожидания
+    /// накопителя и камеры-ячеек идут по настоящим часам.
+    pub time: SharedTimeSource,
+    /// Настенная дата начала сцены.
+    pub date: Arc<dyn DatePort>,
     pub frames_storage: Arc<dyn FramesStoragePort>,
     pub stream_loss: Arc<dyn StreamLossPort>,
     pub thermal: Arc<dyn ThermalSource>,

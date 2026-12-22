@@ -24,11 +24,16 @@ use crate::still_event_forwarder::DevelopEventForwarder;
 use crate::still_screen_ledger::{StillScreenLedger, StillThumbnailSink};
 use crate::still_test_support::{RenderMode, StillRig, facts_for, shot, wait_until};
 use photo_output::service::DevelopSubmitError;
+use shell_contract::time_source::SystemTimeSource;
 use still_contract::develop::DevelopEvent;
 
 /// Таблица без экрана: тестам пересылки событий она нужна только как приёмник миниатюр.
 fn standalone_ledger() -> Arc<StillScreenLedger> {
-    Arc::new(StillScreenLedger::new(Arc::new(CaptureCompletionSlot::default()), 8))
+    Arc::new(StillScreenLedger::new(
+        Arc::new(CaptureCompletionSlot::default()),
+        8,
+        SystemTimeSource::shared(),
+    ))
 }
 
 fn forwarder_for(rig: &StillRig, ledger: &Arc<StillScreenLedger>) -> DevelopEventForwarder {

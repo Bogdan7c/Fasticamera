@@ -22,7 +22,7 @@
 //! ## Как сценарий ведёт замер
 //!
 //! На каждом тике маршрутизатора сценарий забирает показания (`PowerSampling::drain_samples`),
-//! читает `CLOCK_MONOTONIC` (`clock_offset::monotonic_now`) и вызывает
+//! читает `CLOCK_MONOTONIC` (`clock_offset::system_monotonic_now`) и вызывает
 //! [`AbPowerExperiment::on_tick`]. Ответ [`AbStep::Measure`] говорит, должна ли стадия сейчас быть
 //! включена: сценарий применяет это (идемпотентно) к ISP. [`AbStep::Finished`] — замер окончен,
 //! отчёт в [`AbPowerExperiment::report`]. Переключение стадии отстаёт от границы окна на тик —

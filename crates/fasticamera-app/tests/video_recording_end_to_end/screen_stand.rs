@@ -50,6 +50,7 @@ use ui_kit::tokens::UiKitTokens;
 use video_contract::{StorageDestination, VideoDeviceLimits};
 
 use super::fakes::{FakeClock, FakeRender, FakeShellPlatform, FakeStillPlatform, RecordingPlatformBridge};
+use shell_contract::time_source::SystemTimeSource;
 
 const SURFACE: SurfaceSize = SurfaceSize {
     width_px: 1080,
@@ -154,6 +155,7 @@ impl ScreenStand {
                     .map_or_else(frame_journal::JournalSink::disabled, |link| link.sink().clone()),
                 ..CameraLinks::default()
             },
+            SystemTimeSource::shared(),
         );
         let handle = services.running().expect("движок запущен").handle().clone();
 
@@ -171,7 +173,7 @@ impl ScreenStand {
             Arc::clone(&platform) as Arc<dyn shell_contract::haptics::HapticsService>,
             Arc::new(SilentShutterSound::default()),
             Arc::clone(&render) as Arc<dyn fasticamera::viewfinder_control::RenderControl>,
-            Arc::clone(&clock) as Arc<dyn video_output::ClockPort>,
+            Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
         )
         .with_camera(handle.clone())
         .with_video_pool_demand_control(

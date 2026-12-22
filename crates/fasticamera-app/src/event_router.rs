@@ -19,6 +19,7 @@ use shell_contract::event::{ShellEvent, ShellEventKind};
 use shell_contract::event_queue::{ReceiveError, ShellEventReceiver};
 use shell_contract::motion::GyroRequest;
 use shell_contract::thermal_policy::ThermalPolicy;
+use shell_contract::time_source::SharedTimeSource;
 
 use render_loop::mailbox::InboxDelivery;
 
@@ -143,6 +144,9 @@ pub struct RouterParts {
     pub settings: Option<SettingsWiring>,
     /// Платформа RAW-сцен (sim-04): `None` — сцен нет (нет каталога в конфиге запуска, ПК-сценарии, тесты).
     pub scene_recording: Option<crate::scene_recording::SceneRecordingWiring>,
+    /// Часы приложения: по ним принимаются все решения со сроком (пауза, восстановление экрана, повтор итога,
+    /// сценарии). Темп тика при этом настоящий: маршрутизатор обязан жить и на стоящих часах.
+    pub time: SharedTimeSource,
 }
 
 /// Итог одного шага маршрутизатора.
@@ -185,6 +189,8 @@ pub struct EventRouter {
     /// Журнал «чёрный ящик» ЭТОГО приложения для рекордеров наблюдающих сценариев (E16): из него сценарий берёт журнал
     /// записи (sim-06: раньше — из среды процесса). По умолчанию — недоступный: записи сценариев идут без журнала.
     scenario_flight_recorder: crate::flight_recorder::FlightRecorderLink,
+    /// Часы приложения (см. [`RouterParts::time`]).
+    time: SharedTimeSource,
 }
 
 /// Источник состояния видеозаписи для порядка паузы.
@@ -252,6 +258,7 @@ impl EventRouter {
             scenario_flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable(
                 "журнал сценариям не подключён",
             ),
+            time: parts.time,
         };
         (router, ScenarioStarter { sender })
     }
@@ -368,10 +375,12 @@ impl EventRouter {
             Err(ReceiveError::SendersGone) => return RouterStep::Stopped,
         };
         self.drive_scenario(|scenario, context| scenario.on_tick(context));
-        self.release_camera_after_recording_if_due(Instant::now());
-        self.maintain_camera_screen(Instant::now());
+        // Одно «сейчас» на тик: сроки всех решений ниже сверяются с одним моментом часов приложения.
+        let now = self.time.instant();
+        self.release_camera_after_recording_if_due(now);
+        self.maintain_camera_screen(now);
         self.saf_picker.iter().for_each(|broker| _ = broker.redeliver_parked());
-        self.repeat_result_if_due(Instant::now());
+        self.repeat_result_if_due(now);
         step
     }
 
@@ -406,6 +415,7 @@ impl EventRouter {
             camera: &self.camera,
             orientation: self.display.orientation(),
             safe_area: self.display.safe_area(),
+            time: &self.time,
         };
         self.camera_screen.install(&environment);
     }
@@ -418,6 +428,7 @@ impl EventRouter {
             camera: &self.camera,
             orientation: self.display.orientation(),
             safe_area: self.display.safe_area(),
+            time: &self.time,
         };
         self.camera_screen.maintain(now, &environment);
     }
@@ -529,7 +540,10 @@ impl EventRouter {
             signal: self.video_interrupt.as_ref(),
             state: self.recording_state.source(&self.camera_screen),
         };
-        match self.pause.on_paused(cause, Instant::now(), &recording, &self.camera) {
+        match self
+            .pause
+            .on_paused(cause, self.time.instant(), &recording, &self.camera)
+        {
             PauseStep::CameraReleased(dispatch) => log_camera_dispatch(dispatch, "paused"),
             PauseStep::ReleaseDeferredUntilRecordingSettles => {}
         }
@@ -606,7 +620,7 @@ impl EventRouter {
             &self.camera_screen,
             &self.scenario_flight_recorder,
             self.gyro_request,
-            Instant::now(),
+            &self.time,
             self.output.as_mut(),
             name,
         );
@@ -654,6 +668,7 @@ impl EventRouter {
             camera: &self.camera,
             orientation: self.display.orientation(),
             safe_area: self.display.safe_area(),
+            time: &self.time,
         };
         self.camera_screen.resume_after_scenario(&environment);
         // Подсказка владельцу — состояние на экране, а не импульс: при любом конце сценария (в том числе
@@ -663,7 +678,7 @@ impl EventRouter {
             scenario: name.to_owned(),
             outcome,
         });
-        self.result_echo.arm(Instant::now());
+        self.result_echo.arm(self.time.instant());
     }
 }
 

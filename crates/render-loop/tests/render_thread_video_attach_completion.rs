@@ -17,6 +17,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -205,6 +206,7 @@ fn start() -> Rig {
     let script = Arc::new(AttachScript::default());
     let clock = Arc::new(QuietClockState::default());
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig::default(),
         backend: SlowAttachBackend {
             display: FakeBackend::new(Probe::new(Arc::clone(&journal))),

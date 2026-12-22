@@ -100,7 +100,10 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
         camera: camera_platform,
         performance_hints,
         scenario_output,
+        time,
     } = platform;
+    // Журнал собран до приложения: часы ему отдаются раньше всего, чтобы метки были с той же шкалы, что у кадров.
+    flight_recorder.attach_time(Arc::clone(&time));
     let UserState { settings, look } = open_user_state(launch_config, app_directory, &flight_recorder, launch_look)?;
     // Дальше по сборке живёт конфиг С НАЛОЖЕННЫМИ настройками: рендер, камера и снимок читают его, а не исходный,
     // поэтому стартуют сразу с выбором человека.
@@ -167,6 +170,7 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
         // Кэш пайплайнов GPU между запусками: файл в той же папке приложения.
         pipeline_cache: Arc::new(PipelineCacheFile::in_app_directory(app_directory)),
         journal: journal_sink.clone(),
+        time: Arc::clone(&time),
     });
     // Камера узнаёт, есть ли у нашего AE рендер: без него она получит вендорский AE (с предупреждением).
     links.render_auto_exposure = render_auto_exposure;
@@ -191,6 +195,7 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
         &streams.primary,
         &streams.secondary,
         links,
+        Arc::clone(&time),
     );
     let scene_recording = streams.scene_control.as_ref().and_then(|control| match camera.scene {
         SceneCameraSupport::Available(camera_ports) => assemble_scene_wiring(SceneAssemblyInputs {
@@ -207,6 +212,7 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
             camera_ports,
             control,
             denoise_presets: &denoise_presets,
+            time: Arc::clone(&time),
         }),
         SceneCameraSupport::Absent => {
             tracing::warn!(target: "fasticamera::scene_platform", "каталог сцен задан, но камера платформы не отдаёт частей для сцены: записи сцен не будет");
@@ -215,7 +221,14 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
     });
     let scene_sharing = assemble_scene_sharing_for(config, scene_recording.as_ref(), &flight_recorder);
     // Снимок: настоящая служба, если есть рендер, камера и паспорт телефона; иначе явный запасной фейк.
-    let still = assemble_still(config, still_shell_ports, render.still, &camera.services, flash_relay);
+    let still = assemble_still(
+        config,
+        still_shell_ports,
+        render.still,
+        &camera.services,
+        flash_relay,
+        Arc::clone(&time),
+    );
     // План снимка стартует со значениями настроек (качество, каталог, зеркало, виньетирование) — до первого кадра.
     still
         .plan_settings
@@ -244,6 +257,7 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
                 .map(|control| Arc::clone(control) as Arc<dyn RawSceneStreamPort>),
         }),
         scene_recording,
+        time,
     });
     // Диалог ввода текста (решение 197): брокер ведёт запросы и ответы. Приёмник итогов подключит экран камеры
     // (`TextInputBroker::set_sink`), пока его нет — ответы считаются и логируются.

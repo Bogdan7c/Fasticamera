@@ -18,7 +18,6 @@ use video_contract::{
     AudioRecordingConfig, LowSpaceWarningThreshold, ResolvedVideoProfile, StabilizationMode, StorageDestination,
     VideoDeviceLimits, VideoProfileRequest, VideoStopReason, resolve_video_profile,
 };
-use video_output::ClockPort;
 use video_stabilization::VideoOrientationHint;
 
 use super::fakes::{FakeClock, FakeRender, FakeShellPlatform, RecordingPlatformBridge};
@@ -38,7 +37,7 @@ fn rig() -> Rig {
         Arc::clone(&platform) as Arc<dyn HapticsService>,
         Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
         Arc::clone(&render) as Arc<dyn RenderControl>,
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
     );
     Rig { recorder, render }
 }

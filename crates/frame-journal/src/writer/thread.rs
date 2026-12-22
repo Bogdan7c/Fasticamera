@@ -9,7 +9,6 @@ use super::command::{BeginRequest, Command, EndRequest};
 use super::prehistory::Prehistory;
 use super::queues::WriterQueues;
 use super::session::RecordingSession;
-use crate::clock::boottime_ns;
 use crate::config::JournalConfig;
 use crate::directory::JournalDirectory;
 use crate::loss::LossTally;
@@ -127,7 +126,7 @@ impl WriterThread {
     /// Вычерпывает все очереди (основную, полосу сводок, полосы слоя `stabilization`, `processing` и `three_a`; не
     /// больше их ёмкости за раз, чтобы нагруженный продюсер не запер цикл) и учитывает потери приёмника по каждой полосе.
     fn drain_queue(&mut self) {
-        let now_ns = boottime_ns();
+        let now_ns = self.shared.now_ns();
         for stamped in self.queues.drain_in_time_order(&self.config) {
             self.route(stamped, now_ns);
         }
@@ -180,7 +179,7 @@ impl WriterThread {
             Ok(mut session) => {
                 if !evicted_by_limit.is_empty() {
                     let ordinal = self.shared.next_ordinal();
-                    session.report_lost(evicted_by_limit, LossLane::Base, boottime_ns(), ordinal);
+                    session.report_lost(evicted_by_limit, LossLane::Base, self.shared.now_ns(), ordinal);
                 }
                 let path = session.path().to_owned();
                 if request.reply.send(Ok(path.clone())).is_ok() {
@@ -251,6 +250,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::clock::boottime_ns;
     use crate::layer::{LayerSet, WarpGridDetail};
     use crate::recording::{
         AppInfo, DeviceInfo, JournalStartDetails, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,

@@ -58,7 +58,7 @@ fn scene_opens_plays_repeats_on_demand_and_is_replaced_over_the_socket() {
         SimulatorArgs {
             selection: Some(SceneSelection::Scene(scenes.join("short"))),
             scenes_root: Some(scenes),
-            repeat: None,
+            ..SimulatorArgs::default()
         },
     ) else {
         return;

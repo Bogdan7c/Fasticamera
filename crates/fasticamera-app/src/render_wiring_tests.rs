@@ -20,6 +20,7 @@ use shell_contract::surface::{
 use shell_contract::vsync::{FrameTimelines, VsyncTimeline};
 
 use super::*;
+use shell_contract::time_source::SystemTimeSource;
 
 /// Окно, которое сообщает, что его отпустили.
 struct TrackedWindow(Arc<AtomicBool>);
@@ -130,6 +131,7 @@ fn spawn_runtime(fail_attach: bool) -> (RenderRuntime, Arc<Mutex<u64>>) {
             frames: Arc::clone(&frames),
         },
         clock: SteadyClock { sequence: 0 },
+        time: SystemTimeSource::shared(),
         commands: Arc::new(SilentCommands),
         performance_hints: std::sync::Arc::new(shell_contract::performance_hint::NoPerformanceHints::new(
             "тест без ADPF",

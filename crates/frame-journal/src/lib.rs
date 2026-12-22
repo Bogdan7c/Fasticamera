@@ -49,7 +49,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub use clock::boottime_ns;
+pub use clock::{JournalClock, boottime_ns};
 pub use config::{
     ConfigError, DEFAULT_PROCESSING_QUEUE_CAPACITY, DEFAULT_STABILIZATION_QUEUE_CAPACITY, DEFAULT_SUMMARY_GRID_SIDE,
     DEFAULT_THREE_A_QUEUE_CAPACITY, JournalConfig, MAX_SUMMARY_GRID_SIDE,

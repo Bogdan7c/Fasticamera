@@ -20,7 +20,8 @@ use raw_series::scene::synthetic::{SyntheticAxis, SyntheticMatrix, SyntheticMoti
 use serde_json::{Value, json};
 use support::picture::{Field, wait_moving};
 use support::scene_app::{
-    PAUSE_BUTTON, SHUTTER, SceneLaunch, VIDEO_TAB, json_lines, notice, replay_journal, start_scene_with, tap,
+    PAUSE_BUTTON, SHUTTER, SceneLaunch, VIDEO_TAB, json_lines, notice, replay_journal, send, start_scene_with,
+    stop_quickly, tap,
 };
 use support::scenes::SceneSpec;
 use support::{FIRST_FRAME_DEADLINE, InProcessApp, gpu_turn, poll_until};
@@ -363,4 +364,48 @@ fn a_known_shake_in_the_scene_gyro_reaches_the_stabilizer_with_its_sign_and_size
         slope(2)
     );
     assert_eq!(app.stop(), Vec::<String>::new());
+}
+
+/// Запись через стоп-кадр: приёмник получает кадры и на нём, шкала файла без разрыва, ничего не потеряно, а после
+/// «играть» сцена идёт со следующего кадра. Остановка быстрая и на медленном темпе.
+#[test]
+fn a_recording_runs_through_a_still_frame_on_a_continuous_timeline() {
+    let _turn = gpu_turn();
+    let Some(app) = start_video("record-still", SceneSpec::plain(LONG), &["speed_encoder"]) else {
+        return;
+    };
+    tap(&app, SHUTTER);
+    wait_received(&app, 60);
+    send(&app, "pause");
+    let still_from = report(&app).expect("сессия").frames.len();
+    wait_received(&app, still_from + 90);
+    assert_eq!(app.command("playback")["report"]["state"], "still_frame");
+    send(&app, "resume");
+    let resumed_at = report(&app).expect("сессия").frames.len();
+    wait_received(&app, resumed_at + 60);
+
+    let (receiver, journal) = stop_recording(&app);
+
+    let sensors = live_once(&agreed_frames(&receiver, &journal));
+    let scene = scene_frames(&app, sensors[sensors.len() - 1]);
+    let file: Vec<i64> = receiver.frames.iter().map(|frame| frame.file_pts_us).collect();
+    assert!(file.windows(2).all(|pair| pair[0] < pair[1]), "шкала файла не растёт");
+    assert!(
+        largest_step(&file) < 100_000,
+        "дыра в файле на стоп-кадре: {} мкс",
+        largest_step(&file)
+    );
+    // Индексы кадров сцены в файле: повторы стоп-кадра — один и тот же индекс подряд, дальше — следующий за ним.
+    let indices: Vec<i64> = sensors.iter().map(|sensor| number(&scene[sensor], "index")).collect();
+    let longest_hold = indices.chunk_by(|left, right| left == right).map(<[i64]>::len).max();
+    assert!(longest_hold >= Some(60), "стоп-кадра в файле нет: {longest_hold:?}");
+    assert!(
+        indices
+            .windows(2)
+            .all(|pair| pair[1] == pair[0] || pair[1] == pair[0] + 1),
+        "кадры сцены потеряны или идут не по порядку"
+    );
+
+    send(&app, "speed 0.25");
+    stop_quickly(app);
 }

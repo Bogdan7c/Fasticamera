@@ -1,19 +1,22 @@
 //! Исполнение команд агента: мышь, клавиши и снимок через то же управление настольной сборкой, что у окна.
 //!
 //! Агент ведёт мышь, а не «касания в обход»: так команда проверяет тот же путь, по которому нажимает владелец
-//! (мышь → касание телефона → маршрутизатор → экран). Время нажатий — настоящее: удержание ждёт на потоке агента,
-//! а кадры экрана тем временем идут своим тактом (долгое нажатие распознаётся по кадрам, как на телефоне).
+//! (мышь → касание телефона → маршрутизатор → экран). Длительности нажатий — по часам ПРИЛОЖЕНИЯ: удержание ждёт на
+//! потоке агента, а кадры экрана тем временем идут своим тактом (долгое нажатие распознаётся по кадрам, как на
+//! телефоне). Команда `wait` — настоящая пауза, для неё часы приложения не нужны.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use camera_source::{EndOfMaterial, PlaybackState, PlaybackStatus, PlaybackTransport, WarmUpState};
+use camera_source::{PaceOutOfRange, PlaybackTransport};
 use gpu_vulkan::swapchain::ScreenImage;
 use serde_json::{Value, json};
 use shell_contract::orientation::DeviceOrientation;
 use shell_contract::touch::SurfacePoint;
 
+use super::app_clock::{ClockStands, ensure_running, wait_until};
 use super::command::AgentCommand;
+use super::report::playback_report;
 use crate::app::agent_hooks::AgentHooks;
 use crate::app::control::{ControlError, DesktopControl};
 use crate::app::prompts::PromptBoard;
@@ -70,6 +73,15 @@ pub enum AgentError {
     /// Сценарий не дал итога.
     #[error(transparent)]
     Scenario(#[from] ScenarioRunError),
+    /// Жест не по чему отмерить.
+    #[error(transparent)]
+    Clock(#[from] ClockStands),
+    /// Скорость вне пределов источника.
+    #[error(transparent)]
+    Pace(#[from] PaceOutOfRange),
+    /// Шаг стоп-кадра на стоящих часах ничего не подал бы.
+    #[error("время заморожено: шаг стоп-кадра кадр не подаст — step-exact или unfreeze")]
+    StillStepWhileFrozen,
 }
 
 /// Сеанс агента над запущенной настольной сборкой.
@@ -130,6 +142,38 @@ impl AgentSession {
                 self.transport()?.set_end_of_material(*at_end);
                 Ok(AgentReply::Done)
             }
+            AgentCommand::Pause => {
+                self.transport()?.pause();
+                Ok(AgentReply::Done)
+            }
+            AgentCommand::Resume => {
+                self.transport()?.resume();
+                Ok(AgentReply::Done)
+            }
+            AgentCommand::StepStill(frames) => {
+                let transport = self.transport()?;
+                if transport.status().time_frozen {
+                    return Err(AgentError::StillStepWhileFrozen);
+                }
+                transport.step_still(*frames);
+                Ok(AgentReply::Done)
+            }
+            AgentCommand::Speed(pace) => {
+                self.transport()?.set_pace(*pace)?;
+                Ok(AgentReply::Done)
+            }
+            AgentCommand::FreezeTime => {
+                self.transport()?.freeze_time();
+                Ok(AgentReply::Done)
+            }
+            AgentCommand::UnfreezeTime => {
+                self.transport()?.unfreeze_time();
+                Ok(AgentReply::Done)
+            }
+            AgentCommand::StepExact => {
+                self.transport()?.step_frozen();
+                Ok(AgentReply::Done)
+            }
             AgentCommand::Scenario(name) => {
                 let run = self.hooks()?.scenarios.run(name, SCENARIO_TIMEOUT)?;
                 Ok(AgentReply::Report(
@@ -167,21 +211,25 @@ impl AgentSession {
     }
 
     fn hold_at(&self, at: SurfacePoint, hold: Duration) -> Result<(), AgentError> {
+        self.gesture_start()?;
         self.move_to(at)?;
         self.control.pointer(PointerInput::LeftButton(ButtonState::Pressed))?;
-        std::thread::sleep(hold);
+        self.wait_in_gesture(self.control.time().instant() + hold)?;
         self.control.pointer(PointerInput::LeftButton(ButtonState::Released))?;
         Ok(())
     }
 
     fn drag(&self, from: SurfacePoint, to: SurfacePoint, duration: Duration) -> Result<(), AgentError> {
+        self.gesture_start()?;
         self.move_to(from)?;
         self.control.pointer(PointerInput::LeftButton(ButtonState::Pressed))?;
-        let steps = (duration.as_millis() / DRAG_STEP.as_millis()).max(1);
+        let steps = u32::try_from((duration.as_millis() / DRAG_STEP.as_millis()).max(1)).unwrap_or(u32::MAX);
+        // Сроки шагов считаются от начала: опоздавший шаг не удлиняет жест.
+        let started = self.control.time().instant();
         for step in 1..=steps {
             // Доля пути: шаги равные, последний ровно в конечной точке.
             let share = step as f32 / steps as f32;
-            std::thread::sleep(DRAG_STEP);
+            self.wait_in_gesture(started + DRAG_STEP * step)?;
             self.move_to(SurfacePoint {
                 x_px: from.x_px + (to.x_px - from.x_px) * share,
                 y_px: from.y_px + (to.y_px - from.y_px) * share,
@@ -192,18 +240,35 @@ impl AgentSession {
     }
 
     fn wheel(&self, at: SurfacePoint, lines: f32) -> Result<(), AgentError> {
+        self.gesture_start()?;
         self.move_to(at)?;
         self.control.pointer(PointerInput::Wheel { lines })?;
         // Без окна кадров окна нет: конец щипка по простою колеса закрывает сам сеанс.
-        std::thread::sleep(WHEEL_SETTLE);
+        self.wait_in_gesture(self.control.time().instant() + WHEEL_SETTLE)?;
         self.control.on_frame()?;
         Ok(())
     }
 
     fn volume_key(&self, key: DesktopKey, hold: Duration) -> Result<(), AgentError> {
+        self.gesture_start()?;
         self.control.key(key, KeyEdge::Down, ButtonState::Released)?;
-        std::thread::sleep(hold);
+        self.wait_in_gesture(self.control.time().instant() + hold)?;
         self.control.key(key, KeyEdge::Up, ButtonState::Released)?;
+        Ok(())
+    }
+
+    /// Жест начинается только на идущих часах приложения.
+    fn gesture_start(&self) -> Result<(), AgentError> {
+        Ok(ensure_running(self.control.time().as_ref())?)
+    }
+
+    /// Ждёт внутри жеста. Часы встали посреди него — палец и кнопки отменяются (не отпускаются: отпускание было бы
+    /// тапом), и команда отвечает отказом.
+    fn wait_in_gesture(&self, deadline: Instant) -> Result<(), AgentError> {
+        if let Err(stands) = wait_until(self.control.time().as_ref(), deadline) {
+            self.control.focus_lost()?;
+            return Err(stands.into());
+        }
         Ok(())
     }
 
@@ -225,35 +290,4 @@ impl AgentSession {
         self.control.answer_text(prompt.id, answer)?;
         Ok(AgentReply::Done)
     }
-}
-
-/// Состояние воспроизведения словами для агента.
-fn playback_report(status: &PlaybackStatus) -> Value {
-    let state = match status.state {
-        PlaybackState::NotStarted => "not_started",
-        PlaybackState::Playing => "playing",
-        PlaybackState::StoppedByApplication => "stopped_by_application",
-        PlaybackState::HoldingLastFrame => "holding_last_frame",
-    };
-    let warm_up = match status.warm_up {
-        WarmUpState::Unknown => "unknown",
-        WarmUpState::WarmingUp => "warming_up",
-        WarmUpState::Passed => "passed",
-        WarmUpState::StartedMidway => "started_midway",
-    };
-    let repeat = match status.at_end {
-        EndOfMaterial::Repeat => "on",
-        EndOfMaterial::HoldLastFrame => "off",
-    };
-    json!({
-        "state": state,
-        "lap": status.lap,
-        "frame": status.frame,
-        "frames_total": status.frames_total,
-        "recorded_fps": status.recorded_fps,
-        "delivered_fps": status.delivered_fps,
-        "lag_ms": status.lag_ms,
-        "warm_up": warm_up,
-        "repeat": repeat,
-    })
 }

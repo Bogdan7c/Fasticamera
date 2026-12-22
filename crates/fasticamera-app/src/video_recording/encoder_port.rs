@@ -1,4 +1,4 @@
-//! Адаптеры портов `video-output` (`ShellLifecycleGuard`, `ShellVideoEncoderPort`, `SystemBoottimeClock`).
+//! Адаптеры портов `video-output` (`ShellLifecycleGuard`, `ShellVideoEncoderPort`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -9,7 +9,6 @@ use super::packet_journaling::{packet_journaling_level, platform_backend};
 use audio_engine::PcmSampleFormat;
 use frame_journal::record::{EventRecord, StaticLabel};
 use shell_contract::audio_capture::AudioCaptureService;
-use shell_contract::clock::BoottimeNanos;
 use shell_contract::haptics::{HapticRecordingMode, HapticsService};
 use shell_contract::saf_storage::{SafDirectoryProbe, SafStorageService, SafVolumeExpectation};
 use shell_contract::surface::NativeSurface;
@@ -23,14 +22,13 @@ use video_contract::{
     ContainerFormat, PcmBitDepth, StorageDestination, VideoCodec, VideoColorProfile,
 };
 use video_output::{
-    ActiveVideoEncoder, AudioGuardMode, ClockPort, EncoderHealth, EncoderPauseState, LifecycleGuardPort,
-    StoragePortError, StoragePreflightReport, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
+    ActiveVideoEncoder, AudioGuardMode, EncoderHealth, EncoderPauseState, LifecycleGuardPort, StoragePortError,
+    StoragePreflightReport, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
 
 use super::audio_pipeline::{AudioLiveControl, AudioPipelineHandle, AudioPipelineSummary, AudioProcessedSink};
 use super::mov_session::{MovActiveEncoder, MovSessionParams, RustMuxAudioKind};
 use super::muxer_choice::FileMuxer;
-use crate::clock_offset::SystemClocks;
 use crate::flight_recorder::RecordingJournal;
 
 const AUDIO_START_MUTE_MS: u32 = 250;
@@ -41,16 +39,6 @@ const DEFAULT_OWN_DSP_CLOCK_OFFSET_NS: i64 = 0;
 /// общий лаг `+115.5 мс` складывался из `+33.3 мс` заполнения AAC-кодера (компенсируется в муксере)
 /// и `+82.2 мс` конвейера шумодава/АРУ Qualcomm в `AudioRecord(CAMCORDER)`.
 const DEFAULT_VENDOR_CLOCK_OFFSET_NS: i64 = -82_000_000;
-
-/// Часы `CLOCK_BOOTTIME` поверх [`crate::clock_offset::SystemClocks`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemBoottimeClock;
-
-impl ClockPort for SystemBoottimeClock {
-    fn now_boottime(&self) -> BoottimeNanos {
-        SystemClocks::now_boottime().unwrap_or(BoottimeNanos::from_nanos(0))
-    }
-}
 
 /// Адаптер платформенного `ForegroundService` и тихой хаптики для `video-output`.
 ///

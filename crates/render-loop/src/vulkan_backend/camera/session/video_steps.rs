@@ -175,7 +175,7 @@ impl CameraSession {
             if self.step_waits_for_encoder_image(slot) {
                 return StepLoop::Done;
             }
-            match self.frames.poll_for_vsync(Instant::now()) {
+            match self.frames.poll_for_vsync(self.time.instant()) {
                 ViewfinderPoll::NewFrame(lease) => {
                     self.run_step_for_frame(pipelines, slot, lease, now);
                     StepLoop::Next

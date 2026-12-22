@@ -16,7 +16,9 @@ use raw_frame_stream::{
     VideoPoolDemand, ViewfinderPacing, ViewfinderPacingSwitch,
 };
 
-use crate::clock_offset::{ClockOffset, ClockOffsetSource, ClockReadError, SystemClocks};
+use shell_contract::time_source::TimeReadError;
+
+use crate::clock_offset::{ClockOffset, ClockOffsetSource, PortClocks};
 use crate::viewfinder_pacing_control::{
     LocalPacing, LocalVideoPoolDemand, PacingClaim, VideoPoolDemandControl, ViewfinderPacingControl,
 };
@@ -147,7 +149,7 @@ impl RawStreamServices {
         Self::new(
             Arc::new(NoStreamCounters),
             CpuAccessProbe::disarmed(),
-            Arc::new(SystemClocks),
+            Arc::new(PortClocks::system()),
             stream_config,
         )
     }
@@ -211,7 +213,7 @@ impl RawStreamServices {
     }
 
     /// Свежее смещение `BOOTTIME - MONOTONIC` для перевода моментов показа в шкалу сенсора.
-    pub fn sample_clock_offset(&self) -> Result<ClockOffset, ClockReadError> {
+    pub fn sample_clock_offset(&self) -> Result<ClockOffset, TimeReadError> {
         self.clocks.sample_offset()
     }
 }

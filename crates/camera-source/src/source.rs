@@ -8,6 +8,7 @@ use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::motion::MotionSource;
 use shell_contract::orientation::DeviceOrientation;
 use shell_contract::thermal::{ThermalSource, ThermalStatus};
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::frame_memory::FrameMemory;
 use crate::notice::NoticeBoard;
@@ -73,9 +74,12 @@ pub struct SourceFrames {
 
 /// Источник кадров настольной сборки.
 ///
-/// Порядок вызовов: описание, устройство, настройки и службы нужны до сборки приложения; [`Self::backend`] — один
+/// Порядок вызовов: часы, описание, устройство, настройки и службы нужны до сборки приложения; [`Self::backend`] — один
 /// раз во время сборки, после рендера; [`Self::start_events`] — после сборки, когда события есть кому принять.
 pub trait CameraSource: Send + Sync {
+    /// Часы источника: по ним стоят метки кадров и датчиков, поэтому все сроки и метки приложения обязаны идти по
+    /// ним же. У проигрывателя это часы материала (пауза, скорость, шаг), у живого источника — настоящие (E94).
+    fn time(&self) -> SharedTimeSource;
     fn describe(&self) -> SourceDescription;
     /// `None` — источник профиля не знает: остаётся устройство из конфига запуска.
     fn device(&self) -> Option<SourceDevice>;

@@ -1,12 +1,24 @@
-//! Позиция воспроизведения: что играть дальше, витки, смена отрезка, конец и «сначала».
+//! Позиция воспроизведения: что играть дальше, витки, смена отрезка, стоп-кадр, конец и «сначала».
 //!
 //! Чистый тип без потоков и часов: его держит под замком владелец (бэкенд и поток подачи), а он только отвечает на
 //! вопросы и запоминает, что уже отдано.
+//!
+//! Стоп-кадр — это та же позиция и счёт повторов: пока нажата пауза (или материал кончился без повтора), следующим
+//! «кадром» остаётся последний отданный.
 
 use camera_contract::ids::CameraId;
 use camera_source::{EndOfMaterial, WarmUpState};
 
 use super::playlist::Playlist;
+
+/// Впервые этот кадр или повтор стоп-кадра.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Take {
+    /// Следующий кадр материала: позиция после него идёт дальше.
+    Advance,
+    /// Ещё раз последний отданный: позиция стоит.
+    Repeat,
+}
 
 /// Кадр, который надо подать следующим.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +29,7 @@ pub struct Position {
     pub run: usize,
     /// Растёт на каждое начало сначала (виток, «сначала»): смена числа — новый поток.
     pub generation: u64,
+    pub take: Take,
 }
 
 /// Откуда камера начинает поток.
@@ -38,6 +51,18 @@ pub struct Director {
     at_end: EndOfMaterial,
     /// Материал доиграл и стоит на последнем кадре.
     holding: bool,
+    /// Нажата пауза.
+    paused: bool,
+    /// Вторая камера стоит, потому что стоит основная, за которой она идёт.
+    follows_still: bool,
+    /// Сколько ещё кадров подать на паузе, прежде чем снова встать (шаг стоп-кадра).
+    steps_left: u32,
+    /// Идёт точный шаг: следующий кадр отдаётся, даже если позиция стоит на паузе или вслед за основной.
+    exact_step: bool,
+    /// Последний кадр, отданный в этом поколении: он и повторяется. `None` — повторять нечего.
+    last: Option<usize>,
+    /// Сколько раз он уже повторён.
+    repeats: u64,
     /// Хоть один кадр уже отдан.
     played: bool,
     /// Прибавка к записанному номеру кадра: номера растут и через витки, и через возвраты к прежним отрезкам.
@@ -54,6 +79,12 @@ impl Director {
             generation: 0,
             at_end,
             holding: false,
+            paused: false,
+            follows_still: false,
+            steps_left: 0,
+            exact_step: false,
+            last: None,
+            repeats: 0,
             played: false,
             number_shift: 0,
             last_number: None,
@@ -80,16 +111,70 @@ impl Director {
         self.holding
     }
 
-    /// Что подавать сейчас; `None` — материал замер на последнем кадре (или список пуст).
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Сколько раз повторён последний отданный кадр.
+    pub fn repeats(&self) -> u64 {
+        self.repeats
+    }
+
+    /// Нажать или отпустить паузу. Отпускание отменяет и невыполненные шаги.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        if !paused {
+            self.steps_left = 0;
+        }
+    }
+
+    /// Шаг стоп-кадра: подать ещё `frames` кадров и снова встать.
+    pub fn add_steps(&mut self, frames: u32) {
+        self.paused = true;
+        self.steps_left = self.steps_left.saturating_add(frames);
+    }
+
+    /// Точный шаг на стоящих часах: пока он не отдан, позиция не стоит. Паузу это не снимает — после кадра позиция
+    /// стоит уже на нём. Снимается самим отданным кадром.
+    pub fn set_exact_step(&mut self, pending: bool) {
+        self.exact_step = pending;
+    }
+
+    /// Вторая камера: стоять вместе с основной.
+    pub fn set_follows_still(&mut self, stands: bool) {
+        self.follows_still = stands;
+    }
+
+    /// Просят ли стоять на кадре (не считая конца материала).
+    fn wants_still(&self) -> bool {
+        !self.exact_step && ((self.paused && self.steps_left == 0) || self.follows_still)
+    }
+
+    fn repeat_of(&self, index: usize) -> Option<Position> {
+        let shot = self.playlist.shots.get(index)?;
+        Some(Position {
+            index,
+            run: shot.run,
+            generation: self.generation,
+            take: Take::Repeat,
+        })
+    }
+
+    /// Что подавать сейчас; `None` — подавать нечего (список пуст или позиция за концом без отданного кадра).
     ///
-    /// Конец списка обрабатывается здесь: при повторе начинается следующий виток, иначе позиция замирает.
+    /// Конец списка обрабатывается здесь: при повторе начинается следующий виток, иначе последний кадр повторяется.
     pub fn peek(&mut self) -> Option<Position> {
+        if self.wants_still()
+            && let Some(last) = self.last
+        {
+            return self.repeat_of(last);
+        }
         if self.next >= self.playlist.shots.len() {
             match self.at_end {
                 EndOfMaterial::Repeat if !self.playlist.shots.is_empty() => self.rewind(),
                 EndOfMaterial::Repeat | EndOfMaterial::HoldLastFrame => {
                     self.holding = true;
-                    return None;
+                    return self.last.and_then(|last| self.repeat_of(last));
                 }
             }
         }
@@ -98,17 +183,33 @@ impl Director {
             index: self.next,
             run: shot.run,
             generation: self.generation,
+            take: Take::Advance,
         })
     }
 
-    /// Кадры за текущим, чтобы читать их вперёд. Заглядывает и за конец витка, позицию не двигает.
+    /// Кадры, которые будут поданы следом, чтобы читать их вперёд (на стоп-кадре — один и тот же). Заглядывает и за
+    /// конец витка, позицию не двигает.
     pub fn upcoming(&self, count: usize) -> Vec<usize> {
         let total = self.playlist.shots.len();
-        let limit = match self.at_end {
+        if self.wants_still()
+            && let Some(last) = self.last
+        {
+            return vec![last; count];
+        }
+        let mut limit = match self.at_end {
             EndOfMaterial::Repeat => count.min(total),
             EndOfMaterial::HoldLastFrame => count.min(total.saturating_sub(self.next)),
         };
-        (0..limit).map(|offset| (self.next + offset) % total.max(1)).collect()
+        if self.paused {
+            limit = limit.min(usize::try_from(self.steps_left.max(1)).unwrap_or(usize::MAX));
+        }
+        let mut upcoming: Vec<usize> = (0..limit).map(|offset| (self.next + offset) % total.max(1)).collect();
+        // За последним из них позиция встанет: дальше подаётся он же.
+        let stands_after = self.paused || self.at_end == EndOfMaterial::HoldLastFrame;
+        if stands_after && let Some(last) = upcoming.last().copied().or(self.last) {
+            upcoming.resize(count, last);
+        }
+        upcoming
     }
 
     /// Номер кадра камеры, под которым кадр `index` уйдёт, если отдать его сейчас (`None` — у кадра нет ответа).
@@ -138,9 +239,27 @@ impl Director {
             self.last_number = Some(number);
         }
         if position.generation == self.generation {
-            self.next = position.index + 1;
+            match position.take {
+                Take::Advance => {
+                    self.next = position.index + 1;
+                    self.last = Some(position.index);
+                    self.repeats = 0;
+                    self.steps_left = self.steps_left.saturating_sub(1);
+                    self.exact_step = false;
+                }
+                Take::Repeat => self.repeats += 1,
+            }
         }
         self.played = true;
+    }
+
+    /// Кадр `position` не прочитался: позиция и номера идут дальше, но повторять стоп-кадром его нечем.
+    pub fn skipped(&mut self, position: Position) {
+        let shown = self.last;
+        self.emitted(position);
+        if position.take == Take::Advance {
+            self.last = shown;
+        }
     }
 
     /// Начать сначала: и посреди материала, и с последнего кадра.
@@ -161,9 +280,12 @@ impl Director {
 
     /// С какого кадра начался бы поток камеры `camera`; позицию не меняет.
     ///
-    /// Первый поток и поток после конца — с начала; перенастройка — с текущего места; другая камера — с ближайшего
-    /// следующего её отрезка, а если дальше она не снимала — с первого.
+    /// Первый поток и поток после конца — с начала; перенастройка — с текущего места (на стоп-кадре — с него же);
+    /// другая камера — с ближайшего следующего её отрезка, а если дальше она не снимала — с первого.
     pub fn would_open(&self, camera: &CameraId) -> Opening {
+        if let Some(standing) = self.standing_on(camera) {
+            return Opening::At(standing);
+        }
         let from = if self.holding || self.next >= self.playlist.shots.len() {
             0
         } else {
@@ -175,14 +297,32 @@ impl Director {
             .map_or(Opening::NoSuchCamera, Opening::At)
     }
 
+    /// Кадр этой камеры, на котором материал сейчас стоит.
+    fn standing_on(&self, camera: &CameraId) -> Option<usize> {
+        let last = self.last?;
+        let stands = self.wants_still() || self.holding;
+        (stands && self.playlist.camera_of(last) == Some(camera)).then_some(last)
+    }
+
     /// Движок открыл поток камеры `camera`: переставляет позицию туда, откуда она должна играть.
     pub fn open_camera(&mut self, camera: &CameraId) -> Opening {
         let opening = self.would_open(camera);
+        // Стоп-кадр переживает перенастройку той же камеры: позиция не трогается.
+        if self.standing_on(camera).is_some() {
+            return opening;
+        }
         if self.holding || self.next >= self.playlist.shots.len() {
             self.restart();
         }
         if let Opening::At(index) = opening {
             self.next = index;
+        }
+        // Кадр другой камеры повторять нельзя: сначала будет подан кадр открытой.
+        if self
+            .last
+            .is_some_and(|last| self.playlist.camera_of(last) != Some(camera))
+        {
+            self.last = None;
         }
         opening
     }
@@ -194,6 +334,9 @@ impl Director {
 
     /// Поставить позицию на кадр `index` (вторая камера идёт за основной по времени).
     pub fn seek(&mut self, index: usize) {
+        if index != self.next {
+            self.last = None;
+        }
         self.next = index;
         self.holding = false;
     }
@@ -215,6 +358,8 @@ impl Director {
         self.lap += 1;
         self.generation += 1;
         self.holding = false;
+        self.last = None;
+        self.repeats = 0;
     }
 }
 

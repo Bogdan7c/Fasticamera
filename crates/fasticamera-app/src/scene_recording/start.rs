@@ -12,6 +12,7 @@
 //! граница отменяется — сброс памяти без сцены недопустим), копия и звук выключены, журнал закрыт, потребители
 //! очереди подключены заново, каталог сцены стёрт (в нём нет ни одного кадра сцены).
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use camera_contract::frame_passport::FrameSequence;
@@ -100,10 +101,10 @@ pub(super) fn begin_scene(
     }
     // Длина разгона считается ДО каталога и журнала: отказ (частота кадров неизвестна) ничего не создаёт.
     let warm_up = plan_warm_up(deps.config, deps.platform)?;
-    let now = deps.platform.recorder_ports.clock.now();
+    let started_unix_millis = deps.platform.recorder_ports.date.unix_millis();
     let scene_id = deps
         .catalog
-        .unused_scene_id(&scene_name_at(now.unix_millis))
+        .unused_scene_id(&scene_name_at(started_unix_millis))
         .map_err(|error| StartRefusal::SceneName(error.to_string()))?;
     // Номер для журнала проверяется ДО создания каталога: негодный номер отказывает старт, а не журнал молча.
     let journal_id =
@@ -365,7 +366,8 @@ impl StartAttempt<'_> {
         let prepared = self
             .prepared
             .unwrap_or_else(|| unreachable!("успешный старт не бывает без рекордера"));
-        RunningScene::new(prepared, self.resources, request, self.warm_up.duration())
+        let time = Arc::clone(&self.deps.platform.recorder_ports.time);
+        RunningScene::new(prepared, self.resources, request, self.warm_up.duration(), time)
     }
 }
 

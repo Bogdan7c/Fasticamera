@@ -18,6 +18,7 @@ use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::motion::{GyroRequest, MotionSource};
 use shell_contract::raw_sensor::SceneSensorSource as PlatformSceneSensors;
 use shell_contract::thermal::ThermalSource;
+use shell_contract::time_source::SharedTimeSource;
 
 use super::{
     ConfigTextSource, HandleStreamRestarter, RawSceneStreamPort, SceneAudio, SceneAudioSettings, SceneConfigTexts,
@@ -68,6 +69,8 @@ pub struct ScenePlatformParts {
     pub config_sources: Vec<ConfigTextSource>,
     /// Память шумодава: от неё зависит длина разгона сцены.
     pub denoise_memory: Arc<dyn SceneDenoiseMemorySource>,
+    /// Часы приложения: метка `BOOTTIME` манифеста и пауз, таймер записи на экране.
+    pub time: SharedTimeSource,
 }
 
 /// Собирает службу сцены поверх управления потоками. `None` — каталога нет (сюда не дойти, если управление создано
@@ -89,12 +92,14 @@ pub fn assemble_wiring(
         full_result_copy,
         config_sources,
         denoise_memory,
+        time,
     } = parts;
     let platform = ScenePlatform {
         streams: Arc::clone(control) as Arc<dyn SceneStreamSource>,
         recorder_ports: ScenePorts {
             free_space: Arc::new(StatvfsFreeSpace),
-            clock: Arc::new(SystemSceneClock),
+            time,
+            date: Arc::new(SystemSceneClock),
             frames_storage: Arc::new(FileFramesStorage),
             // Потери камеры считает основной поток: он есть у каждой сцены.
             stream_loss: Arc::new(control.main_stream_handle()),

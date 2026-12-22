@@ -6,6 +6,12 @@
 //! * запасной метроном (свой поток): Android-Choreographer тикает и без показа, поэтому рендер не
 //!   должен вставать, когда окно свёрнуто или закрыто, а в режиме без окна метроном — единственный источник.
 //!
+//! Такт идёт по часам приложения (`PlatformParts::time`), как и обработка кадров: на скорости 4× тики идут вчетверо
+//! чаще по настоящему времени, прыжок часов (предельный темп, точный шаг) даёт один тик, а не пачку пропущенных.
+//! На замороженных часах обычных тиков нет: метроном раз в период настоящего времени просит перерисовать тот же миг
+//! (`run_metronome`), чтобы рендер забирал кадры и отвечал на снимок экрана. Метроном спит столько, сколько велят
+//! часы (`TimeSource::real_wait`), и проснувшись заново спрашивает время.
+//!
 //! Решения о тиках — в чистом ядре (`tick_core`), здесь — подписки, поток метронома и канал сигналов.
 //! Остановка подписки (`Drop`) останавливает поток метронома и ждёт его конца.
 
@@ -17,9 +23,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use shell_contract::clock::MonotonicNanos;
+use shell_contract::time_source::SharedTimeSource;
 use shell_contract::vsync::{VsyncSlot, VsyncSource, VsyncSourceError, VsyncSubscription};
 
-use crate::clock::MonotonicClock;
+use crate::clock::MonotonicReader;
 pub use refresh_rate::{InvalidRefreshRate, RefreshRate};
 pub use tick_core::{CompositorSignalOutcome, MetronomeStep, VsyncCounters, VsyncMode};
 use tick_core::{SharedCounters, TickCore};
@@ -77,16 +84,17 @@ impl VsyncFeed {
 /// Источник vsync настольной платформы.
 pub struct DesktopVsync {
     config: VsyncConfig,
-    clock: Arc<dyn MonotonicClock>,
+    clock: Arc<MonotonicReader>,
     subscriptions: Registry,
     counters: Arc<SharedCounters>,
 }
 
 impl DesktopVsync {
-    pub fn new(config: VsyncConfig, clock: Arc<dyn MonotonicClock>) -> Self {
+    /// `time` — часы приложения: по ним стоят тики и сроки кадра.
+    pub fn new(config: VsyncConfig, time: SharedTimeSource) -> Self {
         Self {
             config,
-            clock,
+            clock: Arc::new(MonotonicReader::new(time)),
             subscriptions: Arc::new(Mutex::new(Vec::new())),
             counters: Arc::new(SharedCounters::default()),
         }
@@ -122,7 +130,7 @@ impl VsyncSource for DesktopVsync {
             let clock = Arc::clone(&self.clock);
             thread::Builder::new()
                 .name("desktop-vsync".to_owned())
-                .spawn(move || run_metronome(&core, clock.as_ref(), &stop))
+                .spawn(move || run_metronome(&core, &clock, &stop))
                 .map_err(|error| VsyncSourceError::PlatformFailure {
                     reason: format!("поток метронома такта не создан: {error}"),
                 })?
@@ -174,15 +182,35 @@ impl StopSignal {
 }
 
 /// Поток метронома: только спит и спрашивает ядро, что делать.
-fn run_metronome(core: &TickCore, clock: &dyn MonotonicClock, stop: &StopSignal) {
+///
+/// Остаток до срока — по часам приложения, а спать — по настоящим столько, сколько эти часы разрешают: после
+/// пробуждения ядро заново сверяется с часами, поэтому ранний подъём не считается наступившим сроком.
+///
+/// На стоящих часах срок не наступит, но рендер обязан жить: забрать уже поданный кадр (иначе проигрыватель вечно
+/// ждёт места в очереди и точный шаг не исполняется), показать его и ответить на снимок экрана. Поэтому раз в период
+/// НАСТОЯЩЕГО времени он получает тик «перерисуй» с тем же временем кадра: для приложения не прошло ни наносекунды.
+fn run_metronome(core: &TickCore, clock: &MonotonicReader, stop: &StopSignal) {
+    // Сколько настоящего времени подряд часы приложения не двигались.
+    let mut stood = Duration::ZERO;
     while !stop.is_stopped() {
-        match core.metronome_step(clock.now()) {
+        let now = clock.now();
+        match core.metronome_step(now) {
             MetronomeStep::FireAt(frame_time) => {
                 core.publish_metronome_tick(frame_time);
             }
-            MetronomeStep::WaitFor(duration) => {
-                if stop.sleep_or_stopped(duration) {
+            MetronomeStep::WaitFor(remaining) => {
+                let wait = clock.time().real_wait(remaining);
+                if stop.sleep_or_stopped(wait) {
                     break;
+                }
+                if clock.now() != now {
+                    stood = Duration::ZERO;
+                    continue;
+                }
+                stood += wait;
+                if stood >= core.period() {
+                    core.publish_redraw_tick(now);
+                    stood = Duration::ZERO;
                 }
             }
         }

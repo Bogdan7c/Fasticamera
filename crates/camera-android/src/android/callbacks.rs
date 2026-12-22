@@ -47,7 +47,6 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
 
 use camera_contract::capture_result::FrameNumber;
 use camera_contract::frame_passport::FrameCaptureDetails;
@@ -55,6 +54,7 @@ use camera_contract::ids::CameraId;
 use camera_core::backend::{BackendEvent, BackendEventSink, CameraAvailability, DeviceGeneration, SessionGeneration};
 use camera_ndk_sys as ndk;
 use raw_frame_stream::{RawFrameProducer, StreamEpoch};
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::diagnostics::BackendDiagnostics;
 use crate::frame_numbers::{FrameNumberMatcher, FrameNumberSource};
@@ -269,6 +269,8 @@ pub(super) struct CaptureContext {
     origins: RequestOriginTable,
     /// Копировать ли полный ответ каждого кадра (сцена, E97): общий с приложением переключатель.
     full_result_copy: FullResultCopySwitch,
+    /// Часы приложения: «сейчас» прихода результата — те же, что у кадра, иначе срок ожидания пары поплывёт.
+    time: SharedTimeSource,
 }
 
 /// Из чего собирается контекст результатов сессии.
@@ -284,6 +286,7 @@ pub(super) struct CaptureContextSpec {
     /// Сколько разовых запросов могут ждать результата и сколько повторяющихся помнят свою метку.
     pub origin_capacity: OriginTableCapacity,
     pub full_result_copy: FullResultCopySwitch,
+    pub time: SharedTimeSource,
 }
 
 impl CaptureContext {
@@ -299,6 +302,7 @@ impl CaptureContext {
             matcher: Mutex::new(FrameNumberMatcher::new(spec.frame_number_window)),
             origins: RequestOriginTable::new(spec.origin_capacity),
             full_result_copy: spec.full_result_copy,
+            time: spec.time,
         }
     }
 
@@ -417,7 +421,7 @@ pub(super) unsafe extern "C" fn capture_on_completed(
                 color: parsed.color,
             },
             full_result,
-            Instant::now(),
+            context.time.instant(),
         );
         match route {
             CompletedRoute::Standby {

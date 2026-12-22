@@ -16,6 +16,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -188,6 +189,7 @@ fn start(video_steps: VideoStepsConfig) -> Rig {
     let video = Arc::new(VideoProbe::default());
     let clock_state = Arc::new(QuietClockState::default());
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig {
             video_steps,
             ..RenderLoopConfig::default()

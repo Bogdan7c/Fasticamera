@@ -23,8 +23,6 @@
 use render_loop::viewfinder::VideoProbeSinkDiagnostics;
 use serde::Serialize;
 
-use crate::clock_offset::SystemClocks;
-
 /// Накопительные счётчики стабилизатора из статуса рендера.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct StabilizerCounters {
@@ -108,12 +106,7 @@ pub struct StabilizerSnapshot {
 }
 
 impl StabilizerSnapshot {
-    /// Снимок «сейчас»: показание рендера и текущее `CLOCK_BOOTTIME`.
-    pub fn take(reading: StabilizerReading) -> Self {
-        Self::at(reading, SystemClocks::now_boottime().ok().map(|time| time.as_nanos()))
-    }
-
-    /// Снимок с заданным временем (для проверок и для `take`).
+    /// Снимок тика: `boottime_ns` — время тика по часам приложения (`TickObs::boottime_ns`).
     pub fn at(reading: StabilizerReading, boottime_ns: Option<i64>) -> Self {
         Self {
             boottime_ns,

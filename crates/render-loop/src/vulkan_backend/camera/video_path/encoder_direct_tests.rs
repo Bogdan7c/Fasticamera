@@ -9,6 +9,7 @@ use gpu_vulkan::error::GpuError;
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
 use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderError};
+use shell_contract::time_source::SystemTimeSource;
 use video_contract::VideoFps;
 
 use crate::path_timing::ThroughChainReason;
@@ -110,7 +111,10 @@ fn session(behaviour: DirectBehaviour, fps: VideoFps) -> (EncoderSession, Arc<Mu
         behaviour,
     };
     let feed = EncoderFeed::new(fps, RecordBoundary::from_nanos(BASE));
-    (EncoderSession::new(Box::new(sink), feed), log)
+    (
+        EncoderSession::new(Box::new(sink), feed, SystemTimeSource::shared()),
+        log,
+    )
 }
 
 /// Планирует кадр у правил кормления, как шаг до записи копий. `facing` решает, обещан ли дубль (фронталка в файле 60).

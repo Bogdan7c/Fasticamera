@@ -8,12 +8,15 @@
 //! * `View Assist` — свойство экрана, а не цепочки: живёт в контроллере в любой фазе и заново применяется при
 //!   каждом взводе (и бэкендом — после пересоздания рисовальщика камеры).
 
+use std::sync::Arc;
+
 use camera_contract::ids::LensFacing;
 use gpu_vulkan::context::GpuContext;
 use isp_model::image::DisplayGamut;
 use isp_model::output::OutputProfile;
 use isp_vulkan::video::VideoWarpGrid;
 use raw_frame_stream::{RawFrameLease, ViewfinderPacing};
+use shell_contract::time_source::SharedTimeSource;
 use video_stabilization::VideoOrientationHint;
 
 use super::encoder::EncoderSession;
@@ -480,12 +483,13 @@ impl VideoPathController {
     pub(in crate::vulkan_backend::camera) fn capture_video_still(
         &mut self,
         context: &GpuContext,
+        time: &SharedTimeSource,
         pipelines: &CameraPipelines,
         completion: &GpuDoneWake,
         request: VideoStillRequest,
     ) -> VideoProbeCommandOutcome {
         if self.still_capturer.is_none() {
-            match VideoStillCapturer::new(context) {
+            match VideoStillCapturer::new(context, Arc::clone(time)) {
                 Ok(capturer) => self.still_capturer = Some(capturer),
                 Err(reason) => {
                     let _ = request.responder.send(Err(reason.clone()));

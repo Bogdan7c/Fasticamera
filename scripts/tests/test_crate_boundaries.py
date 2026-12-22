@@ -241,6 +241,176 @@ class SourceRuleTests(unittest.TestCase):
         self.assertEqual(rule["allowed_files"], [self.FFI_FILE])
 
 
+class ClockRuleTests(unittest.TestCase):
+    """`[[clock_rules]]`: прямое чтение часов — только поимённо и ровно `count` раз."""
+
+    HEADER = ('schema_version = 1\nroles = ["gpu"]\n[crates]\n"gpu-vulkan" = "gpu"\n'
+              '"future" = "gpu"\n')
+    RULE = ('[[clock_rules]]\nid = "no-clock"\ncrates = ["gpu-vulkan", "future"]\n'
+            'patterns = ["Instant::now", "SystemTime::now", "clock_gettime", ".elapsed()"]\n'
+            'reason = "время даёт порт"\n')
+    READ = "fn tick() { let at = Instant::now(); }\n"
+
+    def setUp(self) -> None:
+        self._temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp_dir.cleanup)
+        self.root = Path(self._temp_dir.name)
+        (self.root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["gpu-vulkan"]\nresolver = "3"\n', encoding="utf-8")
+        self.write_source("Cargo.toml",
+                          '[package]\nname = "gpu-vulkan"\nversion = "0.1.0"\nedition = "2024"\n')
+        self.write_source("src/lib.rs", "pub fn clean() {}\n")
+
+    def write_source(self, relative_path: str, text: str) -> None:
+        path = self.root / "gpu-vulkan" / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def check(self, rules: str = RULE, *extra: str) -> subprocess.CompletedProcess[str]:
+        rules_path = self.root / "rules.toml"
+        rules_path.write_text(self.HEADER + rules, encoding="utf-8")
+        return run_guardrail("--manifest-path", str(self.root / "Cargo.toml"),
+                             "--rules", str(rules_path), "--offline", *extra)
+
+    @staticmethod
+    def allow(file: str = "src/lib.rs", count: object = 1, kind: str = "measure",
+              crate: str = "gpu-vulkan", extra: str = "") -> str:
+        return (f'[[clock_rules.allow]]\ncrate = "{crate}"\nfile = "{file}"\nkind = "{kind}"\n'
+                f'count = {count}\nreason = "замер"\n{extra}')
+
+    def assert_clean(self, result: subprocess.CompletedProcess[str]) -> None:
+        self.assertEqual(result.returncode, EXIT_OK, result.stdout + result.stderr)
+        self.assertIn("нарушений: 0", result.stdout)
+
+    def assert_violation(self, result: subprocess.CompletedProcess[str], *fragments: str) -> None:
+        self.assertEqual(result.returncode, EXIT_VIOLATIONS, result.stdout + result.stderr)
+        for fragment in fragments:
+            self.assertIn(fragment, result.stdout)
+
+    def test_read_outside_allow_is_reported_with_file_and_line_for_every_pattern(self) -> None:
+        for read in ("Instant::now()", "std::time::SystemTime::now()", "libc::clock_gettime(0, p)",
+                     "start.elapsed()"):
+            with self.subTest(read=read):
+                self.write_source("src/lib.rs", f"fn a() {{}}\nfn b() {{ {read}; }}\n")
+                self.assert_violation(self.check(), "gpu-vulkan/src/lib.rs:2 ", "no-clock",
+                                      "нарушений: 1")
+
+    def test_allowed_count_passes_and_one_more_read_fails(self) -> None:
+        self.write_source("src/lib.rs", self.READ)
+        self.assert_clean(self.check(self.RULE + self.allow()))
+        self.write_source("src/lib.rs", self.READ + "fn more() { Instant::now(); }\n")
+        self.assert_violation(self.check(self.RULE + self.allow()),
+                              "чтений часов 2, разрешено 1", "gpu-vulkan/src/lib.rs:2 ")
+
+    def test_two_reads_on_one_line_are_counted_separately(self) -> None:
+        self.write_source("src/lib.rs", "fn a() { Instant::now(); Instant::now(); }\n")
+        self.assert_violation(self.check(self.RULE + self.allow()), "чтений часов 2")
+        self.assert_clean(self.check(self.RULE + self.allow(count=2)))
+
+    def test_stale_permissions_are_violations(self) -> None:
+        self.write_source("src/lib.rs", self.READ)
+        cases = {
+            "меньше count": self.allow(count=2),
+            "файл без чтений": self.allow() + self.allow("src/clean.rs"),
+            "файла нет": self.allow() + self.allow("src/gone.rs"),
+        }
+        self.write_source("src/clean.rs", "pub fn clean() {}\n")
+        for name, allows in cases.items():
+            with self.subTest(name):
+                self.assert_violation(self.check(self.RULE + allows), "устаревшее разрешение",
+                                      "нарушений: 1")
+
+    def test_crate_missing_from_workspace_is_skipped(self) -> None:
+        self.assert_clean(self.check(self.RULE + self.allow(crate="future")))
+
+    def test_comments_and_string_literals_are_not_reads(self) -> None:
+        self.write_source("src/lib.rs", (
+            "// Instant::now\n/// Instant::now\n/* Instant::now /* вложенный */ Instant::now */\n"
+            'const A: &str = "clock_gettime \\" Instant::now";\n'
+            'const B: &str = r#"Instant::now " // "#;\n'
+            "const C: char = '\"';\nfn life<'a>(x: &'a str) -> &'a str { x }\n"))
+        self.assert_clean(self.check())
+        self.write_source("src/lib.rs", 'const U: &str = "//"; fn a() { Instant::now(); } // хвост\n')
+        self.assert_violation(self.check(), "gpu-vulkan/src/lib.rs:1 ")
+
+    def test_test_directories_and_test_file_names_are_skipped(self) -> None:
+        for path in ("tests/a.rs", "benches/b.rs", "examples/c.rs", "src/x/tests/d.rs",
+                     "src/tests.rs", "src/flow_tests.rs", "src/kit_test_support.rs"):
+            self.write_source(path, self.READ)
+        self.assert_clean(self.check())
+
+    def test_inline_cfg_test_module_is_skipped_but_code_after_it_is_not(self) -> None:
+        block = ('#[cfg(test)]\n#[allow(clippy::panic)]\npub(crate) mod checks {\n'
+                 '    fn a() { if true { let s = "}"; } Instant::now(); }\n}\n')
+        self.write_source("src/lib.rs", block)
+        self.assert_clean(self.check())
+        self.write_source("src/lib.rs", block + self.READ)
+        self.assert_violation(self.check(), "gpu-vulkan/src/lib.rs:6 ", "нарушений: 1")
+
+    def test_files_included_only_under_cfg_test_are_skipped_transitively(self) -> None:
+        self.write_source("src/lib.rs", (
+            "#[cfg(test)]\nmod fixtures;\n"
+            '#[cfg(all(test, unix))]\n#[path = "odd_name.rs"]\nmod odd;\n'
+            "mod screen;\n"
+            "#[cfg(test)]\nmod inline { mod nested; }\n"))
+        self.write_source("src/fixtures/mod.rs", "mod child;\n" + self.READ)
+        self.write_source("src/fixtures/child.rs", self.READ)
+        self.write_source("src/odd_name.rs", self.READ)
+        self.write_source("src/inline/nested.rs", self.READ)
+        # non-mod-rs файл: дочерний модуль лежит в каталоге с именем файла.
+        self.write_source("src/screen.rs", "#[cfg(test)]\nmod probe;\n")
+        self.write_source("src/screen/probe.rs", self.READ)
+        self.assert_clean(self.check())
+
+    def test_files_that_can_reach_the_product_build_are_checked(self) -> None:
+        """Обычный модуль, `any(test, feature)`, `not(test)` и двойное подключение — не тесты."""
+        cases = {
+            "обычный": "mod helper;\n",
+            "any": '#[cfg(any(test, feature = "x"))]\nmod helper;\n',
+            "not": "#[cfg(not(test))]\nmod helper;\n",
+            "двойное": '#[cfg(test)]\nmod helper;\n#[path = "helper.rs"]\nmod product;\n',
+        }
+        self.write_source("src/helper.rs", self.READ)
+        for name, lib in cases.items():
+            with self.subTest(name):
+                self.write_source("src/lib.rs", lib)
+                self.assert_violation(self.check(), "gpu-vulkan/src/helper.rs:1 ")
+
+    def test_list_clock_reads_prints_inventory_and_ignores_allow(self) -> None:
+        self.write_source("src/lib.rs", self.READ + "fn b(t: Instant) { t.elapsed(); }\n")
+        result = self.check(self.RULE + self.allow(), "--list-clock-reads")
+        self.assertEqual(result.returncode, EXIT_OK, result.stdout + result.stderr)
+        self.assertIn("gpu-vulkan | src/lib.rs | .elapsed(), Instant::now | 1,2 | 2", result.stdout)
+        self.assertIn("итого gpu-vulkan: мест 2, файлов 1", result.stdout)
+
+    def test_list_clock_reads_without_clock_rules_is_config_error(self) -> None:
+        result = self.check("", "--list-clock-reads")
+        self.assertEqual(result.returncode, EXIT_USAGE_ERROR, result.stdout)
+        self.assertIn("[[clock_rules]]", result.stderr)
+
+    def test_bad_configuration_gives_exit_2(self) -> None:
+        rule = self.RULE
+        cases = {
+            "неизвестные ключи ['pattern']": rule + 'pattern = "x"\n',
+            "неизвестные ключи ['line']": rule + self.allow(extra="line = 3\n"),
+            "неизвестный kind 'sleep'": rule + self.allow(kind="sleep"),
+            "'ghost' не описан": rule.replace('"future"]', '"ghost"]'),
+            "'ghost' не входит": rule + self.allow(crate="ghost"),
+            "count должен": rule + self.allow(count=0),
+            "целым числом": rule + self.allow(count="true"),
+            "без «..»": rule + self.allow("../x.rs"),
+            "два разрешения": rule + self.allow() + self.allow(),
+            "patterns должен": rule.replace('["Instant::now", "SystemTime::now", "clock_gettime", ".elapsed()"]',
+                                            "[]"),
+            "поля reason": rule.replace('reason = "время даёт порт"\n', ""),
+        }
+        for message, rules in cases.items():
+            with self.subTest(message):
+                result = self.check(rules)
+                self.assertEqual(result.returncode, EXIT_USAGE_ERROR, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+
+
 class RealRulesFileTests(unittest.TestCase):
     def setUp(self) -> None:
         self.document = tomllib.loads(REAL_RULES_PATH.read_text(encoding="utf-8"))

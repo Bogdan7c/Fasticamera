@@ -20,10 +20,10 @@ use std::time::Instant;
 use shell_contract::commands::{FrameRate, ScreenWake, ShellCommands};
 use shell_contract::performance_hint::PerformanceHintService;
 use shell_contract::surface::{NativeSurface, SurfaceGeneration, SurfaceReleaseRequest, SurfaceSize};
+use shell_contract::time_source::{SharedTimeSource, SystemTimeSource, TimeSource};
 
 use super::adpf::{AdpfReporter, PresentedFrameWork};
 use super::frame_clock::{FrameClock, FrameTick};
-use super::monotonic_clock::{MonotonicTimer, SystemMonotonicTimer};
 use super::present_target::TickPlan;
 use super::present_target_stats::PresentTargetTracker;
 use super::render_wake::RenderWake;
@@ -66,6 +66,9 @@ pub(super) struct RenderWorker<B: DisplayBackend, C: FrameClock> {
     config: RenderLoopConfig,
     backend: B,
     clock: C,
+    /// Часы порта: «сейчас» для планирования кадра и шагов видео. Замеры длительности самого потока и
+    /// сроки ожидания ОС/GPU идут по настоящим часам.
+    time: SharedTimeSource,
     receiver: RenderInboxReceiver,
     machine: SurfaceStateMachine,
     /// Surface, принятая из ящика, но ещё не отданная бэкенду (ждёт размера).
@@ -108,10 +111,15 @@ enum LoopStep {
 }
 
 impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "части потока приходят из `RenderLoopParts` по одной"
+    )]
     pub(super) fn new(
         config: RenderLoopConfig,
         backend: B,
         clock: C,
+        time: SharedTimeSource,
         receiver: RenderInboxReceiver,
         shared_status: Arc<Mutex<RenderStatus>>,
         horizon_board: HorizonFactsBoard,
@@ -131,6 +139,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             config,
             backend,
             clock,
+            time,
             receiver,
             machine: SurfaceStateMachine::new(),
             unattached_surface: None,
@@ -160,6 +169,9 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
     /// (причина `WorkerPanic`), снимает блокировку гашения экрана и дальше поток продолжает
     /// только подтверждать квитанции освобождения, пока его не остановят.
     pub(super) fn run(mut self, commands: &dyn ShellCommands) {
+        // Часы бэкенду — раньше всего остального: всё, что он создаст дальше, ставит сроки по ним.
+        let time = Arc::clone(&self.time);
+        self.guarded(|backend| backend.attach_time(time));
         let wake = self.render_wake.clone();
         self.guarded(|backend| backend.attach_render_wake(wake));
         self.request_preferred_frame_rate(commands);
@@ -535,8 +547,9 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         if self.teardown_is_imminent() {
             return;
         }
-        // Начало периода работы кадра для ADPF (часы не прочитались — кадр без отчёта).
-        let frame_started = SystemMonotonicTimer.now().ok();
+        // Начало периода работы кадра для ADPF (часы не прочитались — кадр без отчёта). Это замер работы для
+        // системы, поэтому часы настоящие, а не порт.
+        let frame_started = SystemTimeSource.monotonic().ok();
         let target = match self.plan_present_target(self.next_frame_index, &tick) {
             TickPlan::Present { target, .. } => target,
             // Сход на ближнюю линию (решение 54): на этом тике не рисуем, не показываем и камеру не
@@ -558,7 +571,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         let stills_started = Instant::now();
         self.guarded(DisplayBackend::advance_stills);
         self.loop_timing.record_since(LoopStage::AdvanceStills, stills_started);
-        let frame_finished = SystemMonotonicTimer.now().ok();
+        let frame_finished = SystemTimeSource.monotonic().ok();
         let cpu_timing = self.account_frame_cpu_timing();
         let frame_failed = matches!(outcome, PresentOutcome::Failed(_));
         match outcome {

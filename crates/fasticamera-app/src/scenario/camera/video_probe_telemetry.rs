@@ -10,7 +10,6 @@ use shell_contract::power::{BatterySample, PowerSampling};
 use super::video_probe_report::{ClapPromptMark, VideoProbeMinuteSnapshot, VideoProbeObservation, probe_drops_total};
 use super::viewfinder_metrics::millis;
 use crate::camera_presentation::CameraPresentation;
-use crate::clock_offset::{ClockOffsetSource, SystemClocks, monotonic_now};
 use crate::power_measurement::ThermalSnapshot;
 use crate::scenario::observing::{ScenarioContext, stage_fields};
 
@@ -124,10 +123,8 @@ fn record_clap_mark(
     label: &'static str,
     elapsed_ms: u64,
 ) {
-    let boottime_ns = SystemClocks
-        .sample_offset()
-        .and_then(|offset| Ok(offset.monotonic_to_boottime(monotonic_now()?).as_nanos()))
-        .unwrap_or(0);
+    // Метка хлопка сверяется с дорожками файла и журналом, поэтому берётся на шкале меток приложения.
+    let boottime_ns = context.time.boottime().map_or(0, |moment| moment.as_nanos());
     context.emit_stage(
         "clap_prompt",
         stage_fields([

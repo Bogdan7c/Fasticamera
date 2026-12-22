@@ -4,6 +4,7 @@
 
 #![allow(dead_code, reason = "общий модуль тестов: каждый тест берёт своё подмножество")]
 
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,7 +22,6 @@ use gpu_vulkan::video_encoder_target::{
 
 use raw_frame_stream::RawFrameStream;
 use render_loop::backend::DisplayBackend;
-use render_loop::thread::MonotonicTimer as _;
 use render_loop::viewfinder::{
     DualCamArm, EncoderAttachRequest, RecordBoundary, StabilizationMarginCells, StabilizationRequest, VideoArmSpec,
     VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeTargetExtent,
@@ -129,8 +129,7 @@ pub fn settle_attach(backend: &mut VulkanDisplayBackend, answer: VideoProbeComma
         return answer;
     }
     for _ in 0..10_000 {
-        let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer)
-            .expect("монотонные часы читаются");
+        let now = SystemTimeSource.monotonic().expect("монотонные часы читаются");
         backend.run_video_steps(now);
         if let Some(record) = backend
             .drain_finished_video_probe_commands()
@@ -172,8 +171,7 @@ pub fn settle_disarm(backend: &mut VulkanDisplayBackend) {
         if disarmed {
             return;
         }
-        let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer)
-            .expect("монотонные часы читаются");
+        let now = SystemTimeSource.monotonic().expect("монотонные часы читаются");
         backend.run_video_steps(now);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
@@ -447,9 +445,7 @@ pub trait RenderWithVideoSteps: DisplayBackend {
         timing: render_loop::backend::FrameTiming,
     ) -> render_loop::backend::PresentOutcome {
         super::vulkan_support::repeat_pass_while_previous_screen_frame_is_pending(self, |backend| {
-            let now = render_loop::thread::SystemMonotonicTimer
-                .now()
-                .expect("монотонные часы читаются");
+            let now = SystemTimeSource.monotonic().expect("монотонные часы читаются");
             backend.run_video_steps(now);
             backend.render_and_present(timing)
         })

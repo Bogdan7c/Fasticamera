@@ -32,6 +32,7 @@ use shell_contract::still_media::ShutterSoundService;
 use shell_contract::surface::{SurfaceGeneration, SurfaceSize};
 use shell_contract::thermal::ThermalSource;
 use shell_contract::thermal_policy::ThermalPolicy;
+use shell_contract::time_source::SharedTimeSource;
 use shell_contract::video_probe::VideoProbeRecorderService;
 use shell_contract::video_recorder::VideoRecorderService;
 use shell_contract::vsync::VsyncSource;
@@ -263,7 +264,10 @@ pub struct ScenarioContext<'call> {
     /// [`ScenarioContext::recording_journal`].
     flight_recorder: &'call FlightRecorderLink,
     pub gyro_request: GyroRequest,
+    /// «Сейчас» по часам приложения на момент этого вызова: сроки сценария считаются от него.
     pub now: Instant,
+    /// Часы приложения: моменты и метки, которые сценарий берёт внутри вызова, обязаны быть с той же шкалы.
+    pub time: &'call SharedTimeSource,
     output: &'call mut dyn ScenarioOutput,
     scenario: &'static str,
 }
@@ -283,7 +287,7 @@ impl<'call> ScenarioContext<'call> {
         camera_screen: &'call CameraScreenService,
         flight_recorder: &'call FlightRecorderLink,
         gyro_request: GyroRequest,
-        now: Instant,
+        time: &'call SharedTimeSource,
         output: &'call mut dyn ScenarioOutput,
         scenario: &'static str,
     ) -> Self {
@@ -297,7 +301,8 @@ impl<'call> ScenarioContext<'call> {
             camera_screen,
             flight_recorder,
             gyro_request,
-            now,
+            now: time.instant(),
+            time,
             output,
             scenario,
         }

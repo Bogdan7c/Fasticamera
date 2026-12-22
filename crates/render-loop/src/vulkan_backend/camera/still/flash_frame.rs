@@ -41,7 +41,7 @@ use raw_frame_stream::FlashRingPick;
 impl<G: StillGpu> StillEngine<G> {
     /// Стадия новой записи по плану: обычный снимок ждёт доказательства показа, снимок со вспышкой — кадр запроса.
     pub(super) fn flash_wait_deadline(&self) -> Instant {
-        self.clock.now() + Duration::from_millis(u64::from(self.config.flash_frame_wait_ms))
+        self.clock.scene_now() + Duration::from_millis(u64::from(self.config.flash_frame_wait_ms))
     }
 
     /// Номер снимка со вспышкой плана (`None` — обычный снимок).

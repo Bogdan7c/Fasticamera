@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use render_loop::viewfinder::{StillResponder, VideoProbeCommand, VideoStillFormat, VideoStillKind, VideoStillRequest};
 use shell_contract::still_media::{
@@ -74,35 +74,39 @@ pub struct VideoStillCaptureOutcome {
     pub uri: String,
 }
 
+/// Что и когда снимать: размер и поворот картинки записи и момент просьбы.
+#[derive(Debug, Clone, Copy)]
+pub struct VideoStillShot {
+    pub width: u32,
+    pub height: u32,
+    pub rotation_degrees: u32,
+    /// Момент просьбы по часам приложения: от него рендер отсчитывает срок снимка.
+    pub requested_at: Instant,
+}
+
 /// Ставит в поток рендера снятие фото из живого `VideoFastIsp` и на рабочем потоке публикует его в `MediaStore`.
 pub fn start_video_still(
     services: &VideoStillPlatformServices,
     render: &Arc<dyn RenderControl>,
     choice: VideoStillFormatChoice,
-    video_width: u32,
-    video_height: u32,
-    rotation_degrees: u32,
+    shot: VideoStillShot,
 ) -> Result<mpsc::Receiver<Result<VideoStillCaptureOutcome, String>>, String> {
-    start_video_still_with_waits(
-        services,
-        render,
-        choice,
-        video_width,
-        video_height,
-        rotation_degrees,
-        StillWaits::PRODUCT,
-    )
+    start_video_still_with_waits(services, render, choice, shot, StillWaits::PRODUCT)
 }
 
 fn start_video_still_with_waits(
     services: &VideoStillPlatformServices,
     render: &Arc<dyn RenderControl>,
     choice: VideoStillFormatChoice,
-    video_width: u32,
-    video_height: u32,
-    rotation_degrees: u32,
+    shot: VideoStillShot,
     waits: StillWaits,
 ) -> Result<mpsc::Receiver<Result<VideoStillCaptureOutcome, String>>, String> {
+    let VideoStillShot {
+        width: video_width,
+        height: video_height,
+        rotation_degrees,
+        requested_at,
+    } = shot;
     if video_width == 0 || video_height == 0 {
         return Err("нельзя снять видеофото с нулевым размером".to_owned());
     }
@@ -153,6 +157,7 @@ fn start_video_still_with_waits(
             let delivery = render.video_probe(VideoProbeCommand::CaptureVideoStill(VideoStillRequest::new(
                 VideoStillFormat::Heif { surface },
                 StillResponder::new(gpu_tx),
+                requested_at,
             )));
             if !matches!(delivery, ControlDelivery::Delivered) {
                 encoder.abort();
@@ -197,6 +202,7 @@ fn start_video_still_with_waits(
             let delivery = render.video_probe(VideoProbeCommand::CaptureVideoStill(VideoStillRequest::new(
                 VideoStillFormat::Jpeg,
                 StillResponder::new(gpu_tx),
+                requested_at,
             )));
             if !matches!(delivery, ControlDelivery::Delivered) {
                 return Err(format!("команда JPEG видеофото не доставлена рендеру: {delivery:?}"));

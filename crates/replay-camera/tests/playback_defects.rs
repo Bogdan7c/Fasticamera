@@ -362,7 +362,8 @@ fn the_journal_names_the_time_leg_of_every_stream() {
                     named["pc_ns"].as_i64().expect("начало ПК") - named["scene_ns"].as_i64().expect("начало сцены"),
                 ));
             }
-            Some("frame") => {
+            // Повтор стоп-кадра помечен сам: его сдвиг растёт с каждым разом, отрезком он не называется.
+            Some("frame") if line["repeat"].is_null() => {
                 let (_, offset) = leg.expect("отрезок назван раньше кадров");
                 let shift = line["pc_ns"].as_i64().unwrap() - line["scene_ns"].as_i64().unwrap();
                 assert_eq!(shift, offset, "{line}");

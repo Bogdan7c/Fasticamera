@@ -29,6 +29,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
+use shell_contract::time_source::TimeSource;
+
 use crate::backend::{BackendEvent, BackendEventListener};
 use crate::command::{CameraCommand, CommandId, CommandRejected};
 use crate::config::QueueConfig;
@@ -213,7 +215,11 @@ impl CameraInbox {
     }
 
     /// Подождать следующее содержимое, но не позже `deadline`. Вызывает только поток камеры.
-    pub fn wait_next(&self, deadline: Option<Instant>) -> InboxItem {
+    ///
+    /// `deadline` — момент по часам `time`; сравнивать его с другими часами нельзя. [`InboxItem::Timeout`]
+    /// возвращается только когда `time.instant()` дошёл до срока: часы сцены могут стоять или идти медленнее
+    /// настоящих, поэтому ранний выход из сна означает лишь «перепроверь».
+    pub fn wait_next(&self, deadline: Option<Instant>, time: &dyn TimeSource) -> InboxItem {
         let mut state = self.lock();
         loop {
             if state.stop_requested {
@@ -234,17 +240,19 @@ impl CameraInbox {
                 return InboxItem::Command { id, command };
             }
             // Срок таймера проверяется до частых событий: поток кадров не должен его заглушить.
-            let now = Instant::now();
-            if deadline.is_some_and(|due| now >= due) {
+            // Без срока часы не читаются вовсе.
+            let remaining = deadline.map(|due| due.saturating_duration_since(time.instant()));
+            if remaining.is_some_and(|left| left.is_zero()) {
                 return InboxItem::Timeout;
             }
             if let Some(event) = state.capture_events.pop_front() {
                 return InboxItem::BackendEvent(event);
             }
-            state = match deadline {
-                Some(due) => {
+            // Остановка, команды и события будят `Condvar` сами, поэтому и на стоящих часах поток отзывается сразу.
+            state = match remaining {
+                Some(left) => {
                     self.wake
-                        .wait_timeout(state, due.saturating_duration_since(now))
+                        .wait_timeout(state, time.real_wait(left))
                         .unwrap_or_else(PoisonError::into_inner)
                         .0
                 }

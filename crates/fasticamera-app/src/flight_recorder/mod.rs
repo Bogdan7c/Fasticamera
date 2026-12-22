@@ -27,6 +27,7 @@ mod debug_mapping;
 pub mod environment;
 mod environment_mapping;
 mod environment_worker;
+pub mod journal_time;
 pub mod launch;
 pub mod launch_environment;
 pub mod mux_packets;
@@ -44,6 +45,7 @@ pub use battery_current::{
 pub use control::{ControlHandle, ControlOutcome, PostOutcome};
 pub use environment::{EnvironmentCounters, EnvironmentSampler, EnvironmentSettings};
 pub use frame_journal::SimulatorRun;
+pub use journal_time::{JournalTime, JournalTimeAttachment};
 pub use launch::{
     FlightRecorderConfigError, FlightRecorderLaunch, FlightRecorderSection, LaunchLayers, LaunchOverride,
 };

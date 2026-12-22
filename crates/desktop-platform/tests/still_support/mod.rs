@@ -7,11 +7,10 @@
 )]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use desktop_platform::clock::MonotonicClock;
 use desktop_platform::run_journal::RunJournal;
-use shell_contract::clock::MonotonicNanos;
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
+use shell_contract::time_source::fake::ManualTimeSource;
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 
@@ -38,16 +37,10 @@ impl Drop for TestDir {
     }
 }
 
-struct FrozenClock;
-
-impl MonotonicClock for FrozenClock {
-    fn now(&self) -> MonotonicNanos {
-        MonotonicNanos::from_nanos(1)
-    }
-}
-
 pub fn journal(dir: &TestDir) -> RunJournal {
-    RunJournal::open(dir.path(), Arc::new(FrozenClock)).unwrap()
+    // Журналу этих проверок время не нужно: часы стоят.
+    let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(1), BoottimeNanos::from_nanos(1));
+    RunJournal::open(dir.path(), time).unwrap()
 }
 
 /// Что декодер прочитал из файла.

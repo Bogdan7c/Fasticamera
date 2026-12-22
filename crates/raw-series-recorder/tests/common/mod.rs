@@ -14,8 +14,8 @@ pub use camera::*;
 pub use camera_side::{CameraSide, WAIT, wait_for};
 pub use journal::{TestJournal, event_names, events_named};
 pub use ports::{
-    CoolPhone, FREE_SPACE_UNMEASURABLE, FakeDescriptions, FakeFreeSpace, FixedClock, ReadGate, TestDir,
-    description_bytes_of,
+    CLOCK_BOOTTIME_NANOS, CLOCK_UNIX_MILLIS, CoolPhone, FREE_SPACE_UNMEASURABLE, FakeDescriptions, FakeFreeSpace,
+    FixedBoottimeTime, FixedDate, ReadGate, TestDir, description_bytes_of,
 };
 pub use rig::*;
 pub use storage::{

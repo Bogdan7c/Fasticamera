@@ -47,7 +47,7 @@ impl StillStep {
 impl<G: StillGpu> StillEngine<G> {
     /// Выполняет `run` и записывает, сколько он занял на часах движка.
     pub(super) fn timed<R>(&mut self, step: StillStep, run: impl FnOnce(&mut Self) -> R) -> R {
-        let started = self.clock.now();
+        let started = self.clock.hardware_now();
         let result = run(self);
         self.record_step_cpu(step, started);
         result
@@ -56,7 +56,7 @@ impl<G: StillGpu> StillEngine<G> {
     /// Записывает время шага, начатого в `started` (для мест, где шаг нельзя обернуть замыканием из-за
     /// заимствования GPU).
     pub(super) fn record_step_cpu(&mut self, step: StillStep, started: Instant) {
-        let spent = self.clock.now().saturating_duration_since(started);
+        let spent = self.clock.hardware_now().saturating_duration_since(started);
         step.slot(&mut self.counters.step_cpu)
             .observe(spent.as_secs_f64() * 1_000.0);
     }

@@ -11,6 +11,8 @@ publish.workspace = true
 camera-contract.workspace = true
 # Только приёмник журнала («чёрный ящик»): движок отдаёт записи в месте рождения факта и ничего не ждёт.
 frame-journal.workspace = true
+# Порт часов: сроки движка считаются по часам, которые даёт корень композиции (на ПК — часы сцены).
+shell-contract.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -18,6 +20,8 @@ tracing.workspace = true
 [dev-dependencies]
 camera-contract = { workspace = true, features = ["fixtures"] }
 serde_json.workspace = true
+# Ручные часы для проверки сроков на работающем потоке камеры.
+shell-contract = { workspace = true, features = ["fake-time"] }
 
 [features]
 # Fake-бэкенд с программируемыми отказами — для тестов соседних crate-ов (приложение, сценарии).

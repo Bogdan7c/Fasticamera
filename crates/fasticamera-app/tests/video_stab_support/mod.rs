@@ -29,6 +29,7 @@ use crate::video_mov_support::stand::{Scratch, VIDEO_FILE_NAME};
 use crate::video_path_rig::held_limit::{HeldImagesLimit, default_held_images};
 use crate::video_path_rig::{RecordingSink, arm};
 use crate::viewfinder_rig::flush_encoder_presents;
+use fasticamera::flight_recorder::JournalTime;
 
 /// Срок остановки муксера: в норме остановка занимает миллисекунды, предел только от зависания.
 const MUXER_FINISH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -110,7 +111,7 @@ pub fn record(plan: StabRecordingPlan) -> Option<StabRecording> {
         sample_rate_hz: 48_000,
         channel_count: 2,
         audio_kind: RustMuxAudioKind::None,
-        packet_journal: MuxPacketJournal::new(sink, MuxerBackend::RustMov),
+        packet_journal: MuxPacketJournal::new(sink, MuxerBackend::RustMov, JournalTime::default()),
     };
     let encoder = MovActiveEncoder::start(Box::new(session), params, None, Arc::new(Mutex::new(None)))
         .expect("муксер .mov запустился");

@@ -155,6 +155,7 @@ dependencies = [
  "frame-journal",
  "serde",
  "serde_json",
+ "shell-contract",
  "thiserror",
  "tracing",
 ]
@@ -860,7 +861,6 @@ dependencies = [
  "gpu-vulkan",
  "isp-model",
  "isp-vulkan",
- "libc",
  "look-contract",
  "motion-vulkan",
  "noise-model",
@@ -1045,6 +1045,7 @@ dependencies = [
 name = "shell-contract"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "thiserror",

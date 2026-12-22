@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use camera_contract::raw_metadata::CameraDescriptionSource;
 use frame_journal::JournalSink;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::config::SceneRecorderConfig;
 use crate::end_latch::EndLatch;
@@ -17,6 +18,8 @@ pub(crate) struct SceneShared {
     pub(crate) status: Arc<SharedStatus>,
     pub(crate) journal: JournalSink,
     pub(crate) config: SceneRecorderConfig,
+    /// Часы сроков тишины и возврата потока.
+    pub(crate) time: SharedTimeSource,
     /// Источник полного описания камеры: нужен, когда посреди сцены поток переходит на новую камеру.
     pub(crate) descriptions: Arc<dyn CameraDescriptionSource>,
 }

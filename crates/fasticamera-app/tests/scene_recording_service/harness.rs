@@ -18,7 +18,9 @@ use raw_series::SeriesOrigin;
 use raw_series_recorder::{FileFramesStorage, ScenePorts, StopReason};
 use settings_contract::{DebugSettings, RawSceneSwitch};
 
-use super::common::{CameraSide, CoolPhone, FakeDescriptions, FakeFreeSpace, FixedClock, TestDir, test_config};
+use super::common::{
+    CameraSide, CoolPhone, FakeDescriptions, FakeFreeSpace, FixedBoottimeTime, FixedDate, TestDir, test_config,
+};
 use super::scene_fakes::{
     FakeAudio, FakeConfig, FakeDenoiseMemory, FakeRender, FakeStreams, FakeWhite, NoSensors, RecordingCopy,
     scenes_root, wait_until,
@@ -152,7 +154,8 @@ impl ScenePlatformParts {
             streams: streams.clone(),
             recorder_ports: ScenePorts {
                 free_space: Arc::new(FakeFreeSpace(Arc::clone(&free_space))),
-                clock: Arc::new(FixedClock),
+                time: Arc::new(FixedBoottimeTime),
+                date: Arc::new(FixedDate),
                 frames_storage: Arc::new(FileFramesStorage),
                 stream_loss: Arc::new(camera.stream.clone()),
                 thermal: Arc::new(CoolPhone),

@@ -4,7 +4,6 @@
 
 use super::super::adpf::AdpfCommand;
 use super::super::frame_clock::{FrameClock, FrameTick};
-use super::super::monotonic_clock::{MonotonicTimer, SystemMonotonicTimer};
 use super::super::present_target::TickPlan;
 use super::{LOG_TARGET, RenderWorker};
 use crate::backend::{DisplayBackend, FrameCpuTiming};
@@ -21,8 +20,10 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
     /// Часы не прочитались — планировщик откатывается на предпочитаемую линию и считает сбой
     /// (ошибка не глотается, а видна в статусе).
     pub(super) fn plan_present_target(&mut self, frame_index: u64, tick: &FrameTick) -> TickPlan {
-        let now = SystemMonotonicTimer
-            .now()
+        // «Сейчас» для выбора линии и схода глубины — по часам порта, на одной шкале с тиками экрана.
+        let now = self
+            .time
+            .monotonic()
             .inspect_err(|error| tracing::warn!(target: LOG_TARGET, %error, "монотонные часы не прочитались"))
             .ok();
         self.present_target

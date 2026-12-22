@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use raw_frame_stream::RawFrameLease;
 use shell_contract::clock::MonotonicNanos;
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 
 use super::super::journal::steps::StepTiming;
 use super::super::pipelines::CameraPipelines;
@@ -21,7 +22,6 @@ use super::prepare::frame_identity;
 use super::step_cpu_stages::StepStage;
 use super::video_step_work_ledger::SubmittedStepFacts;
 use crate::backend::{VideoStepFrame, VideoStepHintReport, VideoStepHintReporting, VideoStepWork};
-use crate::thread::{MonotonicTimer, SystemMonotonicTimer};
 
 impl CameraSession {
     /// Шаги видео на пробуждении потока: как [`Self::run_armed_video_steps`], плюс итог пробуждения в измеритель
@@ -41,7 +41,7 @@ impl CameraSession {
     /// Шаг для кадра, вышедшего из look-ahead, с замером: сколько кадр прождал в очереди до начала шага и сколько
     /// CPU занял весь шаг (подготовка, запись, сабмит, показ кодеру).
     ///
-    /// Возраст кадра — разность двух `Instant` (приход кадра в хаб потока и старт шага): часы одной шкалы. Метка
+    /// Возраст кадра — разность двух `Instant` часов порта (приход кадра в хаб потока и старт шага): часы одной шкалы. Метка
     /// сенсора для этого не годится: она на `BOOTTIME` и включает экспозицию. Кадр, прошедший look-ahead
     /// стабилизатора, к шагу заведомо старше на глубину окна — это свойство задержки стабилизации, а не потеря.
     pub(super) fn record_and_submit_step(
@@ -51,10 +51,12 @@ impl CameraSession {
         lease: RawFrameLease,
         now: MonotonicNanos,
     ) {
+        // Замер CPU шага — настоящие часы.
         let started = Instant::now();
-        // Начало шага для подсказки системе — часы шага, а не пробуждения: за одно пробуждение идёт несколько шагов.
-        // Часы не прочитались — берём момент пробуждения (шаг не должен остаться без отчёта из-за сбоя часов).
-        let started_at = SystemMonotonicTimer.now().unwrap_or(now);
+        // Начало шага для подсказки системе — настоящие часы (это отчёт ОС о работе) и часы шага, а не пробуждения: за
+        // одно пробуждение идёт несколько шагов. Часы не прочитались — берём момент пробуждения (шаг не должен остаться
+        // без отчёта из-за сбоя часов).
+        let started_at = SystemTimeSource.monotonic().unwrap_or(now);
         let camera_frame_period = lease.passport().stream.frame_rate.frame_duration().as_duration();
         // Кадр шага: ключ для поздних фактов (время GPU, подсказка системе); лизинг уходит в тело шага.
         let identity = frame_identity(&lease);
@@ -63,7 +65,8 @@ impl CameraSession {
             sensor_timestamp_ns: identity.sensor_timestamp_nanos,
         };
         let timing = std::sync::Arc::clone(self.viewfinder.path_timing());
-        let frame_wait = started.saturating_duration_since(lease.arrived_at());
+        // `arrived_at` — момент часов порта (его ставит хаб потока), значит и «сейчас» здесь порт.
+        let frame_wait = self.time.instant().saturating_duration_since(lease.arrived_at());
         timing.record_frame_wait_at_step_start(frame_wait);
         let steps_before = self.video_path.steps_submitted_total();
         // Секундомер стадий идёт внутри окна `cpu` ниже (его часы стартуют позже `started`), поэтому сумма стадий не
@@ -125,7 +128,7 @@ impl CameraSession {
         let started = Instant::now();
         // Фото, заказавшее полный кадр, стартует здесь: шаги прошлого пробуждения уже приняты или откатаны.
         self.video_path
-            .advance_pending_still(pipelines, &self.gpu_done, Instant::now());
+            .advance_pending_still(pipelines, &self.gpu_done, self.time.instant());
         self.video_path.poll_still();
         if self.video_path.is_armed() {
             self.viewfinder.path_timing().record_poll_still(started.elapsed());

@@ -1,17 +1,31 @@
-//! Часы ПК и останавливаемый поток — общие для всех служб.
+//! Останавливаемый поток служб и насос датчика, который можно прокачать и не из своего потока.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// Сейчас по `CLOCK_BOOTTIME` ПК, нс: та же шкала, что `Leg::pc_start_ns`.
-pub fn boottime_now_ns() -> i64 {
-    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: `now` — действительная переменная на стеке, `CLOCK_BOOTTIME` есть на любом Linux.
-    let status = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut now) };
-    // Отказ возможен только при неверных аргументах; ноль здесь остановил бы показ, а не исказил его молча.
-    debug_assert_eq!(status, 0, "clock_gettime(CLOCK_BOOTTIME)");
-    now.tv_sec.saturating_mul(1_000_000_000).saturating_add(now.tv_nsec)
+/// Шаг датчика «отдай всё наступившее»: его зовёт поток службы, а после прыжка часов — и поток подачи кадров.
+pub(crate) struct SensorPump {
+    step: Mutex<Box<dyn FnMut() + Send>>,
+}
+
+impl std::fmt::Debug for SensorPump {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("SensorPump").finish_non_exhaustive()
+    }
+}
+
+impl SensorPump {
+    pub(super) fn new(step: impl FnMut() + Send + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            step: Mutex::new(Box::new(step)),
+        })
+    }
+
+    pub(crate) fn run(&self) {
+        // Замок сериализует два вызывающих потока: курсор дорожки у шага один.
+        (self.step.lock().unwrap_or_else(PoisonError::into_inner))();
+    }
 }
 
 /// Просьба остановиться: поток ждёт следующего шага на ней и просыпается сразу.

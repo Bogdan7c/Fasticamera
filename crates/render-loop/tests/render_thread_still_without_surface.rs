@@ -16,6 +16,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -224,6 +225,7 @@ fn start() -> Rig {
     let stills = Arc::new(StillProbe::default());
     let (clock, clock_stop) = FakeClock::new();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig::default(),
         backend: StillCapableBackend {
             display: FakeBackend::new(probe),

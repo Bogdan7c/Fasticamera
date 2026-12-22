@@ -14,7 +14,7 @@ use fasticamera::camera_screen_config::CameraScreenConfig;
 use fasticamera::camera_service::BackendDiagnosticsSource;
 use fasticamera::camera_wiring::{CameraBackendParts, CameraLinks, start_camera_with_links};
 use fasticamera::capture_backend::CaptureWiring;
-use fasticamera::clock_offset::SystemClocks;
+use fasticamera::clock_offset::PortClocks;
 use fasticamera::event_router::{EventRouter, RouterParts};
 use fasticamera::gpu_services::{
     AhbCheckRequest, AhbCheckResult, FenceCheckRequest, FenceCheckResult, GpuDiagnostics, GpuServices,
@@ -61,6 +61,7 @@ use shell_contract::power::fake::FakePowerSource;
 use shell_contract::surface::{NativeSurface, PlatformWindow, SurfaceGeneration};
 use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, ThermalSourceError, ThermalStatus};
 use shell_contract::thermal_policy::{ThermalPolicy, ThermalPolicyConfig};
+use shell_contract::time_source::SystemTimeSource;
 use shell_contract::video_probe::{
     VideoProbeDropReason, VideoProbeFailure, VideoProbeRecorderService, VideoProbeRuntimeState, VideoProbeSession,
     VideoProbeSpec, VideoProbeTrackStats,
@@ -528,11 +529,12 @@ pub(crate) fn build_router(
             raw_stream: RawStreamServices::new(
                 Arc::new(ZeroStreamCounters),
                 CpuAccessProbe::disarmed(),
-                Arc::new(SystemClocks),
+                Arc::new(PortClocks::system()),
                 cam_cfg.raw_stream.clone(),
             ),
         },
         CameraLinks::default(),
+        SystemTimeSource::shared(),
     );
 
     let (sender, events) = shell_event_channel(ShellQueueConfig::default()).expect("channel");
@@ -589,6 +591,7 @@ pub(crate) fn build_router(
         look: None,
         settings: None,
         scene_recording: None,
+        time: SystemTimeSource::shared(),
     });
     let video_probe = Scenario::parse("video-probe").expect("video-probe scenario");
     starter

@@ -15,6 +15,7 @@
 
 mod support;
 
+use shell_contract::time_source::SystemTimeSource;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -153,6 +154,7 @@ fn run_scenario(scenario: Scenario, pacing_window_s: f64) -> Run {
     let hints = FakePerformanceHints::new(777);
     let (clock, _clock_stop) = FakeClock::new();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig {
             preferred_frame_rate_hz: 120.0,
             pacing_window_s,
@@ -275,6 +277,7 @@ fn resuming_after_a_pause_tells_the_backend_exactly_once_and_a_pause_alone_does_
     let resumed_calls = Arc::new(AtomicU64::new(0));
     let (clock, _clock_stop) = FakeClock::new();
     let handle = RenderLoop::spawn(RenderLoopParts {
+        time: SystemTimeSource::shared(),
         config: RenderLoopConfig::default(),
         backend: SkippingBackend {
             scenario: Scenario::IdleEveryOtherTick,

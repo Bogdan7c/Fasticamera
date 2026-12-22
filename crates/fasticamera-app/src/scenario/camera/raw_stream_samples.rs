@@ -206,7 +206,7 @@ impl LatencySampler {
     }
 
     /// Чтение часов не удалось: замеры этого тика потеряны, но потеря видна в отчёте.
-    pub fn note_clock_failure(&mut self, error: &crate::clock_offset::ClockReadError) {
+    pub fn note_clock_failure(&mut self, error: &shell_contract::time_source::TimeReadError) {
         self.clock_read_failures += 1;
         self.last_clock_error = Some(error.to_string());
     }

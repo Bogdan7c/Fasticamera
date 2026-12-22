@@ -32,6 +32,7 @@ fn maintain_at(harness: &mut Harness, now: Instant) {
         camera: &harness.router.camera,
         orientation: harness.router.display.orientation(),
         safe_area: harness.router.display.safe_area(),
+        time: &harness.router.time,
     };
     harness.router.camera_screen.maintain(now, &environment);
 }
@@ -121,6 +122,27 @@ fn the_status_while_waiting_for_the_pause_is_dropped_by_renderer_and_nothing_is_
     maintain_at(&mut harness, dropped_at + Duration::from_millis(1_000));
     assert_eq!(harness.control.installed_ui_source_name(), Some("camera_screen"));
     assert_eq!(harness.router.camera_screen().status(), &CameraScreenStatus::Installed);
+}
+
+#[test]
+fn the_reinstall_pause_on_the_router_tick_is_counted_by_the_application_clock() {
+    const PAUSE: Duration = Duration::from_millis(40);
+    let (mut harness, _clock) = ready_screen_with(reinstall_config(3, 40));
+    let time = manual_time(&mut harness);
+    renderer_drops_the_screen(&harness);
+    assert_eq!(harness.router.step(Duration::ZERO), RouterStep::Idle);
+
+    // Настоящего времени прошло втрое больше паузы, а часы приложения стоят: свежий экран не ставится.
+    std::thread::sleep(PAUSE * 3);
+    harness.router.step(Duration::ZERO);
+    time.advance(PAUSE - Duration::from_nanos(1));
+    harness.router.step(Duration::ZERO);
+    assert_eq!(harness.control.installed_ui_source_name(), None, "пауза ещё не вышла");
+
+    time.advance(Duration::from_nanos(1));
+    harness.router.step(Duration::ZERO);
+    assert_eq!(harness.control.installed_ui_source_name(), Some("camera_screen"));
+    assert_eq!(harness.router.camera_screen().installs(), 2);
 }
 
 #[test]

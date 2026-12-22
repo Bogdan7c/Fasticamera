@@ -32,6 +32,7 @@ use crate::zoom_switch_rig::{
     FILE, SceneGenerator, SceneNoise, ScenePattern, Stabilization, SwitchBench, SwitchGeometry,
 };
 use counters::{CounterSnapshot, CounterWindow};
+use fasticamera::flight_recorder::JournalTime;
 
 /// Срок остановки муксера: в норме остановка занимает миллисекунды, предел только от зависания.
 const MUXER_FINISH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -165,7 +166,7 @@ pub fn record(plan: DenoiseRecordingPlan) -> Option<DenoiseRecording> {
         sample_rate_hz: 48_000,
         channel_count: 2,
         audio_kind: RustMuxAudioKind::None,
-        packet_journal: MuxPacketJournal::new(sink, MuxerBackend::RustMov),
+        packet_journal: MuxPacketJournal::new(sink, MuxerBackend::RustMov, JournalTime::default()),
     };
     let encoder = MovActiveEncoder::start(Box::new(session), params, None, Arc::new(Mutex::new(None)))
         .expect("муксер .mov запустился");

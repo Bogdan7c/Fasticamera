@@ -85,7 +85,7 @@ raw-series = { workspace = true, features = ["synthetic-scene"] }
 camera-contract = { workspace = true, features = ["fixtures"] }
 camera-core = { workspace = true, features = ["fake-backend"] }
 # Подставной источник батареи: функциональные тесты сценариев замера тока (сессия 07).
-shell-contract = { workspace = true, features = ["fake-power-source", "fake-scene-sensors"] }
+shell-contract = { workspace = true, features = ["fake-power-source", "fake-scene-sensors", "fake-time"] }
 # Golden-кадры экрана камеры (сессия 12): настоящий рендер UI на GPU ПК поверх синтетического фона.
 # `camera-screen` GPU-crate-ы не видит (guardrail), поэтому сшивка экрана с `UiRenderer` — здесь, в composition root.
 ash.workspace = true

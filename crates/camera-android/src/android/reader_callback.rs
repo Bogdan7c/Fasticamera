@@ -21,6 +21,7 @@ use camera_contract::raw_format::RawFormat;
 use camera_ndk_sys as ndk;
 use raw_frame_stream::{OfferedFrame, ProducerFrame, RawFrameProducer, StreamEpoch};
 use shell_contract::sync_fence::GpuWaitFence;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::callback_gate::CallbackGate;
 use crate::cpu_access_probe::{CpuAccessProbe, first_row_bytes};
@@ -28,7 +29,6 @@ use crate::diagnostics::BackendDiagnostics;
 use crate::reader_drain::{AcquireOutcome, DrainPorts, ReaderOps, drain_available_frames};
 use crate::tags;
 
-use super::boottime_clock::SystemBoottimeClock;
 use super::producer_frame::{AndroidProducerFrame, FrameReturnPath};
 
 const LOG_TARGET: &str = "fasticamera::camera::reader";
@@ -53,6 +53,8 @@ pub(super) struct ReaderContext {
     epoch: StreamEpoch,
     probe: CpuAccessProbe,
     raw_format: RawFormat,
+    /// Часы приложения: «сейчас» прихода кадра для спаривания и замера возраста.
+    time: SharedTimeSource,
     /// Остановка уже выполнена: `end_stream` зовётся ровно один раз на эпоху.
     stopped: AtomicBool,
 }
@@ -64,6 +66,7 @@ impl ReaderContext {
         epoch: StreamEpoch,
         probe: CpuAccessProbe,
         raw_format: RawFormat,
+        time: SharedTimeSource,
     ) -> Self {
         Self {
             gate: CallbackGate::new(),
@@ -72,6 +75,7 @@ impl ReaderContext {
             epoch,
             probe,
             raw_format,
+            time,
             stopped: AtomicBool::new(false),
         }
     }
@@ -234,7 +238,7 @@ pub(super) unsafe extern "C" fn reader_on_image_available(context: *mut c_void, 
             offers: &context.producer,
             epoch: context.epoch,
             probe: &context.probe,
-            clock: &SystemBoottimeClock,
+            time: context.time.as_ref(),
         })
     }));
     if drained.is_err() {

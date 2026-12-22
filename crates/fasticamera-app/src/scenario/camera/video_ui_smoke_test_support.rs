@@ -126,6 +126,7 @@ pub fn obs(activity: ShutterActivity, recording: bool, probe: ProbeObs, sessions
         surface: None,
         now: Instant::now(),
         ts: MonotonicNanos::from_nanos(1),
+        boottime_ns: Some(1),
     }
 }
 

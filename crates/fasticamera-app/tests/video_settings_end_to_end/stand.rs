@@ -324,7 +324,7 @@ impl Stand {
             Arc::clone(&platform) as Arc<dyn shell_contract::haptics::HapticsService>,
             Arc::clone(&platform) as Arc<dyn shell_contract::still_media::ShutterSoundService>,
             Arc::clone(&render) as Arc<dyn fasticamera::viewfinder_control::RenderControl>,
-            Arc::clone(&clock) as Arc<dyn video_output::ClockPort>,
+            Arc::clone(&clock) as shell_contract::time_source::SharedTimeSource,
         )
         .with_camera(handle.clone())
         .with_render_status(Arc::clone(&render) as Arc<dyn fasticamera::gpu_services::RenderStatusSource>)

@@ -90,7 +90,7 @@ pub(super) use self::session::{
 };
 pub(super) use self::settings::{ScopeWithdrawal, ViewfinderSettings};
 pub(super) use self::still::{
-    GpuMaker, StillDiagnostics, StillEngine, StillFeed, SystemStillClock, VulkanStillGpu, VulkanStillSettings,
+    GpuMaker, PortStillClock, StillDiagnostics, StillEngine, StillFeed, VulkanStillGpu, VulkanStillSettings,
 };
 pub(super) use self::ui_state::{UiOverlayFrame, UiOverlayState};
 pub(super) use self::video_encoder_sink::VulkanVideoEncoderSink;

@@ -11,6 +11,7 @@
 
 mod prebuilt_import;
 use prebuilt_import::ImportCost;
+use shell_contract::time_source::{SharedTimeSource, SystemTimeSource, TimeSource};
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -321,11 +322,15 @@ pub fn timing(frame_index: u64) -> FrameTiming {
     }
 }
 
-/// Предлагает кадр с меткой `sensor_ts` и его метаданными.
-pub fn offer(stream: &RawFrameStream, epoch: StreamEpoch, sensor_ts: i64, sequence: i64, returned: &Arc<Returned>) {
-    let producer = stream.producer();
-    let now = Instant::now();
-    producer.offer_frame(
+/// Предлагает только буфер кадра (метаданных ещё нет), пришедший в момент `arrived_at`.
+pub fn offer_frame_only(
+    stream: &RawFrameStream,
+    epoch: StreamEpoch,
+    sensor_ts: i64,
+    returned: &Arc<Returned>,
+    arrived_at: Instant,
+) {
+    stream.producer().offer_frame(
         epoch,
         OfferedFrame {
             sensor_timestamp: SensorTimestamp::from_nanos(sensor_ts),
@@ -336,9 +341,15 @@ pub fn offer(stream: &RawFrameStream, epoch: StreamEpoch, sensor_ts: i64, sequen
                 returned: Arc::clone(returned),
             }),
         },
-        now,
+        arrived_at,
     );
-    producer.offer_capture_result(
+}
+
+/// Предлагает кадр с меткой `sensor_ts` и его метаданными.
+pub fn offer(stream: &RawFrameStream, epoch: StreamEpoch, sensor_ts: i64, sequence: i64, returned: &Arc<Returned>) {
+    let now = Instant::now();
+    offer_frame_only(stream, epoch, sensor_ts, returned, now);
+    stream.producer().offer_capture_result(
         epoch,
         FrameCaptureDetails {
             result: CaptureResultMeta {
@@ -370,8 +381,7 @@ pub fn offer(stream: &RawFrameStream, epoch: StreamEpoch, sensor_ts: i64, sequen
 /// `run_video_steps` ничего не делает, и поведение стенда не меняется.
 pub fn step_then_present(backend: &mut VulkanDisplayBackend, frame_timing: FrameTiming) -> PresentOutcome {
     super::vulkan_support::repeat_pass_while_previous_screen_frame_is_pending(backend, |backend| {
-        let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer)
-            .expect("монотонные часы читаются");
+        let now = SystemTimeSource.monotonic().expect("монотонные часы читаются");
         backend.run_video_steps(now);
         backend.render_and_present(frame_timing)
     })
@@ -684,6 +694,16 @@ impl ViewfinderBench {
             frame_index: 0,
             shown_frames: 0,
         })
+    }
+
+    /// Переподсоединяет surface с часами порта `time`: бэкенд берёт их только без surface, как от потока рендера,
+    /// и отдаёт новой сессии камеры.
+    pub fn reattach_with_time(&mut self, time: SharedTimeSource) {
+        let surface = self.backend.detach().expect("окно возвращено");
+        self.backend.attach_time(time);
+        self.backend
+            .attach(surface, SURFACE_SIZE)
+            .expect("surface присоединяется заново");
     }
 
     /// Предлагает следующий кадр сюжета и ждёт, пока он дойдёт до изображения видоискателя.

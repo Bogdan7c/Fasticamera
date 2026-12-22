@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 
 use render_loop::backend::DisplayBackend as _;
 use serde_json::Value;
+use shell_contract::time_source::{SystemTimeSource, TimeSource};
 use video_mov_support::journal::JournalMode;
 use video_mov_support::stand::{MovStand, PauseWindow, RecordingRun, ScreenLoad, StandSetup};
 use video_mov_support::tool::{self, AnomalyReport, is_clean_run_finding};
@@ -453,7 +454,7 @@ fn frames_lost_to_a_busy_encoder_are_named_by_the_tool_and_the_file_still_reconc
 
 /// Один проход «потока» без повторов: шаги видео и кадр экрана (медленный экран нельзя повторять).
 fn one_pass(bench: &mut ViewfinderBench, tick: u64) {
-    let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
+    let now = SystemTimeSource.monotonic().expect("часы");
     bench.backend.run_video_steps(now);
     let _ = bench.backend.render_and_present(timing(tick));
 }

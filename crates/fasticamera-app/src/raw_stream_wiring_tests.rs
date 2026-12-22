@@ -1,4 +1,5 @@
 use super::*;
+use shell_contract::time_source::SystemTimeSource;
 
 #[test]
 fn valid_config_builds_the_stream_from_it_without_complaints() {
@@ -27,7 +28,7 @@ fn invalid_config_does_not_stop_the_stream_but_is_reported_and_replaced_by_defau
 fn observer_sees_exactly_what_the_producer_end_of_the_same_stream_writes() {
     let creation = create_raw_stream(&RawFrameStreamConfig::default());
     let probe = CpuAccessProbe::disarmed();
-    let services = observe_stream(&creation, probe.clone());
+    let services = observe_stream(&creation, probe.clone(), SystemTimeSource::shared());
     assert_eq!(services.counters().cpu_copies, 0);
 
     // Камера (производитель) отметила копию через CPU — сценарий обязан её увидеть.
@@ -48,7 +49,7 @@ fn services_plan_the_pool_from_the_effective_config_not_the_rejected_one() {
         pool_slack: 99,
         ..RawFrameStreamConfig::default()
     });
-    let services = observe_stream(&creation, CpuAccessProbe::disarmed());
+    let services = observe_stream(&creation, CpuAccessProbe::disarmed(), SystemTimeSource::shared());
     assert_eq!(
         services.pool_plan_upper_bound().slack,
         RawFrameStreamConfig::default().pool_slack

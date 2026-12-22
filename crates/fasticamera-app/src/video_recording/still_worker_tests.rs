@@ -183,11 +183,12 @@ fn a_heif_video_still_without_a_codec_is_published_as_jpeg() {
     let (mut services, published) = services();
     services.heif = Arc::new(MissingHeif);
     let render = ScriptedRender::render(RenderBehavior::Serve);
-    let outcome = start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Heif, 2, 1, 0, TEST_WAITS)
-        .expect("запрос принят")
-        .recv_timeout(Duration::from_secs(2))
-        .expect("рабочий поток ответил")
-        .expect("фото сохранено");
+    let outcome =
+        start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Heif, shot(2, 1), TEST_WAITS)
+            .expect("запрос принят")
+            .recv_timeout(Duration::from_secs(2))
+            .expect("рабочий поток ответил")
+            .expect("фото сохранено");
 
     assert_eq!(outcome.kind, VideoStillKind::Jpeg);
     assert!(outcome.uri.ends_with("_VID.jpg"), "{}", outcome.uri);
@@ -212,8 +213,9 @@ fn services() -> (VideoStillPlatformServices, PublishedLog) {
 fn run_jpeg_still(behavior: RenderBehavior) -> (Result<VideoStillCaptureOutcome, String>, PublishedLog) {
     let (services, published) = services();
     let render = ScriptedRender::render(behavior);
-    let receiver = start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, 2, 1, 0, TEST_WAITS)
-        .expect("запрос видеофото принят рендером");
+    let receiver =
+        start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, shot(2, 1), TEST_WAITS)
+            .expect("запрос видеофото принят рендером");
     let result = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("рабочий поток обязан ответить приложению");
@@ -245,8 +247,9 @@ fn the_jpeg_compressor_reads_the_very_memory_the_render_handed_over() {
         seen_address: Arc::clone(&seen_address),
     });
     let render = ScriptedRender::render(RenderBehavior::ServeImage(image));
-    let receiver = start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, 2, 1, 0, TEST_WAITS)
-        .expect("запрос видеофото принят рендером");
+    let receiver =
+        start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, shot(2, 1), TEST_WAITS)
+            .expect("запрос видеофото принят рендером");
     let outcome = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("рабочий поток ответил")
@@ -290,8 +293,9 @@ fn a_jpeg_answer_without_host_pixels_is_a_typed_error_and_publishes_nothing() {
     }
     let (services, published) = services();
     let render: Arc<dyn RenderControl> = Arc::new(EncoderSurfaceRender);
-    let receiver = start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, 2, 1, 0, TEST_WAITS)
-        .expect("запрос принят");
+    let receiver =
+        start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, shot(2, 1), TEST_WAITS)
+            .expect("запрос принят");
     let error = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("рабочий поток ответил")
@@ -361,7 +365,17 @@ fn silence_and_a_closed_channel_have_different_explanations() {
 fn a_zero_sized_still_is_refused_before_the_render_is_asked() {
     let (services, _published) = services();
     let render = ScriptedRender::render(RenderBehavior::Serve);
-    let error = start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, 0, 1, 0, TEST_WAITS)
+    let error = start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, shot(0, 1), TEST_WAITS)
         .expect_err("нулевой размер отклоняется сразу");
     assert!(error.contains("нулевым размером"), "{error}");
+}
+
+/// Кадр без поворота, запрошенный «сейчас» по настоящим часам.
+fn shot(width: u32, height: u32) -> VideoStillShot {
+    VideoStillShot {
+        width,
+        height,
+        rotation_degrees: 0,
+        requested_at: std::time::Instant::now(),
+    }
 }

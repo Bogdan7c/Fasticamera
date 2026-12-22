@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::clock::boottime_ns;
 use crate::directory::JournalPlacement;
 use crate::record::{ChargingState, PowerSource, SceneJournalId, ThermalLevel};
 
@@ -223,23 +222,39 @@ impl From<SceneJournalStart> for JournalStartDetails {
 /// Конец записи; несёт момент окончания (`footer.ended_ns`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordingJournalEnd {
-    ended_ns: u64,
+    moment: EndMoment,
+}
+
+/// Откуда берётся момент конца.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndMoment {
+    /// «Сейчас» по часам службы, которая принимает конец: у значения своих часов нет, чтобы конец не разошёлся по
+    /// шкале с метками записей.
+    ServiceNow,
+    /// Заданный момент шкалы BOOTTIME, нс.
+    At(u64),
 }
 
 impl RecordingJournalEnd {
-    /// Запись закончилась сейчас.
+    /// Запись закончилась сейчас (по часам службы, в момент вызова `end_recording`).
     pub fn now() -> Self {
         Self {
-            ended_ns: boottime_ns(),
+            moment: EndMoment::ServiceNow,
         }
     }
 
     /// Запись закончилась в заданный момент шкалы BOOTTIME, нс.
     pub fn at(ended_ns: u64) -> Self {
-        Self { ended_ns }
+        Self {
+            moment: EndMoment::At(ended_ns),
+        }
     }
 
-    pub(crate) fn ended_ns(self) -> u64 {
-        self.ended_ns
+    /// Момент конца, нс; `service_now_ns` читается, только если момент не задан явно.
+    pub(crate) fn resolve(self, service_now_ns: impl FnOnce() -> u64) -> u64 {
+        match self.moment {
+            EndMoment::ServiceNow => service_now_ns(),
+            EndMoment::At(ended_ns) => ended_ns,
+        }
     }
 }

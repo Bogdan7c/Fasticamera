@@ -1,5 +1,6 @@
 //! Вывод сценариев для теста: собирает стадии и итог так, как их читает человек у logcat телефона.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -15,26 +16,31 @@ pub type ReportJson = Value;
 pub struct CollectingOutput {
     stages: Arc<Mutex<Vec<Value>>>,
     results: Sender<ReportJson>,
+    repeats: Arc<AtomicUsize>,
 }
 
 /// Читающая половина: то, что приложение вывело наружу.
 pub struct OutputReader {
     stages: Arc<Mutex<Vec<Value>>>,
     results: Receiver<ReportJson>,
+    repeats: Arc<AtomicUsize>,
 }
 
 /// Пара «писатель — читатель»: писатель уходит в приложение, читатель остаётся в тесте.
 pub fn collecting_output() -> (CollectingOutput, OutputReader) {
     let stages = Arc::new(Mutex::new(Vec::new()));
     let (results_sender, results_receiver) = mpsc::channel();
+    let repeats = Arc::new(AtomicUsize::new(0));
     (
         CollectingOutput {
             stages: Arc::clone(&stages),
             results: results_sender,
+            repeats: Arc::clone(&repeats),
         },
         OutputReader {
             stages,
             results: results_receiver,
+            repeats,
         },
     )
 }
@@ -52,8 +58,9 @@ impl ScenarioOutput for CollectingOutput {
     }
 
     fn repeat_last_result(&mut self) -> RepeatOutcome {
-        // Повтор итога тесту не нужен: он ждёт ровно один.
-        RepeatOutcome::NothingToRepeat
+        // Копия строки только считается: по счёту тест видит, когда маршрутизатор повторяет итог.
+        self.repeats.fetch_add(1, Ordering::SeqCst);
+        RepeatOutcome::Repeated
     }
 }
 
@@ -73,6 +80,11 @@ impl OutputReader {
     /// Итог, если он уже пришёл (без ожидания).
     pub fn try_result(&self) -> Option<ReportJson> {
         self.results.try_recv().ok()
+    }
+
+    /// Сколько раз приложение повторило строку итога.
+    pub fn result_repeats(&self) -> usize {
+        self.repeats.load(Ordering::SeqCst)
     }
 
     /// Имена стадий по порядку.

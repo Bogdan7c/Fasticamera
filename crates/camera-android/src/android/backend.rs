@@ -28,6 +28,7 @@ use camera_core::backend_standby::StandbySupport;
 
 use camera_core::request_controls::{AfTrigger, RequestControls};
 use raw_frame_stream::RawFrameProducer;
+use shell_contract::time_source::SharedTimeSource;
 
 use crate::characteristics::{CharacteristicsError, parse_characteristics};
 use camera_contract::lens_shading::LensShadingCalibrations;
@@ -80,6 +81,16 @@ pub struct BackendSwitches {
     pub full_result_copy: FullResultCopySwitch,
 }
 
+/// Куда бэкенд отдаёт кадры и по каким часам отмечает их приход.
+pub struct FrameIntake {
+    /// Вход потока кадров основной камеры.
+    pub producer: RawFrameProducer,
+    /// Вход потока вторичной камеры (`Dual-Cam`); `None` — двойной съёмки нет.
+    pub secondary_producer: Option<RawFrameProducer>,
+    /// Часы приложения — тот же порт, что у рендера: по ним поток кадров отсчитывает ожидание пары.
+    pub time: SharedTimeSource,
+}
+
 /// Бэкенд камеры на Camera2 NDK.
 pub struct AndroidCameraBackend {
     config: AndroidCameraConfig,
@@ -94,6 +105,8 @@ pub struct AndroidCameraBackend {
     producer: RawFrameProducer,
     /// Отдельный поток кадров для вторичной камеры в `Dual-Cam` (`VD17`).
     secondary_producer: Option<RawFrameProducer>,
+    /// Часы приложения для reader-ов и колбэков результатов.
+    time: SharedTimeSource,
     /// Рубильник отладочной пробы CPU-доступа (читается при создании reader-а и на каждый кадр).
     cpu_probe: CpuAccessProbe,
     /// Переключатель копии полного ответа камеры (E97): владеет приложение, колбэки результатов читают.
@@ -129,10 +142,14 @@ impl AndroidCameraBackend {
         lens_shading: LensShadingCalibrations,
         events: BackendEventSink,
         diagnostics: Arc<BackendDiagnostics>,
-        producer: RawFrameProducer,
-        secondary_producer: Option<RawFrameProducer>,
+        intake: FrameIntake,
         switches: BackendSwitches,
     ) -> Result<Self, BackendFailure> {
+        let FrameIntake {
+            producer,
+            secondary_producer,
+            time,
+        } = intake;
         let BackendSwitches {
             cpu_probe,
             full_result_copy,
@@ -165,6 +182,7 @@ impl AndroidCameraBackend {
             events,
             producer,
             secondary_producer,
+            time,
             cpu_probe,
             full_result_copy,
             catalog: HashMap::new(),
@@ -240,6 +258,7 @@ impl AndroidCameraBackend {
             cpu_probe: &self.cpu_probe,
             retired_readers: &self.retired_readers,
             full_result_copy: &self.full_result_copy,
+            time: &self.time,
         };
         let built = build_session(&env, device, stream, generation, CaptureRole::Primary)?;
         self.diagnostics.record_retained_session_context();

@@ -34,6 +34,7 @@ use camera_screen::ScreenAction;
 use camera_screen::shutter::{CaptureFailureReason, CaptureOutcome, ShotRequestId};
 use photo_output::service::StillPhaseSink;
 use serde::Serialize;
+use shell_contract::time_source::SharedTimeSource;
 use still_contract::phase::{StillFailure, StillPhase};
 use still_contract::plan::StillId;
 use still_contract::thumbnail::StillThumbnail;
@@ -171,15 +172,16 @@ pub struct StillScreenLedger {
 }
 
 impl StillScreenLedger {
-    /// Таблица на `capacity` записей (не меньше 1) с ячейкой адреса текущего экрана.
-    pub fn new(slot: Arc<CaptureCompletionSlot>, capacity: usize) -> Self {
+    /// Таблица на `capacity` записей (не меньше 1) с ячейкой адреса текущего экрана; `time` — часы приложения для
+    /// моментов фаз в журнале.
+    pub fn new(slot: Arc<CaptureCompletionSlot>, capacity: usize, time: SharedTimeSource) -> Self {
         let capacity = capacity.max(1);
         Self {
             slot,
             capacity,
             table: Mutex::default(),
             counters: CounterCells::default(),
-            phase_log: Arc::new(StillPhaseLog::new(capacity.saturating_mul(PHASES_PER_STILL))),
+            phase_log: Arc::new(StillPhaseLog::new(capacity.saturating_mul(PHASES_PER_STILL), time)),
         }
     }
 

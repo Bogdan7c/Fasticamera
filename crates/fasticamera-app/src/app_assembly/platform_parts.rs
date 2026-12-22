@@ -10,6 +10,7 @@
 //! | Камера: фабрика бэкенда по потокам кадров | Camera2 NDK, вторая камера для Dual-Cam | подставная камера |
 //! | Подсказки производительности (необязательно) | ADPF | нет |
 //! | Вывод сценариев | logcat | сбор в тесте |
+//! | Часы (порт времени, `sim-09`) | настоящие часы устройства | настоящие или часы сцены (пауза, замедление) |
 //!
 //! Части вызываются В ТЕХ ЖЕ ТОЧКАХ запуска, что до общей сборки: оболочка ставится после настроек, вида картинки и
 //! тепловой политики; бэкенд показа строится, когда рендер получил свои потоки и ящики связи; камера — после рендера.
@@ -41,6 +42,7 @@ use shell_contract::power::{BatterySampleSource, BatteryStateSource};
 use shell_contract::raw_sensor::SceneSensorSource;
 use shell_contract::still_media::{HeifEncoderService, JpegCompressor, MediaStoreService, ShutterSoundService};
 use shell_contract::text_input::TextInputService;
+use shell_contract::time_source::SharedTimeSource;
 
 use super::error::ShellInstallFailure;
 use crate::camera_config::CameraConfig;
@@ -63,6 +65,10 @@ pub struct PlatformParts {
     pub performance_hints: PerformanceHintSupport,
     /// Куда наблюдающие сценарии пишут строки стадий и итог.
     pub scenario_output: Box<dyn ScenarioOutput + Send>,
+    /// Часы приложения: один экземпляр на камеру, рендер, запись, снимки, сцену, маршрутизатор и журнал. Все сроки
+    /// и метки приложения читаются у него; на настоящих часах остаются только замеры и ожидания ОС и видеокарты.
+    /// Поле обязательное: собрать приложение «забыв часы» нельзя.
+    pub time: SharedTimeSource,
 }
 
 /// Оболочка платформы: окно, касания, датчики, кодер, хранилище, системные диалоги.
@@ -155,6 +161,9 @@ pub struct CameraPlatformRequest<'request> {
     /// Вторичный поток: фронтальная камера Dual-Cam. Платформа без второй камеры его не берёт и отвечает
     /// `DualCameraSupport::Absent`.
     pub secondary_frames: RawFrameProducer,
+    /// Часы приложения: тот же экземпляр, что у рендера. Моменты спаривания кадра с результатом, которые бэкенд
+    /// отдаёт потоку кадров, обязаны быть с одной шкалы с моментами их проверки рендером.
+    pub time: SharedTimeSource,
 }
 
 /// Части бэкенда камеры.

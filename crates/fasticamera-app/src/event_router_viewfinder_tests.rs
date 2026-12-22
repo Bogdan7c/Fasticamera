@@ -21,7 +21,7 @@ use shell_contract::power::{BatteryCurrent, BatterySample, ChargingState, PowerP
 use super::*;
 use crate::camera_config::CameraConfig;
 use crate::camera_scenario_config::CameraScenarioConfig;
-use crate::clock_offset::monotonic_now;
+use crate::clock_offset::system_monotonic_now;
 use crate::fake_render_white::{FakeRenderWhite, lamp_light};
 use crate::power_measurement::PowerMeasurementConfig;
 use crate::raw_stream_test_support::{PumpFaults, StreamPump};
@@ -405,7 +405,7 @@ impl BatteryPump {
                 } else {
                     CURRENT_WITHOUT_STAGE_MA
                 } + if high_refresh { 10 } else { 0 };
-                if let Ok(at) = monotonic_now() {
+                if let Ok(at) = system_monotonic_now() {
                     // Опрос ещё не запущен — показание некуда класть, это нормально.
                     let _ = battery.push_sample(BatterySample {
                         at,

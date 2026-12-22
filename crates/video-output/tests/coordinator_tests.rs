@@ -6,52 +6,37 @@
     reason = "в интеграционных тестах паника допустима"
 )]
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use shell_contract::clock::BoottimeNanos;
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
 use shell_contract::surface::{NativeSurface, PlatformWindow, SurfaceGeneration};
 use shell_contract::thermal::ThermalStatus;
+use shell_contract::time_source::fake::ManualTimeSource;
+use shell_contract::time_source::{SharedTimeSource, TimeReadError, TimeSource};
 use video_contract::{
     AudioRecordingConfig, BitratePreset, ContainerFormat, LowSpaceWarningThreshold, SegmentMaxBytes, SegmentPolicy,
     SpaceStatus, StorageDestination, VideoCodec, VideoColorProfile, VideoDeviceLimits, VideoFps, VideoProfileRequest,
     VideoResolution, VideoStopReason, resolve_video_profile,
 };
 use video_output::ports::{
-    ActiveVideoEncoder, AudioGuardMode, ClockPort, ContainerSinkError, ContainerTrackKind, EncodedPacket,
-    EncoderFinishStats, EncoderHealth, EncoderPauseState, InMemoryContainerSink, LifecycleGuardPort, StoragePortError,
-    VideoContainerSink, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
+    ActiveVideoEncoder, AudioGuardMode, ContainerSinkError, ContainerTrackKind, EncodedPacket, EncoderFinishStats,
+    EncoderHealth, EncoderPauseState, InMemoryContainerSink, LifecycleGuardPort, StoragePortError, VideoContainerSink,
+    VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
 use video_output::{
     CoordinatorAction, CoordinatorError, CoordinatorPhase, PauseTimeline, RenderPauseDirective, TimestampMapping,
     VideoRecordingCoordinator,
 };
 
-struct FakeClock {
-    now_ns: AtomicI64,
+/// Ручные часы с началом записи в `start_ns` по шкале `BOOTTIME`.
+fn manual_time(start_ns: i64) -> Arc<ManualTimeSource> {
+    ManualTimeSource::starting_at(MonotonicNanos::from_nanos(0), BoottimeNanos::from_nanos(start_ns))
 }
 
-impl FakeClock {
-    fn new(start_ns: i64) -> Self {
-        Self {
-            now_ns: AtomicI64::new(start_ns),
-        }
-    }
-
-    fn advance(&self, delta: Duration) {
-        self.now_ns.fetch_add(delta.as_nanos() as i64, Ordering::SeqCst);
-    }
-
-    fn now(&self) -> BoottimeNanos {
-        BoottimeNanos::from_nanos(self.now_ns.load(Ordering::SeqCst))
-    }
-}
-
-impl ClockPort for FakeClock {
-    fn now_boottime(&self) -> BoottimeNanos {
-        self.now()
-    }
+fn now(time: &ManualTimeSource) -> BoottimeNanos {
+    time.boottime().expect("ручные часы читаются всегда")
 }
 
 #[derive(Default)]
@@ -93,6 +78,8 @@ impl PlatformWindow for FakeSurfaceWindow {
 
 struct FakeEncoderPort {
     free_bytes: AtomicU64,
+    /// Сколько раз координатор спросил свободное место.
+    space_probes: AtomicU64,
     usb_disconnected: AtomicBool,
     fail_open: AtomicBool,
     fail_finalize: AtomicBool,
@@ -108,6 +95,7 @@ impl FakeEncoderPort {
     fn new(free_bytes: u64, guard_state: Arc<FakeGuardState>) -> Self {
         Self {
             free_bytes: AtomicU64::new(free_bytes),
+            space_probes: AtomicU64::new(0),
             usb_disconnected: AtomicBool::new(false),
             fail_open: AtomicBool::new(false),
             fail_finalize: AtomicBool::new(false),
@@ -170,6 +158,7 @@ impl ActiveVideoEncoder for FakeActiveEncoder {
 
 impl VideoEncoderPort for FakeEncoderPort {
     fn available_space_bytes(&self, _destination: &StorageDestination) -> Result<u64, StoragePortError> {
+        self.space_probes.fetch_add(1, Ordering::SeqCst);
         if self.usb_disconnected.load(Ordering::SeqCst) {
             return Err(StoragePortError::UsbDisconnected);
         }
@@ -194,6 +183,7 @@ impl VideoEncoderPort for FakeEncoderPort {
             surface,
             port: Arc::new(FakeEncoderPort {
                 free_bytes: AtomicU64::new(self.free_bytes.load(Ordering::SeqCst)),
+                space_probes: AtomicU64::new(0),
                 usb_disconnected: AtomicBool::new(self.usb_disconnected.load(Ordering::SeqCst)),
                 fail_open: AtomicBool::new(false),
                 fail_finalize: AtomicBool::new(self.fail_finalize.load(Ordering::SeqCst)),
@@ -254,18 +244,18 @@ fn setup_coordinator(
 ) -> (
     VideoRecordingCoordinator,
     Arc<FakeEncoderPort>,
-    Arc<FakeClock>,
+    Arc<ManualTimeSource>,
     Arc<FakeGuardState>,
 ) {
     let guard_state = Arc::new(FakeGuardState::default());
     let encoder_port = Arc::new(FakeEncoderPort::new(free_bytes, Arc::clone(&guard_state)));
-    let clock = Arc::new(FakeClock::new(1_000_000_000));
+    let clock = manual_time(1_000_000_000);
     let guard = Arc::new(FakeLifecycleGuard {
         state: Arc::clone(&guard_state),
     });
     let coordinator = VideoRecordingCoordinator::new(
         Arc::new(SharedFakeEncoderPort(Arc::clone(&encoder_port))),
-        Arc::clone(&clock) as Arc<dyn ClockPort>,
+        Arc::clone(&clock) as SharedTimeSource,
         guard,
     );
     (coordinator, encoder_port, clock, guard_state)
@@ -289,13 +279,13 @@ fn start_pause_two_seconds_resume_stop_keeps_monotonic_pts_and_exact_active_dura
     assert!(guard.active.load(Ordering::SeqCst));
 
     let mut timeline = PauseTimeline::new();
-    timeline.start(clock.now());
+    timeline.start(now(&clock));
     let mut emitted_pts = Vec::new();
 
     // 1.5 s активной записи.
     for step in 1..=3 {
         clock.advance(Duration::from_millis(500));
-        if let TimestampMapping::Adjusted(ts) = timeline.map_video_timestamp_ns(clock.now()) {
+        if let TimestampMapping::Adjusted(ts) = timeline.map_video_timestamp_ns(now(&clock)) {
             emitted_pts.push(ts.as_nanos());
         } else {
             panic!("frame {step} must be emitted");
@@ -305,18 +295,18 @@ fn start_pause_two_seconds_resume_stop_keeps_monotonic_pts_and_exact_active_dura
     // Пауза на 2 секунды.
     let pause_outcome = coord.pause().expect("pause succeeds");
     assert_eq!(pause_outcome.render, RenderPauseDirective::Pause);
-    timeline.pause(clock.now()).expect("timeline pause");
+    timeline.pause(now(&clock)).expect("timeline pause");
     assert_eq!(coord.phase(), &CoordinatorPhase::Paused);
 
     clock.advance(Duration::from_secs(2));
     assert_eq!(
-        timeline.map_video_timestamp_ns(clock.now()),
+        timeline.map_video_timestamp_ns(now(&clock)),
         TimestampMapping::PausedDrop
     );
 
     // Возобновление и ещё 1.0 s активной записи.
     let resume_outcome = coord.resume().expect("resume succeeds");
-    let offset_ns = timeline.resume(clock.now()).expect("timeline resume");
+    let offset_ns = timeline.resume(now(&clock)).expect("timeline resume");
     assert_eq!(
         resume_outcome.render,
         RenderPauseDirective::Resume {
@@ -326,12 +316,12 @@ fn start_pause_two_seconds_resume_stop_keeps_monotonic_pts_and_exact_active_dura
     assert_eq!(offset_ns, 2_000_000_000);
 
     clock.advance(Duration::from_millis(500));
-    let after_resume_1 = match timeline.map_video_timestamp_ns(clock.now()) {
+    let after_resume_1 = match timeline.map_video_timestamp_ns(now(&clock)) {
         TimestampMapping::Adjusted(ts) => ts.as_nanos(),
         other => panic!("unexpected mapping after resume: {other:?}"),
     };
     clock.advance(Duration::from_millis(500));
-    let after_resume_2 = match timeline.map_video_timestamp_ns(clock.now()) {
+    let after_resume_2 = match timeline.map_video_timestamp_ns(now(&clock)) {
         TimestampMapping::Adjusted(ts) => ts.as_nanos(),
         other => panic!("unexpected mapping after resume 2: {other:?}"),
     };
@@ -673,4 +663,91 @@ fn seekable_fd_writer_classifies_usb_disconnect_and_tracks_written_bytes() {
     let write_res = failing.write_all(&[9_u8; 128]).and_then(|()| failing.flush());
     assert!(write_res.is_err());
     assert_eq!(failing.last_io_failure(), Some(StorageIoFailureKind::Disconnected));
+}
+
+/// Темп опроса свободного места и длительность записи идут по часам координатора, а не по настоящим.
+#[test]
+fn space_poll_and_duration_follow_the_coordinator_clock() {
+    let (mut coord, port, clock, _guard) = setup_coordinator(20 * 1_073_741_824);
+    coord
+        .start(
+            &default_profile(),
+            StorageDestination::DefaultMediaStore,
+            LowSpaceWarningThreshold::Gb5,
+            0,
+            AudioRecordingConfig::default(),
+        )
+        .expect("start");
+    let probes_after_start = port.space_probes.load(Ordering::SeqCst);
+    let probes = || port.space_probes.load(Ordering::SeqCst) - probes_after_start;
+
+    // Настоящего времени прошло больше периода опроса, а по часам — ноль.
+    std::thread::sleep(Duration::from_millis(1_100));
+    assert_eq!(coord.poll_tick(ThermalStatus::None), CoordinatorAction::Continue);
+    assert_eq!(probes(), 0);
+    assert_eq!(coord.telemetry().recorded_duration_us, 0);
+
+    clock.advance(Duration::from_secs(1) - Duration::from_nanos(1));
+    coord.poll_tick(ThermalStatus::None);
+    assert_eq!(probes(), 0, "за наносекунду до срока опроса нет");
+
+    clock.advance(Duration::from_nanos(1));
+    coord.poll_tick(ThermalStatus::None);
+    assert_eq!(probes(), 1);
+    assert_eq!(coord.telemetry().recorded_duration_us, 1_000_000);
+}
+
+/// Часы, у которых шкалы не читаются (ветка отказа `clock_gettime`).
+#[derive(Debug)]
+struct UnreadableTime;
+
+impl TimeSource for UnreadableTime {
+    fn instant(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn monotonic(&self) -> Result<MonotonicNanos, TimeReadError> {
+        Err(TimeReadError {
+            clock: "CLOCK_MONOTONIC",
+            errno: 22,
+        })
+    }
+
+    fn boottime(&self) -> Result<BoottimeNanos, TimeReadError> {
+        Err(TimeReadError {
+            clock: "CLOCK_BOOTTIME",
+            errno: 22,
+        })
+    }
+
+    fn real_wait(&self, remaining: Duration) -> Duration {
+        remaining
+    }
+}
+
+/// Отказ часов не роняет запись: время считается нулевым, как и раньше.
+#[test]
+fn unreadable_clock_keeps_the_recording_alive_with_zero_time() {
+    let guard_state = Arc::new(FakeGuardState::default());
+    let port = Arc::new(FakeEncoderPort::new(20 * 1_073_741_824, Arc::clone(&guard_state)));
+    let mut coord = VideoRecordingCoordinator::new(
+        Arc::new(SharedFakeEncoderPort(port)),
+        Arc::new(UnreadableTime),
+        Arc::new(FakeLifecycleGuard { state: guard_state }),
+    );
+    coord
+        .start(
+            &default_profile(),
+            StorageDestination::DefaultMediaStore,
+            LowSpaceWarningThreshold::Gb5,
+            0,
+            AudioRecordingConfig::default(),
+        )
+        .expect("start");
+
+    assert_eq!(coord.poll_tick(ThermalStatus::None), CoordinatorAction::Continue);
+    coord.pause().expect("pause");
+    coord.resume().expect("resume");
+    assert_eq!(coord.phase(), &CoordinatorPhase::Recording);
+    assert_eq!(coord.telemetry().recorded_duration_us, 0);
 }

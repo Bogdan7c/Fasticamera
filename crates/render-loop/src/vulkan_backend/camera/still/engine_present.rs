@@ -29,14 +29,14 @@ impl<G: StillGpu> StillEngine<G> {
             );
             return None;
         };
-        let present_started = self.clock.now();
+        let present_started = self.clock.hardware_now();
         let started = gpu.present_start(&image, surface);
         self.record_step_cpu(StillStep::EncoderPresentStart, present_started);
         match started {
             Ok(()) => {
                 self.counters.encoder_presents_started += 1;
-                let deadline =
-                    self.clock.now() + Duration::from_millis(u64::from(self.config.encoder_present_timeout_ms));
+                let deadline = self.clock.hardware_now()
+                    + Duration::from_millis(u64::from(self.config.encoder_present_timeout_ms));
                 entry.stage = Stage::Presenting {
                     deadline,
                     _image: image,

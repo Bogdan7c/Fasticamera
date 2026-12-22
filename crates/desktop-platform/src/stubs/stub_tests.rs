@@ -23,6 +23,7 @@ use shell_contract::power::{PowerSamplingPeriod, PowerSamplingRequest};
 use shell_contract::raw_sensor::{RawSensorKind, RawSensorRequest, RawSensorStartError, SceneSensorSource};
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, ThermalSourceError};
+use shell_contract::time_source::SystemTimeSource;
 use shell_contract::touch::{PointerId, SurfacePoint, TouchPhase, TouchSample};
 
 use super::commands::{DesktopShellCommands, FRAME_RATE_UNSUPPORTED_STATUS, PermissionPolicy, PermissionPolicyHandle};
@@ -37,7 +38,7 @@ use super::sound::DesktopShutterSound;
 use super::thermal_power::{DesktopPowerSources, DesktopThermal};
 use crate::event_link::EventLink;
 use crate::run_journal::{JOURNAL_FILE_NAME, RunJournal, StubService};
-use crate::test_support::{ManualClock, TempDir, read_json_lines};
+use crate::test_support::{TempDir, manual_time, read_json_lines};
 
 struct Rig {
     dir: TempDir,
@@ -50,7 +51,7 @@ struct Rig {
 
 fn rig_with_queue(config: ShellQueueConfig) -> Rig {
     let dir = TempDir::new("stubs");
-    let journal = RunJournal::open(dir.path(), ManualClock::starting_at(7)).expect("журнал");
+    let journal = RunJournal::open(dir.path(), manual_time(7)).expect("журнал");
     let (sender, receiver) = shell_event_channel(config).expect("очередь");
     let failures = PlatformFailureCounter::new();
     let refusals = CommandRefusals::new(journal.clone(), EventLink::new(sender.clone()), failures.clone());
@@ -279,7 +280,7 @@ fn operator_prompt_text_reaches_the_journal() {
 fn a_source_without_sound_gives_paced_silence_and_says_so() {
     let rig = rig();
     let notices = NoticeBoard::default();
-    let audio = SilentAudioCapture::new(rig.journal.clone(), notices.clone());
+    let audio = SilentAudioCapture::new(rig.journal.clone(), notices.clone(), SystemTimeSource::shared());
     let spec = AudioCaptureSpec::default();
 
     let started = Instant::now();
@@ -402,4 +403,32 @@ fn diagnostics_count_real_refusals_and_queue_drops_and_do_not_touch_the_journal(
     assert_eq!(counters.touch_samples_dropped, 1, "второе касание не поместилось");
     assert_eq!(counters.live_global_refs, 0);
     assert_eq!(rig.journal.snapshot().total(), 1, "опрос счётчиков не пишет в журнал");
+}
+
+/// Тишина идёт по часам приложения: на стоящих часах блок не появляется (чтение отдаёт пустой ответ и не висит), за
+/// 1 нс до конца блока его нет, в срок — есть, и метка стоит по часам приложения.
+#[test]
+fn silence_waits_for_the_application_clock_and_never_hangs_on_a_standing_one() {
+    let rig = rig();
+    let time = manual_time(5_000_000_000);
+    let audio = SilentAudioCapture::new(rig.journal.clone(), NoticeBoard::default(), time.clone());
+    let mut stream = audio.open_stream(&AudioCaptureSpec::default()).expect("поток тишины");
+    let mut bytes = Vec::new();
+
+    let started = Instant::now();
+    let standing = stream.read_chunk(&mut bytes).expect("стоящие часы");
+    assert_eq!(
+        (standing.frames_read, standing.bytes_read),
+        (0, 0),
+        "на стоящих часах звука нет"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2), "чтение повисло");
+
+    time.advance(Duration::from_millis(20) - Duration::from_nanos(1));
+    assert_eq!(stream.read_chunk(&mut bytes).expect("за 1 нс").frames_read, 0);
+
+    time.advance(Duration::from_nanos(1));
+    let block = stream.read_chunk(&mut bytes).expect("в срок");
+    assert_eq!(block.frames_read, AudioCaptureSpec::default().sample_rate_hz / 50);
+    assert_eq!(block.timestamp_boottime_ns, 5_000_000_000);
 }
