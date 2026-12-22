@@ -39,6 +39,7 @@ impl<W: Write> RecordingSession<W> {
         let (prehistory_lines, prehistory_records) = serialize_prehistory(prehistory, &mut counters);
 
         let (mode, video, scene) = match &request.start.subject {
+            RecordingSubject::Run => (HeaderMode::Run, None, None),
             RecordingSubject::Video(video) => (HeaderMode::Video, Some(video), None),
             RecordingSubject::Scene(scene_id) => (
                 HeaderMode::Scene,

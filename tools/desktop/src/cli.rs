@@ -13,6 +13,8 @@ use camera_source::{EndOfMaterial, PlaybackPace};
 use desktop_platform::agent::command::parse_pace;
 use desktop_platform::storage::DataRoot;
 
+use crate::stepped::args::{CompareArgs, PlayArgs, VerifyArgs, parse_compare, parse_play, parse_verify};
+
 /// Код выхода при неверном вызове (`EX_USAGE` из sysexits, как у `scripts/ci-checks.sh`).
 pub const EXIT_USAGE: i32 = 64;
 
@@ -48,6 +50,26 @@ pub const USAGE: &str = "\
     pause — стоп-кадр (кадр сцены повторяется, приложение живёт), step — сдвинуть стоп-кадр; freeze — часы стоят
     совсем, step-exact подаёт ровно один кадр
     ответ — одна строка JSON; код выхода 0 при {\"ok\":true}, иначе 1
+
+Пошаговый прогон сцены (без окна, повторяется побитово; ответ — JSON, папка прогона называется в нём):
+  fasticamera-desktop play --scene ИМЯ|КАТАЛОГ | --device ФАЙЛ [ФЛАГИ]
+    --mode video|photo     запись видео (по умолчанию) или фото-режим без записи
+    --frames A..B          только кадры сцены с A по B включительно;  --time ОТ..ДО — секунды от начала сцены
+    --pace max|life|X      предельный темп (по умолчанию), как в жизни или в X раз быстрее; на результат не влияет
+    --set ПУТЬ=JSON        настройка поверх записанной (можно несколько раз): --set video.stabilization='\"off\"'
+    --actions recorded|none|only=ВИД,…|without=ВИД,…   какие записанные действия человека повторять
+    --record whole|scene   запись видео на весь отрезок (по умолчанию) или по записанным «старт» и «стоп»
+    --layers all|none|СЛОЙ,…   слои журнала прогона (по умолчанию все)
+    --run-dir ПАПКА        куда сложить прогон (новая папка)
+    --read-delay МС        замедлить чтение сцены (помеха, на результат не влияет)
+  fasticamera-desktop steps [ФЛАГИ play]
+    то же, но шагает и нажимает агент: ctl --socket ПАПКА_ПРОГОНА/control.sock КОМАНДА…
+    КОМАНДА: play N | play to КАДР | play rest | tick [N] | set ПУТЬ=JSON | status | finish и команды приложения (tap, drag, snapshot…);
+    между командами время сцены стоит
+  fasticamera-desktop verify [ФЛАГИ play] [--interference all|cpu,shaders,disk] [--out ПАПКА]
+    сыграть дважды и сравнить; помехи — во втором прогоне
+  fasticamera-desktop compare ПЕРВАЯ ВТОРАЯ
+    сравнить два прогона; код выхода 0 — совпали, 1 — разошлись, 2 — сравнить нельзя
 
 Окно: Ctrl+= крупнее, Ctrl+- мельче, Ctrl+0 по высоте монитора; колесо — щипок; Ctrl+перетаскивание — точный щипок;
 PageUp/PageDown — кнопки громкости; Ctrl+стрелки — поворот телефона; Ctrl+B — приложение в фон / вернуть.
@@ -155,6 +177,14 @@ pub enum Invocation {
     Run(RunArgs),
     /// Передать команду запущенному приложению.
     Control(ControlArgs),
+    /// Сыграть сцену пошагово, без окна.
+    Play(Box<PlayArgs>),
+    /// То же, но шагает и нажимает агент через сокет.
+    Steps(Box<PlayArgs>),
+    /// Сыграть дважды и сравнить.
+    Verify(VerifyArgs),
+    /// Сравнить два готовых прогона.
+    Compare(CompareArgs),
     /// Показать справку.
     Help,
 }
@@ -187,6 +217,12 @@ pub enum CliError {
     /// Сцена и файл устройства заданы вместе.
     #[error("--scene и --device вместе не задаются: в файле устройства сцена уже названа")]
     SceneAndDevice,
+    /// Пошаговому прогону нечего играть.
+    #[error("нужна сцена: --scene КАТАЛОГ или --device ФАЙЛ")]
+    NoScene,
+    /// `compare` ждёт ровно две папки.
+    #[error("compare ждёт две папки прогонов: compare ПЕРВАЯ ВТОРАЯ")]
+    CompareNeedsTwoRuns,
     /// Флаг имеет смысл только в другом режиме.
     #[error("флаг {flag} не подходит к {context}")]
     FlagNotApplicable {
@@ -201,13 +237,20 @@ pub enum CliError {
 pub fn parse_invocation(args: &[String], defaults: &RepoDefaults) -> Result<Invocation, CliError> {
     match args.first().map(String::as_str) {
         Some("ctl") => parse_control(&args[1..]),
+        Some("play") => parse_play(&args[1..], defaults).map(|play| Invocation::Play(Box::new(play))),
+        Some("steps") => parse_play(&args[1..], defaults).map(|play| Invocation::Steps(Box::new(play))),
+        Some("verify") => parse_verify(&args[1..], defaults).map(Invocation::Verify),
+        Some("compare") => parse_compare(&args[1..], defaults).map(Invocation::Compare),
         Some("--help" | "-h") => Ok(Invocation::Help),
         _ => parse_run(args, defaults),
     }
 }
 
 /// Берёт значение флага из следующего слова.
-fn take_value<'args>(flag: &str, rest: &mut std::slice::Iter<'args, String>) -> Result<&'args String, CliError> {
+pub(crate) fn take_value<'args>(
+    flag: &str,
+    rest: &mut std::slice::Iter<'args, String>,
+) -> Result<&'args String, CliError> {
     rest.next().ok_or_else(|| CliError::MissingValue(flag.to_owned()))
 }
 

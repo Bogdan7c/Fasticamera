@@ -426,6 +426,22 @@ impl EncoderSession {
         }
     }
 
+    /// Суммы кадров (только ПК): дописывает в буфер шага копии картинок всех подач `pending`. Зовётся после всего,
+    /// что пишет в картинки (копия проходом, прямая запись ISP, карточка PiP), и до сабмита.
+    #[cfg(not(target_os = "android"))]
+    pub(in crate::vulkan_backend::camera) fn record_frame_sum_copies(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        pending: &[PendingEncoderFrame],
+    ) {
+        for frame in pending {
+            if let Err(error) = self.sink.record_frame_sum_copy(command_buffer, frame.acquired) {
+                // Кадр важнее суммы: он уходит кодеру как обычно, отсутствие суммы видно приёмнику и в логе.
+                tracing::error!(target: "fasticamera::render::video_path", %error, "копия кадра кодера для суммы не записана");
+            }
+        }
+    }
+
     /// Сколько показов ждёт завершения своих шагов.
     pub(in crate::vulkan_backend::camera) fn pending_present_count(&self) -> usize {
         self.deferred_presents.len()
@@ -451,6 +467,10 @@ impl EncoderSession {
             self.skip_present(&present, stats);
             return;
         }
+        // Шаг завершён на GPU (иначе показ не вызывался бы): копия картинки готова, сумма считается до отдачи кадра.
+        #[cfg(not(target_os = "android"))]
+        self.sink
+            .report_frame_sum(present.acquired, present.sequence, present.pts_ns);
         let present_started = Instant::now();
         let shown = self
             .sink

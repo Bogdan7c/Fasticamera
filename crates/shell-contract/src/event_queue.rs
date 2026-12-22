@@ -19,6 +19,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::event::ShellEvent;
+use crate::turns;
 
 /// Ёмкости очереди.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,9 +253,13 @@ impl ShellEventSender {
 }
 
 impl ShellEventReceiver {
-    /// Ждёт событие не дольше `timeout`.
+    /// Ждёт событие не дольше `timeout` (в пошаговом режиме — по часам водителя, см. [`crate::turns`]).
     pub fn recv_timeout(&self, timeout: Duration) -> Result<ShellEvent, ReceiveError> {
-        match self.channel.recv_timeout(timeout) {
+        // Проверка без ожидания не начинает ожидание очереди ходов: иначе опрос выглядел бы для водителя работой.
+        if timeout.is_zero() {
+            return self.try_recv();
+        }
+        match turns::recv_timeout(&self.channel, timeout) {
             Ok(event) => Ok(self.account_received(event)),
             Err(RecvTimeoutError::Timeout) => Err(ReceiveError::Timeout),
             Err(RecvTimeoutError::Disconnected) => Err(ReceiveError::SendersGone),

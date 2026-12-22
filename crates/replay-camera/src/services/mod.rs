@@ -9,6 +9,8 @@
 //! * [`thermal`] — нагрев;
 //! * [`audio`] — звук сцены вместо микрофона.
 //!
+//! Под пошаговым водителем датчики и нагрев отдаются только по заказу — [`stepped`].
+//!
 //! Питания в наборе служб источника нет: настольная сборка ставит свою заглушку.
 
 mod audio;
@@ -17,6 +19,7 @@ mod cursor;
 mod library;
 mod motion;
 mod orientation;
+mod stepped;
 mod thermal;
 mod worker;
 
@@ -32,9 +35,11 @@ use shell_contract::thermal::ThermalSource;
 use thiserror::Error;
 
 pub use library::ServiceScene;
+pub(crate) use stepped::SensorTarget;
 pub(crate) use worker::SensorPump;
 
 use self::library::SceneTracks;
+use self::stepped::SensorClock;
 use self::worker::Worker;
 use crate::scene_time::SceneTime;
 use crate::timeline::{Leg, PlaybackTimeline, SceneName};
@@ -90,6 +95,8 @@ struct Context {
     /// Настройки датчиков телефона по умолчанию: частота и пороги ориентации, длина истории гравитации.
     shell: ValidatedShellConfig,
     listener: ListenerSlot,
+    /// Часы датчиков: свои под пошаговым водителем.
+    sensor_clock: SensorClock,
 }
 
 impl Context {
@@ -131,7 +138,13 @@ impl Context {
 pub struct ReplayServices {
     context: Arc<Context>,
     motion: Option<Arc<motion::SceneMotion>>,
-    thermal_events: Mutex<Option<Worker>>,
+    thermal_events: Mutex<Option<ThermalEvents>>,
+}
+
+/// Отдача смен нагрева: насос и поток, зовущий его в живом режиме.
+struct ThermalEvents {
+    pump: Arc<SensorPump>,
+    _worker: Worker,
 }
 
 impl ReplayServices {
@@ -157,6 +170,7 @@ impl ReplayServices {
             config,
             shell,
             listener: Mutex::new(None),
+            sensor_clock: SensorClock::default(),
         });
         let has_motion = context
             .scenes
@@ -184,12 +198,26 @@ impl ReplayServices {
         }
     }
 
+    /// Отдаёт смену нагрева, если она наступила; до `start_events` отдавать некому.
+    fn run_thermal_events(&self) {
+        let pump = self
+            .thermal_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|events| Arc::clone(&events.pump));
+        // Замок отпущен: насос зовёт слушателя приложения.
+        if let Some(pump) = pump {
+            pump.run();
+        }
+    }
+
     /// Начинает отдавать события: ориентацию (по живым подпискам) и нагрев.
     pub fn start_events(&self, listener: Arc<dyn SourceEventListener>) {
         *self.context.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
         let mut events = self.thermal_events.lock().unwrap_or_else(PoisonError::into_inner);
         match thermal::spawn_events(Arc::clone(&self.context)) {
-            Ok(worker) => *events = Some(worker),
+            Ok((pump, worker)) => *events = Some(ThermalEvents { pump, _worker: worker }),
             Err(error) => {
                 tracing::error!(%error, "поток событий нагрева не запустился");
                 self.context.raise(

@@ -53,6 +53,10 @@ pub use launch_environment::{EnvironmentConfig, EnvironmentConfigError, Environm
 pub use mux_packets::{MuxPacketJournal, WrittenPacket, forced_step_us};
 pub use recording_header::StartEnvironment;
 pub use recording_journal::RecordingJournal;
+#[cfg(not(target_os = "android"))]
+pub(crate) use service_wiring::RunCoverage;
+#[cfg(not(target_os = "android"))]
+pub use service_wiring::RunJournalRefusal;
 pub use service_wiring::{FlightRecorder, FlightRecorderLink, RecorderIdentity};
 pub use thermal::{ThermalJournal, note_thermal_reading};
 pub use thermal_source::ThermalSource;

@@ -1,3 +1,21 @@
 {
-  "scenes_root": "~/fasticamera-captures/raw-scenes"
+  "scenes_root": "~/fasticamera-captures/raw-scenes",
+  "stepping": {
+    "refresh_millihertz": 60000,
+    "free_space_gib": 128,
+    "longest_turn_s": 90,
+    "most_rounds": 20000,
+    "longest_starvation_ms": 5000,
+    "longest_job_ms": 30000,
+    "step_without_ticks_us": 2000,
+    "longest_preparation_ms": 30000,
+    "ticks_after_material": 4
+  },
+  "compare": {
+    "listed_divergences": 20,
+    "reorder_window": 16384
+  },
+  "interference": {
+    "read_delay_ms": 25
+  }
 }

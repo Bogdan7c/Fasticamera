@@ -5,10 +5,10 @@
 //! кодера после стопа. Каждый исход — отдельный вариант: «рендер принял», «отказал», «статуса нет», «срок вышел»
 //! не сливаются в один `bool`.
 
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use render_loop::viewfinder::{EncoderLoss, VideoPathPhase, VideoProbeCommandKind, VideoProbeCommandOutcome};
+use shell_contract::turns::Wait;
 
 use crate::gpu_services::{RenderObservation, RenderStatusSource};
 
@@ -99,7 +99,7 @@ pub fn await_command(
     let Some(mark) = mark else {
         return RenderCommandConfirmation::StatusUnavailable;
     };
-    let deadline = Instant::now() + timeout;
+    let wait = Wait::begin_limited(timeout);
     loop {
         match source.observe() {
             RenderObservation::Live { status, .. } => {
@@ -123,10 +123,10 @@ pub fn await_command(
             }
             RenderObservation::Unavailable { .. } => return RenderCommandConfirmation::StatusUnavailable,
         }
-        if Instant::now() >= deadline {
+        if wait.expired() {
             return RenderCommandConfirmation::TimedOut;
         }
-        thread::sleep(STATUS_POLL_STEP);
+        wait.pause(STATUS_POLL_STEP);
     }
 }
 
@@ -204,7 +204,7 @@ pub fn await_encoder_close(
     let Some(mark) = mark else {
         return EncoderCloseWait::StatusUnavailable;
     };
-    let deadline = Instant::now() + timeout;
+    let wait = Wait::begin_limited(timeout);
     loop {
         match source.observe() {
             RenderObservation::Live { status, .. } => {
@@ -239,19 +239,19 @@ pub fn await_encoder_close(
             }
             RenderObservation::Unavailable { .. } => return EncoderCloseWait::StatusUnavailable,
         }
-        if Instant::now() >= deadline {
+        if wait.expired() {
             return EncoderCloseWait::TimedOut;
         }
-        thread::sleep(STATUS_POLL_STEP);
+        wait.pause(STATUS_POLL_STEP);
     }
 }
 
 /// Ждёт фазу `Disarmed` после принятой команды `Disarm`. Вызывать ПОСЛЕ подтверждения самой команды
 /// ([`await_command`]): статус, снятый до её обработки, мог показывать `Disarmed` от прошлого пути.
 ///
-/// Никогда не вызывать на потоке рендера: цикл спит между опросами статуса, который этот же поток публикует.
+/// Никогда не вызывать на потоке рендера: цикл ждёт между опросами статуса, который этот же поток публикует.
 pub fn await_video_path_disarmed(source: &dyn RenderStatusSource, timeout: Duration) -> RenderTeardownWait {
-    let deadline = Instant::now() + timeout;
+    let wait = Wait::begin_limited(timeout);
     loop {
         match source.observe() {
             RenderObservation::Live { status, .. } => match status.backend.viewfinder.as_ref() {
@@ -263,10 +263,10 @@ pub fn await_video_path_disarmed(source: &dyn RenderStatusSource, timeout: Durat
             },
             RenderObservation::Unavailable { .. } => return RenderTeardownWait::StatusUnavailable,
         }
-        if Instant::now() >= deadline {
+        if wait.expired() {
             return RenderTeardownWait::TimedOut;
         }
-        thread::sleep(STATUS_POLL_STEP);
+        wait.pause(STATUS_POLL_STEP);
     }
 }
 
@@ -419,6 +419,53 @@ mod tests {
         assert_eq!(
             judge_unattributed(VideoProbeCommandKind::Pause, Some(VideoPathPhase::Recording)),
             UnattributedVerdict::CannotTell
+        );
+    }
+
+    /// За очередью ходов срок ожидания идёт по часам водителя: настоящее время его не двигает.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn in_stepped_mode_the_confirmation_deadline_follows_the_drivers_clock() {
+        use std::sync::{Arc, Mutex};
+
+        use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
+        use shell_contract::time_source::fake::ManualTimeSource;
+        use shell_contract::turns::table::{DismissOnDrop, TurnLimits, TurnTable};
+
+        let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(1), BoottimeNanos::from_nanos(1));
+        let table = TurnTable::new(
+            time.clone(),
+            TurnLimits {
+                longest_turn: Duration::from_secs(20),
+                most_rounds: 100,
+            },
+        );
+        let _dismiss = DismissOnDrop(Arc::clone(&table));
+        let outcome = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&outcome);
+        table
+            .spawn("waiter", move || {
+                let source = FixedLogSource(render_loop::viewfinder::VideoProbeCommandLog::default());
+                let mark = mark_command_log(&source);
+                *seen.lock().expect("итог") = Some(await_command(
+                    &source,
+                    mark,
+                    VideoProbeCommandKind::Arm,
+                    Duration::from_millis(30),
+                ));
+            })
+            .expect("поток");
+
+        table.settle().expect("опрос успокаивается");
+        std::thread::sleep(Duration::from_millis(60));
+        table.settle().expect("часы стоят");
+        assert_eq!(*outcome.lock().expect("итог"), None, "настоящее время срок не двигает");
+
+        time.advance(Duration::from_millis(30));
+        table.settle().expect("срок вышел");
+        assert_eq!(
+            *outcome.lock().expect("итог"),
+            Some(RenderCommandConfirmation::TimedOut)
         );
     }
 }

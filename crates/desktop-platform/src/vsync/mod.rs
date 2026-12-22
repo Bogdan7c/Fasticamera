@@ -16,6 +16,7 @@
 //! Остановка подписки (`Drop`) останавливает поток метронома и ждёт его конца.
 
 mod refresh_rate;
+mod step_ticks;
 mod tick_core;
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
@@ -28,6 +29,7 @@ use shell_contract::vsync::{VsyncSlot, VsyncSource, VsyncSourceError, VsyncSubsc
 
 use crate::clock::MonotonicReader;
 pub use refresh_rate::{InvalidRefreshRate, RefreshRate};
+pub use step_ticks::StepTicks;
 pub use tick_core::{CompositorSignalOutcome, MetronomeStep, VsyncCounters, VsyncMode};
 use tick_core::{SharedCounters, TickCore};
 
@@ -100,11 +102,28 @@ impl DesktopVsync {
         }
     }
 
+    /// Делает подписку видимой тем, кто тикает снаружи: композитору и водителю.
+    fn register(&self, core: &Arc<TickCore>) {
+        self.subscriptions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::downgrade(core));
+    }
+
     /// Канал сигналов композитора для инструмента окна.
     pub fn feed(&self) -> VsyncFeed {
         VsyncFeed {
             subscriptions: Arc::clone(&self.subscriptions),
         }
+    }
+
+    /// Тики для пошагового водителя: рабочие только в режиме [`VsyncMode::SteppedByDriver`].
+    pub fn step_ticks(&self) -> StepTicks {
+        StepTicks::new(
+            Arc::clone(&self.subscriptions),
+            Arc::clone(&self.clock),
+            self.config.refresh_rate.period(),
+        )
     }
 
     /// Сколько тиков дал каждый источник за всё время (диагностика).
@@ -123,6 +142,11 @@ impl VsyncSource for DesktopVsync {
             self.clock.now(),
             Arc::clone(&self.counters),
         ));
+        if self.config.mode == VsyncMode::SteppedByDriver {
+            self.register(&core);
+            // Подписку держит только ядро: рендер ушёл — водителю больше некому тикать.
+            return Ok(VsyncSubscription::new(slot, Box::new(core)));
+        }
         let stop = Arc::new(StopSignal::default());
         let metronome = {
             let core = Arc::clone(&core);
@@ -136,10 +160,7 @@ impl VsyncSource for DesktopVsync {
                 })?
         };
         // Подписка видна сигналам композитора только после того, как метроном запущен.
-        self.subscriptions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Arc::downgrade(&core));
+        self.register(&core);
         Ok(VsyncSubscription::new(
             slot,
             Box::new(MetronomeGuard {

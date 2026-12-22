@@ -23,5 +23,7 @@ mod ring_pick;
 mod standby;
 mod standby_jitter;
 mod support;
+#[cfg(not(target_os = "android"))]
+mod turns;
 mod video_pool_demand;
 mod viewfinder_room;

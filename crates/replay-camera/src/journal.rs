@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde::Serialize;
+use shell_contract::turns;
 
 use crate::scene_time::SceneTime;
 
@@ -279,7 +280,8 @@ impl RunJournal {
         })
     }
 
-    /// Кладёт строку в очередь, не дожидаясь диска.
+    /// Кладёт строку в очередь, не дожидаясь диска. Поток, ведомый пошаговым водителем, при полной очереди ждёт
+    /// место: пропавшая из-за медленного диска строка сделала бы два прогона разными.
     pub fn record(&self, record: &Record) {
         let line = Line {
             t: self.time.boottime_ns(),
@@ -294,11 +296,16 @@ impl RunJournal {
             }
         };
         let Some(lines) = &self.lines else { return };
-        match lines.try_send(Message::Line(text)) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                self.lost.fetch_add(1, Ordering::Relaxed);
-            }
+        let refused = if turns::driven_by_steps() {
+            lines.send(Message::Line(text)).is_err()
+        } else {
+            matches!(
+                lines.try_send(Message::Line(text)),
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
+            )
+        };
+        if refused {
+            self.lost.fetch_add(1, Ordering::Relaxed);
         }
     }
 

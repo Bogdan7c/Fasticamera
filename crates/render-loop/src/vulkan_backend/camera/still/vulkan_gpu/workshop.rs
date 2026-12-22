@@ -35,6 +35,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
+#[cfg(not(target_os = "android"))]
+use shell_contract::turns;
+
 /// Имя потока мастерской (видно в `top -H`, трассах и отчётах о падениях).
 const WORKSHOP_THREAD_NAME: &str = "fasticamera-still-workshop";
 
@@ -72,6 +75,11 @@ pub(super) struct Ticket<T> {
 impl<T> Ticket<T> {
     /// Опрос без ожидания (поток рендера).
     pub(super) fn poll(&self) -> TicketPoll<T> {
+        // Пошаговый режим: результат мастерской нужен в этом ходу — ждём по-настоящему, «ещё не готово» не бывает.
+        #[cfg(not(target_os = "android"))]
+        if turns::driven_by_steps() {
+            return self.receiver.recv().map_or(TicketPoll::NoResult, TicketPoll::Ready);
+        }
         match self.receiver.try_recv() {
             Ok(result) => TicketPoll::Ready(result),
             Err(TryRecvError::Empty) => TicketPoll::Pending,

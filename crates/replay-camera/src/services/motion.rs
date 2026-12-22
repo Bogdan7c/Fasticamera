@@ -69,6 +69,7 @@ fn spawn_feeder<Value: Copy + 'static>(
     let mut cursor = TrackCursor::new(context.time.boottime_ns(), prehistory_ns);
     let tick = context.config.sensor_tick;
     let timeline = context.timeline.clone();
+    let worker_context = Arc::clone(&context);
     let pump = SensorPump::new(move || {
         let Some((leg, scene)) = context.current() else { return };
         let samples = track(scene);
@@ -79,7 +80,7 @@ fn spawn_feeder<Value: Copy + 'static>(
                 format!("в сцене нет датчика {sensor}"),
             );
         }
-        let now = context.time.boottime_ns();
+        let now = context.sensor_now();
         if matches!(leg.kind, LegKind::Still { .. }) {
             let Some(held) = value_at(samples, leg.scene_start_ns) else {
                 return;
@@ -96,11 +97,15 @@ fn spawn_feeder<Value: Copy + 'static>(
         }
     });
     timeline.attach_pump(&pump);
-    Worker::spawn(&format!("sim-{sensor}"), tick, move || pump.run()).map_err(|error| {
-        SensorSourceError::PlatformFailure {
-            sensor,
-            reason: error.to_string(),
+    let tick_pump = move || {
+        // Под водителем отсчёты уходят только по его заказу.
+        if !worker_context.is_driven() {
+            pump.run();
         }
+    };
+    Worker::spawn(&format!("sim-{sensor}"), tick, tick_pump).map_err(|error| SensorSourceError::PlatformFailure {
+        sensor,
+        reason: error.to_string(),
     })
 }
 

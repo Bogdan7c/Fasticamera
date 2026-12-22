@@ -259,7 +259,7 @@ impl EncoderDirectImage {
             self.image,
             vk::PipelineStageFlags2::COMPUTE_SHADER,
             vk::AccessFlags2::SHADER_STORAGE_WRITE,
-            vk::PipelineStageFlags2::NONE,
+            super::target::PRESENT_TRANSITION_DST_STAGE,
             vk::AccessFlags2::NONE,
             vk::ImageLayout::GENERAL,
             vk::ImageLayout::PRESENT_SRC_KHR,

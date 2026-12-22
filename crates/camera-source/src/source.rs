@@ -12,6 +12,7 @@ use shell_contract::time_source::SharedTimeSource;
 
 use crate::frame_memory::FrameMemory;
 use crate::notice::NoticeBoard;
+use crate::stepping::SteppedFeed;
 use crate::transport::PlaybackTransport;
 
 /// Как назвать источник человеку и журналу.
@@ -93,4 +94,8 @@ pub trait CameraSource: Send + Sync {
     fn notices(&self) -> NoticeBoard;
     /// Управление воспроизведением; `None` — источник живой, перемотки и повтора у него нет.
     fn transport(&self) -> Option<Arc<dyn PlaybackTransport>>;
+    /// Подача по шагам; `None` — источник живой, ждать водителя его кадры не могут.
+    fn stepped_feed(&self) -> Option<Arc<dyn SteppedFeed>> {
+        None
+    }
 }

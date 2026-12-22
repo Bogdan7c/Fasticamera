@@ -181,6 +181,15 @@ class SceneSummaryTests(SceneTestCase):
         self.assertEqual(code, 0)
         self.assertIn("Разгон: конец не записан", out)
 
+    def test_a_run_journal_without_video_is_read_and_named_as_a_pc_run(self) -> None:
+        builder = base.JournalBuilder()
+        builder.header["mode"] = "run"
+        builder.header.pop("video", None)
+        code, out, _ = base.run_tool(["summary", str(self.write(builder))])
+        self.assertEqual(code, 0)
+        self.assertIn("Запись: прогон сцены на ПК (без видеофайла)", out)
+        self.assertNotIn("?x?", out)
+
     def test_a_video_journal_has_no_scene_section_in_either_schema(self) -> None:
         for schema in (1, 2):  # схема 2 теперь штампует и журналы видео: читаются так же, как схема 1
             builder = base.JournalBuilder()

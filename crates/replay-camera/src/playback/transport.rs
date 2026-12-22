@@ -10,9 +10,12 @@ use camera_source::{
     EndOfMaterial, PaceOutOfRange, PlaybackPace, PlaybackState, PlaybackStatus, PlaybackTransport, SpeedFactor,
     WarmUpState,
 };
+use scene_inputs::SceneStream;
 
 use super::director::Director;
+use super::stepping::{SegmentPlan, Stepping};
 use crate::journal::{Record, RunJournal, TransportCommand};
+use crate::material::SceneMaterial;
 use crate::scene_time::{LifePaceReason, SceneTime};
 
 #[derive(Debug)]
@@ -60,6 +63,8 @@ pub struct SceneTransport {
     time: Arc<SceneTime>,
     journal: RunJournal,
     speed_limits: RangeInclusive<f64>,
+    /// Пошаговая подача: живёт рядом с позициями, потому что меняет то, что они играют.
+    stepping: Stepping,
 }
 
 impl SceneTransport {
@@ -90,6 +95,68 @@ impl SceneTransport {
             time: setup.time,
             journal: setup.journal,
             speed_limits: setup.speed_limits,
+            stepping: Stepping::default(),
+        }
+    }
+
+    pub(crate) fn stepping(&self) -> &Stepping {
+        &self.stepping
+    }
+
+    /// Ограничивает новую позицию над кадрами `material`/`stream` отрезком пошагового прогона; в живом режиме ничего
+    /// не делает. Зовётся до того, как позицию начнут играть.
+    pub(crate) fn limit_to_segment(&self, director: &Mutex<Director>, material: &SceneMaterial, stream: SceneStream) {
+        let Some(plan) = self.stepping.plan() else {
+            return;
+        };
+        let mut director = lock_director(director);
+        let playlist = Arc::clone(director.playlist());
+        if let Some(window) = plan.window(material, stream, &playlist) {
+            director.set_window(window);
+        }
+    }
+
+    /// Темп отдан пошаговому водителю: отрезок `plan` играет один раз, без повтора витка.
+    pub(crate) fn take_control(&self, plan: SegmentPlan) {
+        self.stepping.take(plan);
+        self.apply_end_of_material(EndOfMaterial::HoldLastFrame);
+    }
+
+    /// Подготовка пошагового прогона: все позиции основной и вторых камер встают стоп-кадром.
+    pub(crate) fn hold_before_material(&self) {
+        self.stepping.set_preparing(true);
+        let directors = self.lock().all();
+        for director in directors {
+            lock_director(&director).hold_before_material();
+        }
+    }
+
+    /// Конец подготовки.
+    pub(crate) fn begin_material(&self) {
+        self.stepping.set_preparing(false);
+        let directors = self.lock().all();
+        for director in directors {
+            lock_director(&director).begin_material();
+        }
+    }
+
+    fn apply_end_of_material(&self, at_end: EndOfMaterial) {
+        let directors = {
+            let mut state = self.lock();
+            state.status.at_end = at_end;
+            state.all()
+        };
+        for director in directors {
+            lock_director(&director).set_at_end(at_end);
+        }
+    }
+
+    /// Новая позиция получает то, что действует на уже заведённые: паузу и подготовку.
+    fn prepare(&self, director: &Mutex<Director>, paused: bool) {
+        let mut director = lock_director(director);
+        director.set_paused(paused);
+        if self.stepping.is_preparing() {
+            director.hold_before_material();
         }
     }
 
@@ -101,14 +168,14 @@ impl SceneTransport {
     pub(crate) fn register(&self, director: Arc<Mutex<Director>>) {
         let mut state = self.lock();
         // Новая позиция ещё никому не отдана: замок берётся под замком состояния без риска тупика.
-        lock_director(&director).set_paused(state.status.paused);
+        self.prepare(&director, state.status.paused);
         state.directors.push(director);
     }
 
     /// Самостоятельная позиция второй камеры; живёт, пока жива её сессия.
     pub(crate) fn register_independent(&self, director: &Arc<Mutex<Director>>) {
         let mut state = self.lock();
-        lock_director(director).set_paused(state.status.paused);
+        self.prepare(director, state.status.paused);
         state.independent.retain(|known| known.strong_count() > 0);
         state.independent.push(Arc::downgrade(director));
     }
@@ -201,14 +268,12 @@ impl PlaybackTransport for SceneTransport {
     }
 
     fn set_end_of_material(&self, at_end: EndOfMaterial) {
-        let directors = {
-            let mut state = self.lock();
-            state.status.at_end = at_end;
-            state.all()
-        };
-        for director in directors {
-            lock_director(&director).set_at_end(at_end);
+        // Под пошаговым водителем повтора витка нет: прогон обязан кончаться.
+        if self.stepping.is_taken() {
+            tracing::warn!(?at_end, "пошаговый прогон: повтор в конце материала не включается");
+            return;
         }
+        self.apply_end_of_material(at_end);
     }
 
     fn pause(&self) {

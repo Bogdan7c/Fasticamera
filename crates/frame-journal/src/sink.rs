@@ -1,6 +1,7 @@
 //! Приёмник записей: то, что видят системы камеры.
 //!
-//! Инвариант 1: отдача записи никогда не ждёт, не берёт замков и не выделяет память. Это атомарная
+//! Инвариант 1: отдача записи никогда не ждёт (кроме пошагового прогона на ПК, см. ниже), не берёт замков и не
+//! выделяет память. Это атомарная
 //! проверка флага, вызов `make()` и `try_send` фиксированной структуры. Очередь полна — запись
 //! выброшена, а потеря посчитана атомарным счётчиком (инвариант 3).
 //!
@@ -10,21 +11,27 @@
 //! ≈ 300 байт). Все — `std::sync::mpsc::sync_channel`: он выделяет все места заранее при создании,
 //! поэтому `try_send` — это копирование памяти без аллокации, а замок берётся, только если получатель уснул
 //! на этом канале, чего поток записи не делает (он лишь опрашивает `try_recv`).
+//!
+//! Единственное исключение — пошаговый прогон (`sim-10`): там журнал обязан совпадать от прогона к прогону, а потеря
+//! зависит от того, успел ли поток записи. Служба, собранная с [`crate::JournalService::with_producers_waiting_for_room`],
+//! заставляет отправителя дождаться места. Телефон этого не включает.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError};
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{SendError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
+use crate::attribution::{Attribution, RecordOrigin};
 use crate::clock::{JournalClock, boottime_ns};
 use crate::file_epoch::{FileEpochCounter, JournalFileEpoch};
 use crate::layer::{JournalLayer, LayerSet, WarpGridDetail};
 use crate::loss::{AtomicLossTally, LossTally};
 use crate::ordinal::{JournalOrdinal, OrdinalCounter};
 use crate::record::{
-    BaseRecord, DenoiseRecord, ExposureRecord, FocusRecord, ProcessingLaneRecord, ProcessingRecordError,
-    ProcessingZoomRecord, QueuedRecord, SpeedEncoderRecord, StabConfigRecord, StabRecordError, StabilizationRecord,
-    StampedLaneRecord, StampedProcessing, StampedRecord, StampedStabilization, StampedThreeA, ThreeARecord,
-    ThreeARecordError, WhiteRecord,
+    AttributedRecord, BaseRecord, DenoiseRecord, ExposureRecord, FocusRecord, InputKind, ProcessingLaneRecord,
+    ProcessingRecordError, ProcessingZoomRecord, QueuedRecord, SettingChangeEntry, SettingsChangeRecord,
+    SpeedEncoderRecord, StabConfigRecord, StabRecordError, StabilizationRecord, StampedLaneRecord, StampedProcessing,
+    StampedRecord, StampedStabilization, StampedThreeA, ThreeARecord, ThreeARecordError, WhiteRecord,
 };
 use crate::summary::{JournalSummaryGrid, ShaderSummaryRecord, StampedSummary, SummaryShapeError};
 
@@ -74,6 +81,12 @@ pub(crate) struct SinkShared {
     malformed_three_a_logged: AtomicBool,
     /// Полная сетка искажения стабилизатора (FR30) включена на эту запись; читается без замка.
     full_warp_grid: AtomicBool,
+    /// Полная полоса не теряет запись, а задерживает отправителя (пошаговый прогон). Читается только на полной полосе.
+    wait_for_room: AtomicBool,
+    /// Отметки происхождения следующих записей-входов (прогоны на ПК); пока их нет — замка не берут.
+    attribution: Attribution,
+    /// Правки настроек агента поверх записанных (прогон на ПК): называются в начале каждого файла журнала.
+    agent_settings: Mutex<Vec<SettingChangeEntry>>,
     /// Часы меток, заданные при сборке службы; пусто — настоящие часы устройства. Чтение `OnceLock` — атомарная
     /// загрузка без замка, а приёмники, розданные раньше задания часов, видят те же часы, что и служба.
     clock: OnceLock<Arc<dyn JournalClock>>,
@@ -101,10 +114,33 @@ impl SinkShared {
             lost_three_a: AtomicLossTally::new(),
             malformed_three_a_logged: AtomicBool::new(false),
             full_warp_grid: AtomicBool::new(false),
+            wait_for_room: AtomicBool::new(false),
+            attribution: Attribution::default(),
+            agent_settings: Mutex::new(Vec::new()),
             clock: OnceLock::new(),
             file_epoch: FileEpochCounter::default(),
             lanes: OnceLock::new(),
         }
+    }
+
+    /// Запись основы для очереди: с происхождением, если её вход кто-то заранее назвал своим. Без отметок (всегда на
+    /// телефоне) это одна атомарная проверка.
+    fn attributed(&self, record: BaseRecord) -> QueuedRecord {
+        if !self.attribution.is_armed() {
+            return QueuedRecord::Base(record);
+        }
+        let origin = record
+            .new_input_kind()
+            .and_then(|kind| self.attribution.claim(kind, self.now_ns()));
+        match origin {
+            Some(origin) => QueuedRecord::Attributed(Box::new(AttributedRecord { origin, record })),
+            None => QueuedRecord::Base(record),
+        }
+    }
+
+    /// С этого момента на полной полосе отправитель ждёт места, а не теряет запись.
+    pub(crate) fn make_producers_wait_for_room(&self) {
+        self.wait_for_room.store(true, Ordering::Relaxed);
     }
 
     /// Задаёт часы меток. Один раз при сборке службы: повторная смена разорвала бы шкалу внутри журнала, поэтому
@@ -148,6 +184,18 @@ impl SinkShared {
     /// Служба открыла файл записи (поток записи уже отрезал предысторию): продюсеры увидят другой номер файла.
     pub(crate) fn note_file_started(&self) {
         self.file_epoch.note_file_started();
+        // Правка агента, поданная до открытия файла, уже не повторится сама: называем её в новом файле.
+        let changes = self
+            .agent_settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if !changes.is_empty() && self.is_active() {
+            self.push(QueuedRecord::Attributed(Box::new(AttributedRecord {
+                origin: RecordOrigin::Agent,
+                record: BaseRecord::SettingsChange(Box::new(SettingsChangeRecord { changes })),
+            })));
+        }
     }
 
     pub(crate) fn summary_grid(&self) -> JournalSummaryGrid {
@@ -244,13 +292,20 @@ impl SinkShared {
         );
     }
 
-    /// Общая отправка на полосу. Полосы нет (журнал ещё не включали) или она полна — запись возвращается из отказавшей
-    /// очереди целиком, и потеря записывается вместе с её номером и ключом кадра (E139): ни замка, ни лишнего копирования
+    /// Общая отправка на полосу. Полосы нет (журнал ещё не включали) или она полна (и ждать места не велено) — запись
+    /// возвращается из отказавшей очереди целиком, и потеря записывается вместе с её номером и ключом кадра (E139): ни замка, ни лишнего копирования
     /// на успешном пути.
     fn send_to_lane<T: StampedLaneRecord>(&self, lane: Option<&SyncSender<T>>, stamped: T, losses: &AtomicLossTally) {
         let rejected = match lane {
             Some(sender) => match sender.try_send(stamped) {
                 Ok(()) => return,
+                // Поток записи освобождает место на каждом такте; если он умер, `send` вернёт запись.
+                Err(TrySendError::Full(stamped)) if self.wait_for_room.load(Ordering::Relaxed) => {
+                    match sender.send(stamped) {
+                        Ok(()) => return,
+                        Err(SendError(stamped)) => stamped,
+                    }
+                }
                 Err(TrySendError::Full(stamped) | TrySendError::Disconnected(stamped)) => stamped,
             },
             None => stamped,
@@ -347,7 +402,27 @@ impl JournalSink {
         let Some(shared) = self.shared.as_ref().filter(|shared| shared.is_active()) else {
             return;
         };
-        shared.push(QueuedRecord::Base(make()));
+        shared.push(shared.attributed(make()));
+    }
+
+    /// Действующие правки настроек агента (весь список, прежний заменяется): каждый следующий файл журнала начинается
+    /// записью `settings_change` с `origin: agent`. Саму правку в момент подачи пишет лента настроек, когда заметит её.
+    pub fn declare_agent_settings(&self, changes: Vec<SettingChangeEntry>) {
+        if let Some(shared) = self.shared.as_ref() {
+            *shared.agent_settings.lock().unwrap_or_else(PoisonError::into_inner) = changes;
+        }
+    }
+
+    /// Следующая новая запись-вход вида `kind`, отданная не позже чем через `valid_for` по часам журнала, получит поле
+    /// `origin`. Зовёт тот, кто подаёт действие вместо человека (инструмент прогона), перед подачей.
+    pub fn attribute_next_input(&self, kind: InputKind, origin: RecordOrigin, valid_for: Duration) {
+        let Some(shared) = self.shared.as_ref() else {
+            return;
+        };
+        let valid_ns = u64::try_from(valid_for.as_nanos()).unwrap_or(u64::MAX);
+        shared
+            .attribution
+            .expect(kind, origin, shared.now_ns().saturating_add(valid_ns));
     }
 
     /// Включён ли слой. Слой работает только при включённом журнале.

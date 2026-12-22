@@ -1,5 +1,6 @@
 //! Дорожки датчиков, нагрева и звука, прочитанные из сцен один раз при открытии служб.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -54,6 +55,8 @@ pub(super) struct SceneTracks {
     pub(super) accelerometer: Vec<Stamped<[f32; 3]>>,
     pub(super) thermal: Option<ThermalTrack>,
     pub(super) audio: Option<Arc<AudioTrack>>,
+    /// Метка кадра → до какой метки гироскоп видел телефон (пошаговый прогон); пусто — журнал отметок не писал.
+    pub(super) gyro_marks: BTreeMap<i64, i64>,
 }
 
 impl SceneTracks {
@@ -101,6 +104,7 @@ impl SceneTracks {
             accelerometer,
             thermal: load_thermal(&inputs).map_err(failure)?,
             audio,
+            gyro_marks: inputs.gyro_delivery_marks(),
         })
     }
 }

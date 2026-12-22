@@ -6,7 +6,7 @@ const FIRST: i64 = 7_000_000_000;
 const RECHECK: Duration = Duration::from_millis(5);
 
 fn clock() -> Arc<SceneTime> {
-    SceneTime::new(FIRST, Duration::from_secs(5), RECHECK)
+    SceneTime::running(FIRST, Duration::from_secs(5), RECHECK)
 }
 
 /// Сколько виртуального времени прошло за `real` настоящего.
@@ -25,7 +25,7 @@ fn boottime_starts_the_lead_in_before_the_first_scene_timestamp() {
 
 #[test]
 fn a_scene_earlier_than_the_lead_in_does_not_start_before_zero() {
-    let time = SceneTime::new(1_000, Duration::from_secs(5), RECHECK);
+    let time = SceneTime::running(1_000, Duration::from_secs(5), RECHECK);
     assert!(time.boottime_ns() < 100_000_000);
 }
 
@@ -93,4 +93,16 @@ fn the_real_wait_follows_the_speed_and_never_exceeds_the_recheck_step() {
         RECHECK,
         "на стоящих часах не крутимся"
     );
+}
+
+#[test]
+fn a_new_clock_stands_at_its_start_until_it_is_let_go() {
+    let time = SceneTime::standing(FIRST, Duration::from_secs(5), RECHECK);
+    let start = FIRST - 5_000_000_000;
+    assert_eq!(time.boottime_ns(), start.max(0));
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(time.boottime_ns(), start.max(0), "стоящие часы ушли");
+    time.unfreeze();
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(time.boottime_ns() > start.max(0), "часы не пошли");
 }

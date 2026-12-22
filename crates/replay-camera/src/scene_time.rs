@@ -6,6 +6,7 @@
 //! `BOOTTIME` начинается за `lead_in` до первой метки сцены: пока приложение собирается, часы идут «перед» съёмкой, а
 //! первый кадр переносит их ровно на его метку. Так метки сцены входят в приложение без пересчёта.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -33,12 +34,14 @@ struct ClockState {
     paused: bool,
     holding_end: bool,
     frozen: bool,
+    /// Часы отданы пошаговому водителю: сами не идут и двигаются только им.
+    driven: bool,
 }
 
 impl ClockState {
     /// Во сколько раз часы идут быстрее настоящих прямо сейчас.
     fn rate(&self) -> f64 {
-        if self.frozen {
+        if self.frozen || self.driven {
             0.0
         } else if self.paused || self.holding_end {
             SpeedFactor::LIFE.value()
@@ -74,16 +77,19 @@ impl ClockState {
 pub struct SceneTime {
     /// Начало шкалы `instant()`.
     origin: Instant,
-    monotonic_origin_ns: i64,
-    boottime_origin_ns: i64,
+    monotonic_origin_ns: AtomicI64,
+    boottime_origin_ns: AtomicI64,
     /// Самый долгий настоящий сон ждущего срока: за это время часы могут сменить ход или прыгнуть.
     recheck: Duration,
     state: Mutex<ClockState>,
 }
 
 impl SceneTime {
-    /// Часы, начинающиеся за `lead_in` до первой метки сцены `first_scene_ns`.
-    pub fn new(first_scene_ns: i64, lead_in: Duration, recheck: Duration) -> Arc<Self> {
+    /// Часы, стоящие за `lead_in` до первой метки сцены `first_scene_ns`; пускает их [`Self::unfreeze`].
+    ///
+    /// Рождаются стоящими, а не останавливаются следом: иначе первые метки журнала зависели бы от того, сколько
+    /// наносекунд прошло между двумя строчками кода, и два прогона расходились бы.
+    pub fn standing(first_scene_ns: i64, lead_in: Duration, recheck: Duration) -> Arc<Self> {
         let lead_ns = i64::try_from(lead_in.as_nanos()).unwrap_or(i64::MAX);
         // `MONOTONIC` начинается с настоящего значения: по нему идут касания и тики, абсолют им не важен.
         let monotonic_origin_ns = SystemTimeSource.monotonic().map_or_else(
@@ -96,9 +102,9 @@ impl SceneTime {
         let now = Instant::now();
         Arc::new(Self {
             origin: now,
-            monotonic_origin_ns,
+            monotonic_origin_ns: AtomicI64::new(monotonic_origin_ns),
             // Отрицательного времени устройства не бывает.
-            boottime_origin_ns: first_scene_ns.saturating_sub(lead_ns).max(0),
+            boottime_origin_ns: AtomicI64::new(first_scene_ns.saturating_sub(lead_ns).max(0)),
             recheck: recheck.max(Duration::from_micros(100)),
             state: Mutex::new(ClockState {
                 anchor_real: now,
@@ -106,14 +112,45 @@ impl SceneTime {
                 speed: SpeedFactor::LIFE,
                 paused: false,
                 holding_end: false,
-                frozen: false,
+                frozen: true,
+                driven: false,
             }),
         })
     }
 
+    /// Часы, которые сразу идут.
+    #[cfg(test)]
+    pub fn running(first_scene_ns: i64, lead_in: Duration, recheck: Duration) -> Arc<Self> {
+        let time = Self::standing(first_scene_ns, lead_in, recheck);
+        time.unfreeze();
+        time
+    }
+
+    /// Отдаёт часы пошаговому водителю: они встают в начале, за `lead_in` до метки `first_scene_ns`, и дальше двигаются
+    /// только [`Self::drive_to`]. Зовётся до того, как часами кто-то пользуется: иначе время пошло бы назад.
+    ///
+    /// `MONOTONIC` тоже начинается с этой метки: настоящее значение у двух прогонов разное.
+    pub fn hand_to_driver(&self, first_scene_ns: i64, lead_in: Duration) {
+        let lead_ns = i64::try_from(lead_in.as_nanos()).unwrap_or(i64::MAX);
+        let origin_ns = first_scene_ns.saturating_sub(lead_ns).max(0);
+        let mut state = self.lock();
+        state.driven = true;
+        state.frozen = false;
+        state.anchor_elapsed_ns = 0;
+        self.boottime_origin_ns.store(origin_ns, Ordering::Release);
+        self.monotonic_origin_ns.store(origin_ns, Ordering::Release);
+    }
+
+    /// Пошаговый водитель переносит часы к `boottime_ns`; назад часы не ходят.
+    pub fn drive_to(&self, boottime_ns: i64) {
+        self.jump(boottime_ns);
+    }
+
     /// Сейчас по `BOOTTIME` сцены, нс.
     pub fn boottime_ns(&self) -> i64 {
-        self.boottime_origin_ns.saturating_add_unsigned(self.elapsed_ns())
+        self.boottime_origin_ns
+            .load(Ordering::Acquire)
+            .saturating_add_unsigned(self.elapsed_ns())
     }
 
     /// Скорость часов, когда они не стоят и не держат стоп-кадр.
@@ -145,9 +182,17 @@ impl SceneTime {
         self.lock().frozen
     }
 
-    /// Прыжок вперёд до `boottime_ns`. Прошедшее время не трогает: назад часы не ходят.
+    /// Прыжок вперёд до `boottime_ns`. Прошедшее время не трогает: назад часы не ходят. Отданные водителю часы так не
+    /// двигаются: их переносит только он.
     pub fn advance_to(&self, boottime_ns: i64) {
-        let wanted = u64::try_from(boottime_ns.saturating_sub(self.boottime_origin_ns)).unwrap_or(0);
+        if !self.lock().driven {
+            self.jump(boottime_ns);
+        }
+    }
+
+    fn jump(&self, boottime_ns: i64) {
+        let origin_ns = self.boottime_origin_ns.load(Ordering::Acquire);
+        let wanted = u64::try_from(boottime_ns.saturating_sub(origin_ns)).unwrap_or(0);
         let mut state = self.lock();
         let elapsed = state.reanchor();
         state.anchor_elapsed_ns = elapsed.max(wanted);
@@ -196,7 +241,9 @@ impl TimeSource for SceneTime {
 
     fn monotonic(&self) -> Result<MonotonicNanos, TimeReadError> {
         Ok(MonotonicNanos::from_nanos(
-            self.monotonic_origin_ns.saturating_add_unsigned(self.elapsed_ns()),
+            self.monotonic_origin_ns
+                .load(Ordering::Acquire)
+                .saturating_add_unsigned(self.elapsed_ns()),
         ))
     }
 

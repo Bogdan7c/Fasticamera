@@ -47,6 +47,7 @@
 use std::time::Duration;
 
 use shell_contract::clock::MonotonicNanos;
+use shell_contract::turns;
 use shell_contract::vsync::FrameTimelines;
 
 use super::present_depth::{DepthOutcome, DepthReducer, DepthStep, PlannedDepth};
@@ -179,13 +180,21 @@ impl PresentTargetPlanner {
     }
 
     /// Учитывает замер стоимости кадра (CPU от захвата кадра камеры до сабмита).
+    ///
+    /// В пошаговом режиме (`sim-10`) замеры настоящего времени не копятся: выбор линии показа и пропуски тиков зависели
+    /// бы от загрузки ПК. Стоимость кадра тогда — постоянная из конфига (`initial_frame_cost_us`).
     pub(super) fn record_frame_cost(&mut self, cost: Duration) {
-        self.cost_samples.push(cost);
+        if !turns::driven_by_steps() {
+            self.cost_samples.push(cost);
+        }
     }
 
     /// Учитывает время кадра на GPU (приходит позже CPU-замера того же кадра, см. модуль).
     pub(super) fn record_gpu_cost(&mut self, gpu: Duration) {
-        self.gpu_cost_samples.push(gpu);
+        // То же правило, что у `record_frame_cost`: в пошаговом режиме берётся `gpu_cost_fallback_us`.
+        if !turns::driven_by_steps() {
+            self.gpu_cost_samples.push(gpu);
+        }
     }
 
     /// Текущая оценка стоимости кадра по частям (см. модуль).

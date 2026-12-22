@@ -8,8 +8,7 @@
 //! отсчёта поток объявляет свои, и звуковая обработка приводит их сама.
 
 use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use camera_source::NoticeKind;
 use raw_series::scene::{AudioFormat, AudioTimeSource};
@@ -19,6 +18,7 @@ use shell_contract::audio_capture::{
     AudioSampleEncoding,
 };
 use shell_contract::time_source::TimeSource;
+use shell_contract::turns;
 
 use super::Context;
 use super::audio_track::{TrackBlock, duration_of};
@@ -26,8 +26,8 @@ use crate::timeline::{LegId, LegKind, SceneName};
 
 /// Как долго чтение спит, прежде чем снова посмотреть на шкалу: столько же реагирует на новый отрезок.
 const READ_POLL: Duration = Duration::from_millis(5);
-/// Дольше этого (по настоящим часам) чтение блока не ждёт: на стоящих или очень медленных часах сцены поток звука
-/// получает пустой ответ и успевает заметить просьбу остановиться.
+/// Дольше этого (по настоящим часам, под пошаговым водителем — по часам сцены) чтение блока не ждёт: на стоящих или
+/// очень медленных часах сцены поток звука получает пустой ответ и успевает заметить просьбу остановиться.
 const READ_GIVE_UP: Duration = Duration::from_millis(50);
 
 pub(super) struct SceneMicrophone {
@@ -235,7 +235,9 @@ impl AudioCaptureStream for SceneMicrophoneStream {
     }
 
     fn read_chunk(&mut self, out_bytes: &mut Vec<u8>) -> Result<AudioReadStatus, AudioCaptureError> {
-        let give_up = Instant::now() + READ_GIVE_UP;
+        // Одно ожидание на всё чтение блока. Под пошаговым водителем поток звука — участник очереди ходов: он отдаёт
+        // ход, пока часы сцены не дойдут до конца блока, и предел ожидания идёт по тем же часам.
+        let wait = turns::Wait::begin_limited(READ_GIVE_UP);
         loop {
             let upcoming = self.upcoming();
             let rate = self.format.sample_rate_hz;
@@ -250,7 +252,7 @@ impl AudioCaptureStream for SceneMicrophoneStream {
             // Микрофон отдаёт блок, только записав его целиком.
             let wait_ns = end_pc_ns - self.context.time.boottime_ns();
             if wait_ns > 0 {
-                if Instant::now() >= give_up {
+                if wait.expired() {
                     out_bytes.clear();
                     return Ok(AudioReadStatus {
                         frames_read: 0,
@@ -260,7 +262,7 @@ impl AudioCaptureStream for SceneMicrophoneStream {
                     });
                 }
                 let remaining = Duration::from_nanos(wait_ns.unsigned_abs());
-                thread::sleep(self.context.time.real_wait(remaining).min(READ_POLL));
+                wait.pause(self.context.time.real_wait(remaining).min(READ_POLL));
                 continue;
             }
             let (bytes, time_source) = match &upcoming {

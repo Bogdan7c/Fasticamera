@@ -60,6 +60,9 @@ pub struct VulkanBackendConfig {
     pub video_path_ab: VideoPathAbConfig,
     /// Шаги видео (из `RenderLoopConfig::video_steps`): бэкенд читает из секции предел шагов за пробуждение.
     pub video_steps: VideoStepsConfig,
+    /// Суммы кадров экрана и кодера (только ПК, `sim-10`). `None` — ни копий картинок, ни памяти под них.
+    #[cfg(not(target_os = "android"))]
+    pub frame_sums: Option<super::frame_sums::SharedFrameSumSink>,
 }
 
 impl VulkanBackendConfig {
@@ -67,6 +70,15 @@ impl VulkanBackendConfig {
     #[must_use]
     pub fn with_pipeline_cache_store(mut self, store: SharedPipelineCacheStore) -> Self {
         self.pipeline_cache.store = Some(store);
+        self
+    }
+
+    /// Включает суммы кадров: каждый кадр экрана и каждый кадр кодера копируется в память процессора и его CRC32C
+    /// уходит приёмнику. Только ПК.
+    #[cfg(not(target_os = "android"))]
+    #[must_use]
+    pub fn with_frame_sums(mut self, sink: super::frame_sums::SharedFrameSumSink) -> Self {
+        self.frame_sums = Some(sink);
         self
     }
 
@@ -112,6 +124,8 @@ impl VulkanBackendConfig {
             pipeline_cache: PipelineCacheConfig::default(),
             video_path_ab: config.video_path_ab.clone(),
             video_steps: config.video_steps,
+            #[cfg(not(target_os = "android"))]
+            frame_sums: None,
         })
     }
 

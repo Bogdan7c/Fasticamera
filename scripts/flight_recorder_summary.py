@@ -223,11 +223,14 @@ def _format_present_timing(timing: dict) -> str:
 
 
 def _recording_line(summary: dict) -> str:
-    """Строка «Запись»: у видео — формат и файл, у сцены видеофайла нет (``mode = scene``), поэтому только вид и слои."""
+    """Строка «Запись»: у видео — формат и файл; у сцены (``mode = scene``) и прогона сцены на ПК без записи видео
+    (``mode = run``) видеофайла нет, поэтому только вид и слои."""
     header = summary["header"]
     layers = ",".join(header["layers"]) or "только основа"
     if header["mode"] == "scene":
         return f"Запись: сцена (RAW, без видеофайла), слои {layers}"
+    if header["mode"] == "run":
+        return f"Запись: прогон сцены на ПК (без видеофайла), слои {layers}"
     return (
         f"Запись: {header['format']} ({header['video_file']}, {header['container']}/{header['muxer_backend']}), "
         f"стаб {header['stabilization']}, слои {layers}"

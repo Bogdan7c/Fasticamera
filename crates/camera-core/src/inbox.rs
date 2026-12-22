@@ -30,6 +30,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use shell_contract::time_source::TimeSource;
+use shell_contract::turns::Wait;
 
 use crate::backend::{BackendEvent, BackendEventListener};
 use crate::command::{CameraCommand, CommandId, CommandRejected};
@@ -220,6 +221,8 @@ impl CameraInbox {
     /// возвращается только когда `time.instant()` дошёл до срока: часы сцены могут стоять или идти медленнее
     /// настоящих, поэтому ранний выход из сна означает лишь «перепроверь».
     pub fn wait_next(&self, deadline: Option<Instant>, time: &dyn TimeSource) -> InboxItem {
+        // Ожидание одно на весь цикл: по числу начатых ожиданий водитель видит, что поток что-то сделал.
+        let wait = Wait::begin();
         let mut state = self.lock();
         loop {
             if state.stop_requested {
@@ -249,15 +252,9 @@ impl CameraInbox {
                 return InboxItem::BackendEvent(event);
             }
             // Остановка, команды и события будят `Condvar` сами, поэтому и на стоящих часах поток отзывается сразу.
-            state = match remaining {
-                Some(left) => {
-                    self.wake
-                        .wait_timeout(state, time.real_wait(left))
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0
-                }
-                None => self.wake.wait(state).unwrap_or_else(PoisonError::into_inner),
-            };
+            // В пошаговом режиме срок сна не важен: ход даётся после каждого сдвига часов.
+            let real_limit = remaining.map(|left| time.real_wait(left));
+            state = wait.sleep_at_most(&self.state, &self.wake, state, real_limit);
         }
     }
 }

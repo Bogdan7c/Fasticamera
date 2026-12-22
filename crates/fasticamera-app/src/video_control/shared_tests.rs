@@ -1,7 +1,5 @@
 //! Граничные тесты общего состояния службы: номера команд, подключение экрана, порядок событий, снимки.
 
-use std::time::Duration;
-
 use camera_screen::video::PreviewArmCause;
 use camera_screen::{
     RecordingEndCause, RecordingEndResult, VideoCommandId, VideoCommandKind, VideoCommandOutcome,
@@ -45,7 +43,7 @@ fn commands_get_increasing_ids_and_are_never_dropped() {
     );
 
     let mut seen = SeenGenerations::default();
-    let inbox = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let inbox = shared.wait_for_work(&mut seen, WorkSleep::NONE);
     assert_eq!(
         inbox.commands.len(),
         100,
@@ -159,29 +157,29 @@ fn detaching_current_screen_stops_storage_watch_and_presence_is_a_slot() {
     let shared = ControlShared::new(context.clone());
     let screen = shared.attach_screen();
     let mut seen = SeenGenerations::default();
-    let _initial = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let _initial = shared.wait_for_work(&mut seen, WorkSleep::NONE);
 
     shared.set_presence(AppPresence::Background);
     shared.set_presence(AppPresence::Background);
-    let inbox = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let inbox = shared.wait_for_work(&mut seen, WorkSleep::NONE);
     assert_eq!(inbox.presence, AppPresence::Background);
 
     // Смена контекста (поворот в момент ухода) присутствие НЕ меняет: опрос в фоне не включается.
     shared.update_context(screen, &VideoPortContext::default());
-    let inbox = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let inbox = shared.wait_for_work(&mut seen, WorkSleep::NONE);
     assert_eq!(inbox.presence, AppPresence::Background);
 
     // Команда пользователя после ухода в фон — признак возвращения (запасной путь к `app_resumed`).
     shared.submit(screen, stop(), &VideoPortContext::default());
-    let inbox = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let inbox = shared.wait_for_work(&mut seen, WorkSleep::NONE);
     assert_eq!(inbox.presence, AppPresence::Foreground);
 
     // Экран вернул режим VIDEO, затем ушёл.
     shared.update_context(screen, &context);
-    let _video_again = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let _video_again = shared.wait_for_work(&mut seen, WorkSleep::NONE);
 
     shared.detach_screen(screen);
-    let inbox = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let inbox = shared.wait_for_work(&mut seen, WorkSleep::NONE);
     assert_eq!(
         inbox.context_change.map(|context| context.screen_mode),
         Some(ScreenVideoMode::OtherMode),
@@ -217,7 +215,7 @@ fn preview_hold_is_visible_from_submit_time_and_survives_the_workers_iteration_e
 
     // Команду забрали и исполняют: камера по-прежнему занята, хотя в очереди её уже нет.
     let mut seen = SeenGenerations::default();
-    let inbox = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let inbox = shared.wait_for_work(&mut seen, WorkSleep::NONE);
     assert_eq!(inbox.commands.len(), 1);
     assert_eq!(
         shared.preview_hold(),
@@ -254,7 +252,7 @@ fn quicktake_start_holds_the_camera_while_standard_start_and_stop_do_not() {
     );
 
     let mut seen = SeenGenerations::default();
-    shared.wait_for_work(&mut seen, Duration::ZERO);
+    shared.wait_for_work(&mut seen, WorkSleep::NONE);
     shared.publish_preview_hold(true);
     assert_eq!(
         shared.preview_hold(),
@@ -270,9 +268,9 @@ fn automatic_commands_do_not_bring_the_app_back_from_background_but_user_command
     let shared = ControlShared::new(VideoPortContext::default());
     let screen = shared.attach_screen();
     let mut seen = SeenGenerations::default();
-    let _initial = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let _initial = shared.wait_for_work(&mut seen, WorkSleep::NONE);
     shared.set_presence(AppPresence::Background);
-    let _background = shared.wait_for_work(&mut seen, Duration::ZERO);
+    let _background = shared.wait_for_work(&mut seen, WorkSleep::NONE);
 
     // Поворот телефона в момент ухода в фон шлёт «взвести превью»; фонарик и помощники — тоже автоматика.
     for intent in [
@@ -285,7 +283,7 @@ fn automatic_commands_do_not_bring_the_app_back_from_background_but_user_command
         }),
     ] {
         shared.submit(screen, intent, &VideoPortContext::default());
-        let inbox = shared.wait_for_work(&mut seen, Duration::ZERO);
+        let inbox = shared.wait_for_work(&mut seen, WorkSleep::NONE);
         assert_eq!(
             inbox.presence,
             AppPresence::Background,
@@ -300,7 +298,7 @@ fn automatic_commands_do_not_bring_the_app_back_from_background_but_user_command
         &VideoPortContext::default(),
     );
     assert_eq!(
-        shared.wait_for_work(&mut seen, Duration::ZERO).presence,
+        shared.wait_for_work(&mut seen, WorkSleep::NONE).presence,
         AppPresence::Foreground
     );
 }

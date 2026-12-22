@@ -24,6 +24,7 @@
 //! Инварианты: камера журнал не ждёт (ни замка, ни аллокации на пути записи); журнал только наблюдает;
 //! потерянная запись посчитана и видна в файле.
 
+mod attribution;
 #[expect(
     unsafe_code,
     reason = "единственное место crate-а, где читаются часы CLOCK_BOOTTIME через libc"
@@ -35,10 +36,12 @@ mod file_epoch;
 pub mod input_reader;
 pub mod layer;
 mod loss;
+pub mod measured;
 mod ordinal;
 mod outcome;
 pub mod record;
 mod recording;
+mod run_journal;
 pub mod service;
 pub mod sink;
 pub mod summary;
@@ -49,6 +52,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub use attribution::RecordOrigin;
 pub use clock::{JournalClock, boottime_ns};
 pub use config::{
     ConfigError, DEFAULT_PROCESSING_QUEUE_CAPACITY, DEFAULT_STABILIZATION_QUEUE_CAPACITY, DEFAULT_SUMMARY_GRID_SIDE,
@@ -63,6 +67,7 @@ pub use recording::{
     AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
     SceneJournalStart, SettingsSnapshot, SimulatorRun, VideoInfo,
 };
+pub use run_journal::{NotAJournalPath, RunCloseOutcome, RunJournalPath, RunJournalStart, RunOpenOutcome};
 pub use service::JournalService;
 pub use sink::JournalSink;
 pub use summary::{

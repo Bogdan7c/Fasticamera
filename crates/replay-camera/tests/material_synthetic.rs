@@ -40,6 +40,7 @@ fn everything(label: &str) -> Scene {
             ),
             (ConfigPart::Look, r#"{"look":1}"#.to_owned()),
         ],
+        journal: None,
     };
     let truth = write_synthetic_scene_with_inputs(&root, &plan, &inputs).expect("сцена пишется");
     Scene { root, truth }

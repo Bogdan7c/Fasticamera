@@ -54,12 +54,24 @@ enum Microphone {
     Present,
 }
 
+/// Сколько места под запись видит приложение.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FreeSpace {
+    /// Столько, сколько свободно на диске ПК.
+    #[default]
+    OfTheDisk,
+    /// Всегда столько байт. Для прогонов, которые сравнивают: место на диске меняется само по себе, а приложение по
+    /// нему решает, начинать ли запись и сколько минут показать.
+    Declared(u64),
+}
+
 /// `VideoRecorderService` настольной сборки.
 pub struct DesktopVideoRecorder {
     refusals: CommandRefusals,
     notices: Option<NoticeBoard>,
     microphone: Microphone,
     storage_directory: PathBuf,
+    free_space: FreeSpace,
     recordings: RecordingLog,
     next_surface_generation: AtomicU64,
 }
@@ -72,6 +84,7 @@ impl DesktopVideoRecorder {
             notices: None,
             microphone: Microphone::Absent,
             storage_directory: PathBuf::from(DEFAULT_STORAGE_DIRECTORY),
+            free_space: FreeSpace::OfTheDisk,
             recordings: RecordingLog::default(),
             next_surface_generation: AtomicU64::new(ENCODER_SURFACE_GENERATION_BASE),
         }
@@ -95,6 +108,13 @@ impl DesktopVideoRecorder {
     #[must_use]
     pub fn with_storage_directory(mut self, directory: PathBuf) -> Self {
         self.storage_directory = directory;
+        self
+    }
+
+    /// Сколько места видит приложение.
+    #[must_use]
+    pub fn with_free_space(mut self, free_space: FreeSpace) -> Self {
+        self.free_space = free_space;
         self
     }
 
@@ -149,7 +169,8 @@ impl VideoRecorderService for DesktopVideoRecorder {
     }
 
     fn available_space_bytes(&self, target: &VideoOutputTarget) -> Result<u64, VideoRecorderFailure> {
-        // Писать нечего, но приложение решает по свободному месту, начинать ли: отдаём настоящее значение диска.
+        // Писать нечего, но приложение решает по свободному месту, начинать ли: отдаём настоящее значение диска
+        // или объявленное прогоном.
         let wanted = match target {
             VideoOutputTarget::FilePath { path } => Path::new(path).parent().unwrap_or(Path::new("")),
             VideoOutputTarget::MediaStore { .. } | VideoOutputTarget::SafTree { .. } => &self.storage_directory,
@@ -159,7 +180,10 @@ impl VideoRecorderService for DesktopVideoRecorder {
             .ancestors()
             .find(|candidate| candidate.is_dir())
             .unwrap_or(Path::new(DEFAULT_STORAGE_DIRECTORY));
-        let measured = StatvfsFreeSpace.free_bytes(directory);
+        let measured = match self.free_space {
+            FreeSpace::OfTheDisk => StatvfsFreeSpace.free_bytes(directory),
+            FreeSpace::Declared(bytes) => Ok(bytes),
+        };
         let (detail, journaled) = match &measured {
             Ok(bytes) => (format!("{bytes} байт свободно"), StubOutcome::Done),
             Err(error) => (error.message.clone(), StubOutcome::Failed),

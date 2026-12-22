@@ -12,6 +12,7 @@ use settings_contract::{
 };
 
 mod exposure;
+mod leaf_changes;
 mod legacy_and_shooting;
 mod removed_recorder;
 

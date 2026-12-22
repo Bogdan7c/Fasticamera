@@ -13,7 +13,6 @@
 //! очереди подключены заново, каталог сцены стёрт (в нём нет ни одного кадра сцены).
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use camera_contract::frame_passport::FrameSequence;
 use frame_journal::BeginOutcome;
@@ -22,6 +21,7 @@ use raw_series::SeriesOrigin;
 use raw_series::scene::SceneStream;
 use raw_series_recorder::{AudioSender, GateError, PreparedScene, SceneParts, StopReason, StreamInput, prepare};
 use render_loop::viewfinder::SceneRequestId;
+use shell_contract::turns::Wait;
 
 use super::naming::scene_name_at;
 use super::ports::{AudioStartOutcome, StreamAvailability};
@@ -308,17 +308,17 @@ impl StartAttempt<'_> {
         let link = &self.resources.render;
         let ticket = link.submit_boundary(request, from)?;
         let timeout = self.deps.config.boundary_answer_timeout();
-        let deadline = Instant::now() + timeout;
+        let wait = Wait::begin_limited(timeout);
         loop {
             if let Some(answer) = link.boundary_answer(&ticket) {
                 return Ok(answer);
             }
-            if Instant::now() >= deadline {
+            if wait.expired() {
                 return Err(StartRefusal::BoundaryNoAnswer {
                     waited_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
                 });
             }
-            std::thread::sleep(self.deps.config.render_poll_step());
+            wait.pause(self.deps.config.render_poll_step());
         }
     }
 

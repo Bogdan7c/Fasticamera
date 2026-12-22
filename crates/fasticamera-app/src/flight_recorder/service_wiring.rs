@@ -21,6 +21,7 @@ use settings_contract::DebugSettings;
 use shell_contract::power::{BatterySampleSource, BatteryStateSource};
 use shell_contract::thermal_policy::ThermalPolicy;
 use shell_contract::time_source::SharedTimeSource;
+use shell_contract::turns;
 
 use super::battery_current::{
     BatteryCurrentCounters, BatteryCurrentSampler, BatteryCurrentSettings, DeviceCurrentConvention,
@@ -35,6 +36,16 @@ use super::start_environment::StartEnvironmentSource;
 use super::thermal::ThermalJournal;
 use crate::runtime_config::{BuildType, RuntimeConfig};
 
+#[cfg(not(target_os = "android"))]
+#[path = "run_journal.rs"]
+mod run_journal;
+#[cfg(not(target_os = "android"))]
+pub(crate) use run_journal::RunCoverage;
+#[cfg(not(target_os = "android"))]
+pub use run_journal::RunJournalRefusal;
+
+/// Страховка от зависшего служебного потока в пошаговом режиме; на результат прогона не влияет.
+const STEPPED_SERVICE_WAIT: Duration = Duration::from_secs(30);
 const LOG_TARGET: &str = "fasticamera::flight_recorder";
 
 /// Кто записывает: сборка приложения и телефон. Попадает в заголовок каждого журнала записи.
@@ -153,7 +164,11 @@ impl FlightRecorderLink {
     /// просьба уходит управляющему потоку (см. `control.rs`).
     pub fn post_debug_settings(&self, settings: DebugSettings) -> PostOutcome {
         match &*self.state {
-            LinkState::Running(running) => running.control.post_desired(running.launch.desired_for(settings)),
+            LinkState::Running(running) => {
+                let outcome = running.control.post_desired(running.launch.desired_for(settings));
+                self.finish_posted_in_stepped_mode();
+                outcome
+            }
             LinkState::Unavailable { .. } => PostOutcome::Unavailable,
         }
     }
@@ -161,8 +176,20 @@ impl FlightRecorderLink {
     /// Просит очистить закрытые журналы (открытый не трогается). Не ждёт; исход — в логе и в `drain_outcomes`.
     pub fn post_clear(&self) -> PostOutcome {
         match &*self.state {
-            LinkState::Running(running) => running.control.post_clear(),
+            LinkState::Running(running) => {
+                let outcome = running.control.post_clear();
+                self.finish_posted_in_stepped_mode();
+                outcome
+            }
             LinkState::Unavailable { .. } => PostOutcome::Unavailable,
+        }
+    }
+
+    /// Пошаговый режим: участник дожидается служебного потока внутри своего хода. Иначе журнал включился бы в
+    /// случайный момент прогона и состав записей зависел бы от загрузки ПК. На телефоне — ничего.
+    fn finish_posted_in_stepped_mode(&self) {
+        if turns::driven_by_steps() && !self.wait_until_idle(STEPPED_SERVICE_WAIT) {
+            tracing::error!(target: LOG_TARGET, "служебный поток журнала не закончил за срок: прогон недетерминирован");
         }
     }
 
@@ -329,6 +356,12 @@ impl FlightRecorder {
         let service = match &identity.simulator {
             Some(run) => service.with_simulator_run(run.clone()),
             None => service,
+        };
+        // Пошаговый прогон: состав журнала не должен зависеть от того, успел ли поток записи освободить очередь.
+        let service = if turns::driven_by_steps() {
+            service.with_producers_waiting_for_room()
+        } else {
+            service
         };
         // Часы меток — связка: приложение привяжет к ней свои часы позже (`FlightRecorderLink::attach_time`).
         let time = JournalTime::default();

@@ -35,6 +35,7 @@ use std::thread::JoinHandle;
 
 use shell_contract::still_media::{HeifEncoderService, JpegCompressor, MediaStoreService};
 use shell_contract::time_source::SharedTimeSource;
+use shell_contract::turns;
 use still_contract::develop::DevelopEvent;
 use still_contract::phase::StillPhase;
 use still_contract::plan::StillId;
@@ -187,14 +188,14 @@ impl StillService {
             Arc::clone(&inbox),
         );
         let (finished_sender, finished) = mpsc::channel();
-        let join = std::thread::Builder::new()
-            .name(WORKER_THREAD_NAME.to_owned())
-            .spawn(move || {
-                worker.run(&command_receiver);
-                // Получателя может не быть: `shutdown` перестал ждать. Сообщать некому — не ошибка.
-                let _ = finished_sender.send(());
-            })
-            .map_err(|error| StillServiceStartError::SpawnFailed(error.to_string()))?;
+        // Участник очереди ходов: фазы снимка меняют экран, поэтому в пошаговом режиме поток работает по очереди.
+        let builder = std::thread::Builder::new().name(WORKER_THREAD_NAME.to_owned());
+        let join = turns::spawn(builder, move || {
+            worker.run(&command_receiver);
+            // Получателя может не быть: `shutdown` перестал ждать. Сообщать некому — не ошибка.
+            let _ = finished_sender.send(());
+        })
+        .map_err(|error| StillServiceStartError::SpawnFailed(error.to_string()))?;
         Ok(Self {
             handle: StillServiceHandle {
                 inbox,
@@ -231,7 +232,7 @@ impl StillService {
             // Поток уже завершился сам: остаётся собрать его.
             return join_finished(worker);
         }
-        match worker.finished.recv_timeout(self.shutdown_timeout) {
+        match turns::recv_timeout(&worker.finished, self.shutdown_timeout) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => join_finished(worker),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 tracing::error!("поток службы снимков не остановился в срок, отпускаем его");
@@ -242,7 +243,7 @@ impl StillService {
 }
 
 fn join_finished(worker: WorkerThread) -> ShutdownReport {
-    if worker.join.join().is_err() {
+    if turns::join(worker.join).is_err() {
         tracing::error!("поток службы снимков завершился паникой");
     }
     ShutdownReport::Stopped

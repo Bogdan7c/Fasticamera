@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use camera_source::EndOfMaterial;
 use serde::{Deserialize, Serialize};
 
+use crate::stepped::config::{CompareConfig, InterferenceConfig, SteppingConfig};
+
 /// Имя файла настроек панели в папке данных настольной сборки.
 pub const PREFERENCES_FILE_NAME: &str = "simulator.json";
 /// Начало пути, которое заменяется домашней папкой.
@@ -42,6 +44,12 @@ pub enum SettingsError {
 pub struct ToolConfig {
     /// Папка с записанными сценами; `~/…` — от домашней папки.
     pub scenes_root: String,
+    /// Пошаговые прогоны: такт экрана и пределы водителя.
+    pub stepping: SteppingConfig,
+    /// Сравнение двух прогонов.
+    pub compare: CompareConfig,
+    /// Сила помех в проверке повторяемости.
+    pub interference: InterferenceConfig,
 }
 
 impl ToolConfig {

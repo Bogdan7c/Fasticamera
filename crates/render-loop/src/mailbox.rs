@@ -17,6 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use shell_contract::surface::{NativeSurface, SurfaceGeneration, SurfaceReleaseRequest, SurfaceSize};
+use shell_contract::turns::Wait;
 
 use crate::path_timing::TimingCommand;
 use crate::still::StillCommand;
@@ -303,24 +304,17 @@ impl RenderInboxReceiver {
     /// Ждёт, пока в ящике появится событие или остановка, но не дольше `timeout`
     /// (`None` — без предела). Возвращает накопленное; пустой пакет означает таймаут.
     pub fn wait_for_events(&self, timeout: Option<Duration>) -> InboxBatch {
-        let deadline = timeout.map(|limit| Instant::now() + limit);
+        // Одно ожидание на весь вызов (не на каждый сон): так водитель шагов отличает «проверил и снова заснул» от работы.
+        // Предел в пошаговом режиме идёт по часам водителя.
+        let wait = timeout.map_or_else(Wait::begin, Wait::begin_limited);
         let mut state = self.shared.lock();
         // Цикл защищает от ложных пробуждений Condvar.
         while state.events.is_empty() && !state.stop_requested && !state.kicked {
-            state = match deadline {
-                None => self.shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner),
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        break;
-                    }
-                    self.shared
-                        .wake
-                        .wait_timeout(state, remaining)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0
-                }
-            };
+            let remaining = wait.remaining();
+            if remaining.is_some_and(|left| left.is_zero()) {
+                break;
+            }
+            state = wait.sleep_at_most(&self.shared.state, &self.shared.wake, state, remaining);
         }
         // Пробуждение без события потреблено: следующее ожидание снова спит.
         state.kicked = false;

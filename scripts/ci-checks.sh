@@ -135,7 +135,29 @@ stage_desktop() {
 # Debug-APK включает validation layer (решение 34): сначала убеждаемся, что он скачан и проверен.
 stage_apk() {
     "$FASTICAMERA_ROOT/scripts/fetch-validation-layer.sh" || return $?
-    (cd "$FASTICAMERA_ROOT/android" && ./gradlew --console=plain --quiet assembleDebug assembleRelease)
+    (cd "$FASTICAMERA_ROOT/android" && ./gradlew --console=plain --quiet assembleDebug assembleRelease) || return $?
+    check_phone_composition
+}
+
+# В сборке телефона нет пошагового режима (sim-10). Эталон «метки вообще находятся» — тестовый бинарь shell-contract:
+# в нём turns есть всегда, а собирается он здесь же, в корневом target/, и не зависит от параллельной стадии desktop.
+# Библиотеки из target/ несут символы, APK — то, что реально уедет на телефон (там только строки).
+check_phone_composition() {
+    local reference artifact
+    reference="$(cargo test -p shell-contract --lib --no-run --locked --message-format=json |
+        python3 -c 'import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("reason") == "compiler-artifact" and message.get("executable"):
+        print(message["executable"])')" || return $?
+    for artifact in \
+        target/aarch64-linux-android/android-debug/libfasticamera.so \
+        target/aarch64-linux-android/release/libfasticamera.so \
+        android/app/build/outputs/apk/debug/app-debug.apk \
+        android/app/build/outputs/apk/release/app-release.apk; do
+        python3 "$FASTICAMERA_ROOT/scripts/check-apk-composition.py" \
+            "$FASTICAMERA_ROOT/$artifact" "$reference" || return $?
+    done
 }
 
 run_stage_foreground() {

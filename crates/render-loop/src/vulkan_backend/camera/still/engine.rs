@@ -41,6 +41,7 @@ use super::params_history::FrameParamsHistory;
 use super::present_log::PresentLog;
 use crate::backend::PastPresentation;
 use crate::config::{StillDevelopConfig, ViewfinderToneConfig};
+use crate::step_mode::decision_instant;
 use crate::still::{StillBegin, StillCommand, StillCommandOutcome};
 use crate::vulkan_backend::camera::exposure::ResidualGainLimits;
 
@@ -72,7 +73,9 @@ impl StillClock for PortStillClock {
     }
 
     fn hardware_now(&self) -> Instant {
-        Instant::now()
+        // Пошаговый режим: пределы железа ничего не решают (GPU и мастерскую поток ждёт в самом вызове), а настоящие
+        // часы сделали бы исход зависимым от загрузки ПК.
+        decision_instant(&self.time)
     }
 }
 

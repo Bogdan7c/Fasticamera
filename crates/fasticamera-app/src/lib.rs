@@ -121,11 +121,14 @@ pub mod scenario;
 mod scene_directory_fixtures;
 pub mod scene_platform;
 pub mod scene_recording;
+#[cfg(not(target_os = "android"))]
+pub mod scene_replay;
 pub mod scope_effects;
 pub mod scope_labels;
 pub mod screen_scenario_config;
 pub mod stage_budget_scope_page_config;
 pub mod stage_budget_surface_config;
+mod stepped_poll;
 pub mod still_camera_catalog;
 pub mod still_capture_service;
 pub mod still_choice_log;

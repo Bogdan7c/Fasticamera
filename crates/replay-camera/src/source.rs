@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use camera_core::backend::{BackendFactory, BackendFailure, CameraBackend};
 use camera_source::{
     CameraSource, NoticeBoard, NoticeKind, PlaybackTransport, SourceDescription, SourceDevice, SourceEventListener,
-    SourceFrames, SourceServices, SourceSettings,
+    SourceFrames, SourceServices, SourceSettings, SteppedFeed,
 };
 use scene_inputs::SceneStream;
 use shell_contract::time_source::SharedTimeSource;
@@ -22,6 +22,7 @@ use crate::playback::stage::{Notices, Stage};
 use crate::playback::transport::{SceneTransport, TransportSetup};
 use crate::scene_time::SceneTime;
 use crate::services::{ReplayServices, ServiceScene, ServicesError};
+use crate::stepped::SceneSteppedFeed;
 use crate::timeline::PlaybackTimeline;
 
 /// Почему источник не открылся.
@@ -53,14 +54,14 @@ struct ReplaySceneSource {
     time: Arc<SceneTime>,
     timeline: PlaybackTimeline,
     transport: Arc<SceneTransport>,
-    services: ReplayServices,
-    backend_taken: AtomicBool,
+    services: Arc<ReplayServices>,
+    backend_taken: Arc<AtomicBool>,
 }
 
 impl ReplaySceneSource {
     fn open(plan: &VirtualDevicePlan, config: ReplayConfig) -> Result<Self, SourceError> {
         let device = Arc::new(VirtualDevice::resolve(plan)?);
-        let time = SceneTime::new(
+        let time = SceneTime::standing(
             first_scene_ns(device.primary()),
             config.clock_lead_in,
             config.clock_recheck_step,
@@ -116,6 +117,7 @@ impl ReplaySceneSource {
             time: Arc::clone(&time),
             journal: notices.journal.clone(),
         }));
+        time.unfreeze();
         Ok(Self {
             device,
             config,
@@ -123,8 +125,8 @@ impl ReplaySceneSource {
             time,
             timeline,
             transport,
-            services,
-            backend_taken: AtomicBool::new(false),
+            services: Arc::new(services),
+            backend_taken: Arc::new(AtomicBool::new(false)),
         })
     }
 }
@@ -196,6 +198,17 @@ impl CameraSource for ReplaySceneSource {
 
     fn transport(&self) -> Option<Arc<dyn PlaybackTransport>> {
         Some(Arc::clone(&self.transport) as Arc<dyn PlaybackTransport>)
+    }
+
+    fn stepped_feed(&self) -> Option<Arc<dyn SteppedFeed>> {
+        Some(Arc::new(SceneSteppedFeed {
+            device: Arc::clone(&self.device),
+            time: Arc::clone(&self.time),
+            transport: Arc::clone(&self.transport),
+            services: Arc::clone(&self.services),
+            backend_taken: Arc::clone(&self.backend_taken),
+            clock_lead_in: self.config.clock_lead_in,
+        }))
     }
 }
 

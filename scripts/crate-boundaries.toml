@@ -785,13 +785,6 @@ reason = "возврат буферов при закрытии бэкенда"
 
 [[clock_rules.allow]]
 crate = "camera-core"
-file = "src/handle.rs"
-kind = "os_wait"
-count = 2
-reason = "вызывающий ждёт ответа потока камеры"
-
-[[clock_rules.allow]]
-crate = "camera-core"
 file = "src/runtime.rs"
 kind = "time_source"
 count = 3
@@ -827,10 +820,10 @@ reason = "имя папки прогона"
 
 [[clock_rules.allow]]
 crate = "desktop-platform"
-file = "src/stubs/silent_audio.rs"
+file = "src/stepping/pace.rs"
 kind = "os_wait"
 count = 2
-reason = "предел ожидания блока тишины на стоящих часах"
+reason = "темп пошагового прогона: сколько настоящего времени пропустить между шагами; на результат не влияет"
 
 [[clock_rules.allow]]
 crate = "fasticamera-app"
@@ -918,24 +911,10 @@ reason = "дата сцены"
 
 [[clock_rules.allow]]
 crate = "fasticamera-app"
-file = "src/scene_platform/stream_control.rs"
-kind = "os_wait"
-count = 2
-reason = "пересборка потоков камеры"
-
-[[clock_rules.allow]]
-crate = "fasticamera-app"
 file = "src/scene_recording/running.rs"
 kind = "measure"
 count = 5
 reason = "длительность остановки и закрытия сцены"
-
-[[clock_rules.allow]]
-crate = "fasticamera-app"
-file = "src/scene_recording/start.rs"
-kind = "os_wait"
-count = 2
-reason = "ответ потока рендера"
 
 [[clock_rules.allow]]
 crate = "fasticamera-app"
@@ -946,31 +925,10 @@ reason = "дата снимка"
 
 [[clock_rules.allow]]
 crate = "fasticamera-app"
-file = "src/video_control/service.rs"
-kind = "os_wait"
-count = 2
-reason = "завершение потока службы видео"
-
-[[clock_rules.allow]]
-crate = "fasticamera-app"
 file = "src/video_recording/encoder_port.rs"
 kind = "wall_date"
 count = 1
 reason = "имя видеофайла"
-
-[[clock_rules.allow]]
-crate = "fasticamera-app"
-file = "src/video_recording/mov_session.rs"
-kind = "os_wait"
-count = 2
-reason = "ответ аппаратного кодера"
-
-[[clock_rules.allow]]
-crate = "fasticamera-app"
-file = "src/video_recording/render_confirm.rs"
-kind = "os_wait"
-count = 6
-reason = "ответ потока рендера"
 
 [[clock_rules.allow]]
 crate = "fasticamera-app"
@@ -1109,7 +1067,7 @@ reason = "время расчёта на ПК"
 crate = "raw-frame-stream"
 file = "src/stream/hub.rs"
 kind = "os_wait"
-count = 8
+count = 6
 reason = "поток-потребитель ждёт кадр; замер замка"
 
 [[clock_rules.allow]]
@@ -1137,7 +1095,7 @@ reason = "опрос колец датчиков и цена фаз"
 crate = "render-loop"
 file = "src/mailbox.rs"
 kind = "os_wait"
-count = 3
+count = 1
 reason = "сон на ящике команд и задержка квитанции"
 
 [[clock_rules.allow]]
@@ -1163,6 +1121,13 @@ reason = "запись кэша пайплайнов на диск"
 
 [[clock_rules.allow]]
 crate = "render-loop"
+file = "src/step_mode.rs"
+kind = "os_wait"
+count = 2
+reason = "настоящее время вне пошагового режима; в нём отвечают порт часов и водитель"
+
+[[clock_rules.allow]]
+crate = "render-loop"
 file = "src/thread/latch_sleep.rs"
 kind = "os_wait"
 count = 2
@@ -1172,14 +1137,21 @@ reason = "предохранитель: на стоящих часах пото�
 crate = "render-loop"
 file = "src/thread/worker.rs"
 kind = "os_wait"
-count = 16
+count = 12
 reason = "темп статуса, повтор цепочки показа, замеры итерации"
+
+[[clock_rules.allow]]
+crate = "render-loop"
+file = "src/thread/worker/health.rs"
+kind = "os_wait"
+count = 1
+reason = "срок следующего опроса диагностики бэкенда"
 
 [[clock_rules.allow]]
 crate = "render-loop"
 file = "src/thread/worker/display_wait.rs"
 kind = "os_wait"
-count = 4
+count = 2
 reason = "ожидание такта: команды замечаются и на стоящих часах"
 
 [[clock_rules.allow]]
@@ -1247,13 +1219,6 @@ reason = "стадии шага на процессоре"
 
 [[clock_rules.allow]]
 crate = "render-loop"
-file = "src/vulkan_backend/camera/session/video_encoder_steps.rs"
-kind = "os_wait"
-count = 2
-reason = "простой видеокарты перед закрытием кодера"
-
-[[clock_rules.allow]]
-crate = "render-loop"
 file = "src/vulkan_backend/camera/session/video_path.rs"
 kind = "measure"
 count = 2
@@ -1272,20 +1237,6 @@ file = "src/vulkan_backend/camera/session/video_steps.rs"
 kind = "measure"
 count = 1
 reason = "прореживание текстового лога"
-
-[[clock_rules.allow]]
-crate = "render-loop"
-file = "src/vulkan_backend/camera/session/video_teardown.rs"
-kind = "os_wait"
-count = 2
-reason = "простой видеокарты при разборе видеопути"
-
-[[clock_rules.allow]]
-crate = "render-loop"
-file = "src/vulkan_backend/camera/still/engine.rs"
-kind = "os_wait"
-count = 1
-reason = "зависание видеокарты на снимке"
 
 [[clock_rules.allow]]
 crate = "render-loop"
@@ -1314,13 +1265,6 @@ file = "src/vulkan_backend/camera/video_still/heif_tail.rs"
 kind = "os_wait"
 count = 4
 reason = "предел жизни хвоста HEIF"
-
-[[clock_rules.allow]]
-crate = "render-loop"
-file = "src/vulkan_backend/screen_snapshot.rs"
-kind = "os_wait"
-count = 2
-reason = "ответ потока рендера на снимок экрана"
 
 [[clock_rules.allow]]
 crate = "render-loop"
@@ -1379,11 +1323,18 @@ count = 5
 reason = "сами часы сцены: ведут виртуальное время от настоящего"
 
 [[clock_rules.allow]]
-crate = "replay-camera"
-file = "src/services/audio.rs"
+crate = "shell-contract"
+file = "src/turns/blocking.rs"
 kind = "os_wait"
-count = 2
-reason = "чтение звука возвращается и на стоящих часах"
+count = 1
+reason = "предел живого ожидания (телефон и обычный запуск); в пошаговом режиме берутся часы водителя"
+
+[[clock_rules.allow]]
+crate = "shell-contract"
+file = "src/turns/table.rs"
+kind = "os_wait"
+count = 4
+reason = "страховка водителя от потока, не вернувшего ход; ход пределов по настоящим часам после роспуска очереди"
 
 [[clock_rules.allow]]
 crate = "shell-contract"
@@ -1391,10 +1342,3 @@ file = "src/time_source.rs"
 kind = "time_source"
 count = 9
 reason = "сам порт часов и ручные часы тестов"
-
-[[clock_rules.allow]]
-crate = "shell-contract"
-file = "src/vsync.rs"
-kind = "os_wait"
-count = 4
-reason = "поток ждёт тика или толчка"

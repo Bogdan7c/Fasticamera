@@ -163,6 +163,24 @@ impl DisplayTarget {
         self.state.as_mut()?.take_screen_capture()
     }
 
+    /// Дальше каждый показанный кадр копируется в память процессора тем же сабмитом (только ПК, `sim-10`): забирать —
+    /// [`Self::take_frame_readbacks`]. Переживает пересоздание swapchain.
+    #[cfg(not(target_os = "android"))]
+    pub fn request_frame_readbacks(&mut self) -> Result<(), super::ScreenCaptureError> {
+        let Some(state) = self.state.as_mut() else {
+            return Err(super::ScreenCaptureError::Detached);
+        };
+        state.enable_frame_readbacks()
+    }
+
+    /// Готовые копии кадров по порядку (без ожидания GPU); копии не включены или цель отсоединена — пусто.
+    #[cfg(not(target_os = "android"))]
+    pub fn take_frame_readbacks(&mut self) -> Vec<super::FrameReadback> {
+        self.state
+            .as_mut()
+            .map_or_else(Vec::new, |state| state.take_frame_readbacks())
+    }
+
     /// Параметры цели.
     pub fn info(&self) -> Result<DisplayTargetInfo, SwapchainError> {
         Ok(self.state()?.info())

@@ -22,16 +22,30 @@ use super::video_probe::VideoProbeSinkBackend;
 use crate::config::{EncoderImageCount, EncoderWritePolicy};
 use crate::path_timing::{EncoderDirectWriteBlocker, EncoderDirectWriteFacts, EncoderSurfaceFacts};
 use crate::viewfinder::{VideoProbeColorMode, VideoProbeCommandOutcome, VideoProbeTargetExtent};
+#[cfg(not(target_os = "android"))]
+use crate::vulkan_backend::frame_sums::{SharedFrameSumSink, VideoFrameSum, picture_sum};
 
 const LOG_TARGET: &str = "fasticamera::render::video_probe";
 
 /// Настройки swapchain кодера из переключателей A/B видеопути (читает точка подключения кодера).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(in crate::vulkan_backend) struct EncoderSurfacePolicy {
     /// Сколько картинок просить у поверхности.
     pub image_count: EncoderImageCount,
     /// Просить ли `STORAGE` для прямой записи ISP (см. [`EncoderWritePolicy::requests_storage_usage`]).
     pub encoder_write: EncoderWritePolicy,
+    /// Приёмник сумм кадров (только ПК, `sim-10`): есть — картинки кодера копируются в память процессора.
+    #[cfg(not(target_os = "android"))]
+    pub frame_sums: Option<SharedFrameSumSink>,
+}
+
+#[cfg(not(target_os = "android"))]
+impl EncoderSurfacePolicy {
+    /// Та же настройка с приёмником сумм кадров (`None` — суммы не нужны, копий нет).
+    pub(in crate::vulkan_backend) fn with_frame_sums(mut self, frame_sums: Option<SharedFrameSumSink>) -> Self {
+        self.frame_sums = frame_sums;
+        self
+    }
 }
 
 /// Боевой приёмник поверх [`VideoEncoderSurfaceTarget`].
@@ -41,6 +55,9 @@ pub(in crate::vulkan_backend) struct VulkanVideoEncoderSink {
     /// На ПК (`Headless`) `NativeSurface` удерживается здесь и освобождается только после `detach`; через неё
     /// платформа узнаёт о кадрах записи. На телефоне окно забирает сама цель, здесь всегда `None`.
     held_surface: Option<NativeSurface>,
+    /// Кому отдавать суммы кадров (только ПК).
+    #[cfg(not(target_os = "android"))]
+    frame_sums: Option<SharedFrameSumSink>,
 }
 
 impl VulkanVideoEncoderSink {
@@ -63,6 +80,8 @@ impl VulkanVideoEncoderSink {
         let EncoderSurfacePolicy {
             image_count,
             encoder_write,
+            #[cfg(not(target_os = "android"))]
+            frame_sums,
         } = surface_policy;
         let target_config = VideoEncoderTargetConfig::default()
             .with_image_count_request(match image_count {
@@ -77,6 +96,12 @@ impl VulkanVideoEncoderSink {
             } else {
                 DirectWriteRequest::NotWanted
             });
+        #[cfg(not(target_os = "android"))]
+        let target_config = if frame_sums.is_some() {
+            target_config.with_image_readback()
+        } else {
+            target_config
+        };
         match VideoEncoderSurfaceTarget::attach_with_config(
             context,
             presentation,
@@ -94,6 +119,8 @@ impl VulkanVideoEncoderSink {
                         height: info.extent.height,
                     },
                     held_surface,
+                    #[cfg(not(target_os = "android"))]
+                    frame_sums,
                 }))
             }
             Err(VideoEncoderAttachError { error, surface }) => {
@@ -165,6 +192,36 @@ impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
     ) -> Result<(), GpuError> {
         self.target
             .record_pip_card_over(command_buffer, acquired, pip, pip_card)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn record_frame_sum_copy(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+    ) -> Result<(), GpuError> {
+        if self.frame_sums.is_none() {
+            return Ok(());
+        }
+        self.target.record_image_readback(command_buffer, acquired)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn report_frame_sum(&mut self, acquired: AcquiredEncoderImage, sequence: Option<u64>, pts_ns: i64) {
+        let Some(sink) = self.frame_sums.as_ref() else {
+            return;
+        };
+        match self.target.take_image_readback(acquired) {
+            Some(Ok(image)) => sink.video(&VideoFrameSum {
+                sequence,
+                pts_ns,
+                picture: picture_sum(&image),
+            }),
+            Some(Err(error)) => {
+                tracing::error!(target: LOG_TARGET, %error, pts_ns, "копия кадра кодера не прочитана: суммы нет");
+            }
+            None => tracing::error!(target: LOG_TARGET, pts_ns, "копия кадра кодера не записывалась: суммы нет"),
+        }
     }
 
     fn collect_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {

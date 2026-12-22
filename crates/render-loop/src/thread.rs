@@ -28,6 +28,7 @@ use std::thread::{self, JoinHandle};
 use shell_contract::commands::ShellCommands;
 use shell_contract::performance_hint::PerformanceHintService;
 use shell_contract::time_source::SharedTimeSource;
+use shell_contract::turns;
 
 pub use adpf::{
     AdpfCommand, AdpfCommandLog, AdpfCommandOutcome, AdpfDiagnostics, AdpfSessionState, VideoStepHintStatus,
@@ -109,15 +110,19 @@ impl RenderLoop {
             parts.performance_hints,
         );
         let commands = parts.commands;
-        let join = thread::Builder::new()
-            .name(RENDER_THREAD_NAME.to_owned())
-            .spawn(move || worker.run(commands.as_ref()))
-            .map_err(SpawnError::ThreadSpawn)?;
+        #[cfg(not(target_os = "android"))]
+        let stop_wake = worker.render_wake();
+        // Поток рендера — участник очереди ходов (`sim-10`): в пошаговом режиме он занимает место по порядку создания,
+        // на телефоне это обычный `spawn`.
+        let builder = thread::Builder::new().name(RENDER_THREAD_NAME.to_owned());
+        let join = turns::spawn(builder, move || worker.run(commands.as_ref())).map_err(SpawnError::ThreadSpawn)?;
         Ok(RenderLoopHandle {
             inbox,
             status: shared_status,
             horizon_board,
             join: Some(join),
+            #[cfg(not(target_os = "android"))]
+            stop_wake,
         })
     }
 }
@@ -128,6 +133,9 @@ pub struct RenderLoopHandle {
     status: Arc<Mutex<RenderStatus>>,
     horizon_board: HorizonFactsBoard,
     join: Option<JoinHandle<()>>,
+    /// Пульт пробуждения для остановки в настольной сборке: поток может спать на часах кадров, а не на ящике.
+    #[cfg(not(target_os = "android"))]
+    stop_wake: RenderWake,
 }
 
 impl RenderLoopHandle {
@@ -158,7 +166,11 @@ impl RenderLoopHandle {
             return;
         };
         self.inbox.request_stop();
-        if join.join().is_err() {
+        // Предел ожидания тика, начатого в пошаговом режиме, считается по часам водителя, а после роспуска очереди они
+        // стоят: без толчка поток не проснулся бы никогда. На телефоне предел настоящий и толчок не нужен.
+        #[cfg(not(target_os = "android"))]
+        self.stop_wake.wake_now();
+        if turns::join(join).is_err() {
             // Паники цикла и бэкенда перехвачены внутри (`worker::run`); сюда попадает только то,
             // что упало вне перехвата (например, сам обработчик неисправности).
             tracing::error!(target: LOG_TARGET, "поток рендера завершился паникой вне бэкенда");

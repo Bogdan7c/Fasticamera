@@ -7,8 +7,7 @@
 //! Часы приложения могут стоять (заморозка): чтение тогда не висит, а через [`READ_GIVE_UP`] настоящего времени
 //! отдаёт пустой ответ, чтобы поток записи успел заметить просьбу остановиться.
 
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use camera_source::{Notice, NoticeBoard, NoticeKey, NoticeKind};
 use shell_contract::audio_capture::{
@@ -16,6 +15,7 @@ use shell_contract::audio_capture::{
     AudioReadStatus, AudioRouteInfo, AudioSampleEncoding,
 };
 use shell_contract::time_source::{SharedTimeSource, TimeSource};
+use shell_contract::turns::Wait;
 
 use crate::run_journal::{RunJournal, StubOutcome, StubService};
 
@@ -114,13 +114,14 @@ impl AudioCaptureStream for SilentStream {
         let end_ns = start_ns.saturating_add(i64::try_from(block_ns).unwrap_or(i64::MAX));
         // Микрофон отдаёт блок, только записав его целиком. Срок — по часам приложения, а спим по настоящим столько,
         // сколько они разрешают, и проснувшись сверяемся заново.
-        let give_up = Instant::now() + READ_GIVE_UP;
+        // Предел ожидания — настоящее время (под пошаговым водителем — его часы).
+        let waiting = Wait::begin_limited(READ_GIVE_UP);
         loop {
             let wait_ns = end_ns.saturating_sub(boottime_ns(self.time.as_ref())?);
             if wait_ns <= 0 {
                 break;
             }
-            if Instant::now() >= give_up {
+            if waiting.expired() {
                 out_bytes.clear();
                 return Ok(AudioReadStatus {
                     frames_read: 0,
@@ -130,7 +131,7 @@ impl AudioCaptureStream for SilentStream {
                 });
             }
             let remaining = Duration::from_nanos(wait_ns.unsigned_abs());
-            thread::sleep(self.time.real_wait(remaining).min(READ_GIVE_UP));
+            waiting.pause(self.time.real_wait(remaining));
         }
         self.next_ns = end_ns;
         let bytes = frames

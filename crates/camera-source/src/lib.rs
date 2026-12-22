@@ -7,7 +7,9 @@
 //! * [`NoticeBoard`] — доска пометок: чего источник не исполнил, чего у него нет, что с чем несравнимо;
 //! * [`PlaybackTransport`] — управление воспроизведением. Это ВОЗМОЖНОСТЬ источника: у проигрывателя сцены она есть,
 //!   у живой камеры ПК её не будет ([`CameraSource::transport`] вернёт `None`);
-//! * часы источника ([`CameraSource::time`]): все сроки и метки приложения идут по ним.
+//! * часы источника ([`CameraSource::time`]): все сроки и метки приложения идут по ним;
+//! * [`SteppedFeed`] — подача по шагам для пошагового водителя (`sim-10`). Тоже возможность источника с записанным
+//!   материалом ([`CameraSource::stepped_feed`]).
 //!
 //! Первая реализация — проигрыватель сцены (`replay-camera`). Живой источник встанет за этот же контракт.
 //!
@@ -17,6 +19,7 @@
 pub mod frame_memory;
 pub mod notice;
 pub mod source;
+pub mod stepping;
 pub mod transport;
 
 pub use frame_memory::{FrameBuffer, FrameMemory, FrameMemoryError, FrameMemoryLayout};
@@ -24,6 +27,9 @@ pub use notice::{Notice, NoticeBoard, NoticeKey, NoticeKind};
 pub use source::{
     CameraSource, SourceDescription, SourceDevice, SourceEvent, SourceEventListener, SourceFrames, SourceServices,
     SourceSettings,
+};
+pub use stepping::{
+    MaterialFrame, MaterialSegment, NothingDue, OrderOutcome, SteppedFeed, TakeControlError, UpcomingFrame,
 };
 pub use transport::{
     EndOfMaterial, InvalidSpeed, PaceOutOfRange, PlaybackPace, PlaybackState, PlaybackStatus, PlaybackTransport,

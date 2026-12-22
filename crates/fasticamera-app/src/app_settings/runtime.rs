@@ -29,7 +29,8 @@ use settings_contract::{
     ShootingMemory,
 };
 
-use app_config::{ChangeOutcome, PersistenceOutcome, RememberOutcome, SettingsStore};
+use app_config::{ChangeOutcome, FlushOutcome, PersistenceOutcome, RememberOutcome, SettingsStore};
+use shell_contract::turns;
 
 use super::counters::SettingsCounters;
 use super::delivery::{AcknowledgedLevel, Delivery};
@@ -409,6 +410,10 @@ impl SettingsRuntime {
 
     /// Исходы записей `settings.json`: неудачные считаем (предупреждение `SaveFailed` уже лежит в снимке).
     fn note_persistence_outcomes(&mut self) {
+        // Пошаговый режим: исход записи виден на том шаге, где изменение принято, а не когда управится диск.
+        if turns::driven_by_steps() && self.store.flush() == FlushOutcome::TimedOut {
+            tracing::error!(target: LOG_TARGET, "settings.json не записан за срок: прогон недетерминирован");
+        }
         for outcome in self.store.drain_persistence_outcomes() {
             if let PersistenceOutcome::Failed(failure) = outcome {
                 self.counters.persistence_failures += 1;

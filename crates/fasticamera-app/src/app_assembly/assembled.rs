@@ -3,6 +3,7 @@
 //! Всё остальное (рендер, камера, экран, настройки) принадлежит маршрутизатору событий и живёт ровно столько, сколько
 //! он: маршрутизатор кончается, когда платформа закрыла очередь событий, и тогда отпускает их.
 
+use shell_contract::turns;
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 
@@ -20,6 +21,9 @@ pub struct AssembledApp {
     /// Под `Mutex` ради `Sync` (внутри приёмник канала); замок не берётся: служба только держится живой.
     _still_service: Mutex<Option<photo_output::service::StillService>>,
     router_thread: JoinHandle<()>,
+    /// Порты прогона сцены на ПК.
+    #[cfg(not(target_os = "android"))]
+    replay: std::sync::Arc<crate::scene_replay::ReplayParts>,
 }
 
 impl AssembledApp {
@@ -27,12 +31,27 @@ impl AssembledApp {
         starter: ScenarioStarter,
         still_service: Option<photo_output::service::StillService>,
         router_thread: JoinHandle<()>,
+        #[cfg(not(target_os = "android"))] replay: std::sync::Arc<crate::scene_replay::ReplayParts>,
     ) -> Self {
         Self {
             starter,
             _still_service: Mutex::new(still_service),
             router_thread,
+            #[cfg(not(target_os = "android"))]
+            replay,
         }
+    }
+
+    /// Порт действий человека (прогон сцены на ПК).
+    #[cfg(not(target_os = "android"))]
+    pub fn human_actions(&self) -> crate::scene_replay::HumanActionPort {
+        crate::scene_replay::HumanActionPort::new(std::sync::Arc::clone(&self.replay))
+    }
+
+    /// Порт прогона: режим, запись, журнал.
+    #[cfg(not(target_os = "android"))]
+    pub fn run_director(&self) -> crate::scene_replay::RunDirector {
+        crate::scene_replay::RunDirector::new(self.human_actions())
     }
 
     /// Передаёт наблюдающий сценарий маршрутизатору этого приложения.
@@ -49,10 +68,11 @@ impl AssembledApp {
             starter,
             _still_service: still_service,
             router_thread,
+            ..
         } = self;
         // Стартёр — отправитель канала сценариев: отпускаем его до ожидания, чтобы маршрутизатор не держал канал зря.
         drop(starter);
-        let outcome = router_thread.join().map_err(|_| RouterThreadLost);
+        let outcome = turns::join(router_thread).map_err(|_| RouterThreadLost);
         // Служба снимков останавливается после маршрутизатора: пока он жил, экран мог отдать ей нажатие.
         drop(still_service);
         outcome

@@ -59,3 +59,30 @@ fn overflow_never_blocks_the_producer_and_every_record_is_either_written_or_coun
         loss_events.len() as u64
     );
 }
+
+#[test]
+fn a_stepped_run_journal_loses_nothing_on_a_tiny_queue() {
+    let temp = TempDir::new("overflow-wait");
+    // Та же тесная очередь: без ожидания места почти все записи пропали бы.
+    let config = JournalConfig {
+        queue_capacity: 8,
+        drain_interval_ms: 5,
+        flush_interval_ms: 20,
+        ..JournalConfig::default()
+    };
+    let service = service_in(temp.path(), config).with_producers_waiting_for_room();
+    enable(&service);
+    let sink = service.sink();
+    let path = begin(&service, "stepped.mov");
+
+    const EMITTED: u64 = 200;
+    for seq in 0..EMITTED {
+        sink.emit_base(|| camera_frame(seq));
+    }
+    let summary = end(&service);
+
+    let lines = read_lines(&path);
+    let written = lines.iter().filter(|line| line["k"] == "camera_frame").count() as u64;
+    assert_eq!(written, EMITTED, "каждая запись в файле");
+    assert_eq!(summary.records_lost, 0);
+}

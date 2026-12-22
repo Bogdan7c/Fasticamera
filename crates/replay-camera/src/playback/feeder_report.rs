@@ -3,6 +3,7 @@
 use camera_source::{NoticeKind, PlaybackState, WarmUpState};
 use raw_frame_stream::StreamEpoch;
 use scene_inputs::SceneStream;
+use shell_contract::time_source::TimeSource;
 
 use super::director::{Position, Take};
 use super::feeder::Feeder;
@@ -199,7 +200,13 @@ impl Feeder {
 
     /// Состояние для панели после поданного кадра основной камеры.
     pub(super) fn report_status(&mut self, position: Position, lag_ms: f64) {
-        let delivered_fps = self.pace.note(std::time::Instant::now());
+        // Под водителем настоящее время ничего не говорит: темп считается по его часам.
+        let measured_at = if self.is_stepped() {
+            self.stage.time.instant()
+        } else {
+            std::time::Instant::now()
+        };
+        let delivered_fps = self.pace.note(measured_at);
         let recorded_fps = self
             .source
             .run(position.run)

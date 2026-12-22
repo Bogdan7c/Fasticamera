@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Instant;
 
+use shell_contract::turns;
 use still_contract::develop::{DevelopEvent, PrimaryTargetOffer};
 use still_contract::phase::{SavedStill, StillFailure, StillPhase};
 use still_contract::plan::StillId;
@@ -92,9 +93,16 @@ impl Worker {
                 // перепроверяется в `expire_overdue` — на стоящих часах ничего не сорвётся, а цикл не крутится.
                 Some(deadline) => {
                     let remaining = deadline.saturating_duration_since(self.deps.time.instant());
-                    commands.recv_timeout(self.deps.time.real_wait(remaining))
+                    // В пошаговом режиме предел идёт по часам водителя (тем же, что у службы), поэтому нужен сам
+                    // остаток: кусок `real_wait` лишь будил бы поток на каждом сдвиге часов.
+                    let limit = if turns::driven_by_steps() {
+                        remaining
+                    } else {
+                        self.deps.time.real_wait(remaining)
+                    };
+                    turns::recv_timeout(commands, limit)
                 }
-                None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                None => turns::recv(commands).map_err(|_| RecvTimeoutError::Disconnected),
             };
             match received {
                 Ok(Command::BeginStill(ticket, arrived)) => {

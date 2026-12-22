@@ -18,6 +18,8 @@ tracing.workspace = true
 [dev-dependencies]
 camera-contract = { workspace = true, features = ["fixtures"] }
 serde_json.workspace = true
+# Ручные часы для проверки ожидания кадра за очередью ходов.
+shell-contract = { workspace = true, features = ["fake-time"] }
 
 [lints]
 workspace = true

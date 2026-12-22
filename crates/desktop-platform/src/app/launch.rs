@@ -16,8 +16,11 @@ use camera_source::{CameraSource, Notice, NoticeBoard, PlaybackTransport, Source
 use fasticamera::app_assembly::{AppLaunch, PerformanceHintSupport, PlatformParts, assemble_app};
 use fasticamera::app_directory::AppDirectory;
 use fasticamera::flight_recorder::{FlightRecorder, RecorderIdentity, SimulatorRun};
+use fasticamera::scene_replay::{HumanActionPort, RunDirector};
+use render_loop::vulkan_backend::SharedFrameSumSink;
 use shell_contract::event_queue::{ShellQueueConfig, shell_event_channel};
 use shell_contract::time_source::SystemTimeSource;
+use shell_contract::turns;
 
 use super::agent_hooks::AgentHooks;
 use super::camera::{DesktopCameraFeed, DesktopCameraPlatform};
@@ -38,9 +41,9 @@ use crate::stubs::commands::{PermissionPolicy, PermissionPolicyHandle};
 use crate::stubs::diagnostics::DesktopDiagnostics;
 use crate::stubs::performance_hint::DesktopPerformanceHints;
 use crate::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
-use crate::stubs::video_recorder::{DesktopVideoRecorder, RecordingLog};
+use crate::stubs::video_recorder::{DesktopVideoRecorder, FreeSpace, RecordingLog};
 use crate::text_input::text_input_channel;
-use crate::vsync::{DesktopVsync, RefreshRate, VsyncConfig, VsyncMode};
+use crate::vsync::{DesktopVsync, RefreshRate, StepTicks, VsyncConfig, VsyncMode};
 
 /// Ревизия настольной сборки для заголовка «чёрного ящика» (`build.rs`).
 pub const BUILD_REVISION: &str = env!("FASTICAMERA_DESKTOP_REVISION");
@@ -60,6 +63,10 @@ pub struct DesktopLaunchOptions {
     pub refresh_rate: RefreshRate,
     /// Источник кадров; `None` — камеры нет.
     pub source: Option<Arc<dyn CameraSource>>,
+    /// Кому отдавать суммы кадров экрана и записи; `None` — не считать (копия каждого кадра стоит времени).
+    pub frame_sums: Option<SharedFrameSumSink>,
+    /// Сколько места под запись видит приложение.
+    pub free_space: FreeSpace,
 }
 
 impl std::fmt::Debug for DesktopLaunchOptions {
@@ -142,6 +149,9 @@ pub struct DesktopApp {
     /// Доска пометок источника (без источника — своя: туда пишут службы ПК).
     notices: NoticeBoard,
     recordings: RecordingLog,
+    step_ticks: StepTicks,
+    human_actions: HumanActionPort,
+    run_director: RunDirector,
     /// Владелец жизни «чёрного ящика»: без него журнал перестанет писать.
     _flight_recorder: FlightRecorder,
 }
@@ -172,6 +182,21 @@ impl DesktopApp {
         self.recordings.clone()
     }
 
+    /// Такт экрана для пошагового водителя: рабочий, только если приложение собрано его поручением.
+    pub fn step_ticks(&self) -> StepTicks {
+        self.step_ticks.clone()
+    }
+
+    /// Вход, которым повторяются записанные действия человека.
+    pub fn human_actions(&self) -> HumanActionPort {
+        self.human_actions.clone()
+    }
+
+    /// Режим, запись и журнал прогона.
+    pub fn run_director(&self) -> RunDirector {
+        self.run_director.clone()
+    }
+
     /// Всё, что нужно сеансу агента сверх мыши и снимка.
     pub fn agent_hooks(&self) -> AgentHooks {
         AgentHooks {
@@ -193,13 +218,17 @@ impl DesktopApp {
         };
         // Ожидание на своём потоке: зависший маршрутизатор не должен повесить вызывающего навсегда.
         let (done_sender, done_receiver) = mpsc::channel();
-        let waiter = std::thread::spawn(move || {
-            // Вызывающий мог уйти по сроку: тогда итог никому не нужен.
-            let _caller_gone = done_sender.send(app.wait_for_router_exit());
-        });
-        match done_receiver.recv_timeout(timeout) {
+        let waiter = turns::spawn(
+            std::thread::Builder::new().name("desktop-shutdown".to_owned()),
+            move || {
+                // Вызывающий мог уйти по сроку: тогда итог никому не нужен.
+                let _caller_gone = done_sender.send(app.wait_for_router_exit());
+            },
+        )
+        .map_err(|error| DesktopShutdownError::RouterLost(format!("поток ожидания не создан: {error}")))?;
+        match turns::recv_timeout(&done_receiver, timeout) {
             Ok(Ok(())) => {
-                if waiter.join().is_err() {
+                if turns::join(waiter).is_err() {
                     return Err(DesktopShutdownError::RouterLost("поток ожидания упал".to_owned()));
                 }
                 Ok(())
@@ -271,12 +300,19 @@ pub fn launch_desktop_app_in(
     ));
     let (text_input, text_tool) = text_input_channel(journal.clone(), events.clone());
     let services = source.as_ref().map(|source| source.services()).unwrap_or_default();
-    let video_recorder = Arc::new(video_recorder(&refusals, &notices, &services, &directories));
+    let video_recorder = Arc::new(video_recorder(
+        &refusals,
+        &notices,
+        &services,
+        &directories,
+        options.free_space,
+    ));
     let recordings = video_recorder.recording_log();
     let gpu = GpuContextSlot::default();
     let (camera_feed, frame_import) = camera_of(source.clone(), &gpu);
     let snapshots = SnapshotPortSlot::default();
-    let display = DesktopDisplayPlatform::new(options.surface, snapshots.clone(), gpu.clone(), frame_import);
+    let display = DesktopDisplayPlatform::new(options.surface, snapshots.clone(), gpu.clone(), frame_import)
+        .with_frame_sums(options.frame_sums.clone());
     let scenario_record = Arc::new(ScenarioRecord::default());
     let thermal = services.thermal.clone();
     let parts = PlatformParts {
@@ -329,6 +365,7 @@ pub fn launch_desktop_app_in(
         text_answers: text_tool.answers,
         vsync: vsync.feed(),
     }));
+    let (human_actions, run_director) = (app.human_actions(), app.run_director());
     let app: SharedApp = Arc::new(Mutex::new(Some(app)));
     Ok(DesktopApp {
         control,
@@ -342,6 +379,9 @@ pub fn launch_desktop_app_in(
         source,
         notices,
         recordings,
+        step_ticks: vsync.step_ticks(),
+        human_actions,
+        run_director,
         _flight_recorder: flight_recorder,
     })
 }
@@ -401,10 +441,12 @@ fn video_recorder(
     notices: &NoticeBoard,
     services: &SourceServices,
     directories: &DesktopDirectories,
+    free_space: FreeSpace,
 ) -> DesktopVideoRecorder {
     let recorder = DesktopVideoRecorder::new(refusals.clone())
         .with_notices(notices.clone())
-        .with_storage_directory(directories.app_dir.clone());
+        .with_storage_directory(directories.app_dir.clone())
+        .with_free_space(free_space);
     match services.audio {
         Some(_) => recorder.with_microphone(),
         None => recorder,
@@ -421,8 +463,12 @@ fn record_notice(journal: &RunJournal, call: &str, notice: &Notice) {
     );
 }
 
-/// Окно — такт от композитора с запасным метрономом; без экрана — только метроном (E152).
+/// Окно — такт от композитора с запасным метрономом; без экрана — только метроном (E152). Приложение, которое
+/// собирают поручением пошагового водителя, получает тики от него ([`DesktopApp::step_ticks`]).
 fn vsync_mode(surface: DesktopSurfaceKind) -> VsyncMode {
+    if turns::driven_by_steps() {
+        return VsyncMode::SteppedByDriver;
+    }
     match surface {
         DesktopSurfaceKind::WaylandWindow => VsyncMode::CompositorWithFallback,
         DesktopSurfaceKind::Headless => VsyncMode::MetronomeOnly,

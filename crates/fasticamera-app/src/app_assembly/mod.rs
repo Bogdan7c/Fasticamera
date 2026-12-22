@@ -39,6 +39,7 @@ use std::time::Duration;
 use shell_contract::motion::MotionSource;
 use shell_contract::performance_hint::{NoPerformanceHints, PerformanceHintService};
 use shell_contract::thermal_policy::ThermalPolicy;
+use shell_contract::turns;
 
 use crate::app_directory::AppDirectory;
 use crate::app_settings::startup::AppSettingsStartup;
@@ -234,6 +235,23 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
         .plan_settings
         .replace(still_plan_settings_of(&settings.snapshot.settings));
     let saf_storage = services.saf_storage.clone();
+    #[cfg(not(target_os = "android"))]
+    let replay = std::sync::Arc::new(crate::scene_replay::ReplayParts {
+        camera: camera
+            .services
+            .running()
+            .map(|running| running.handle().clone())
+            .map_err(|unavailable| format!("камеры нет: {unavailable:?}")),
+        lens_intents: camera.services.lens_intents().clone(),
+        settings: settings.store.clone(),
+        look: look.clone(),
+        screen: Default::default(),
+        recorder: flight_recorder.clone(),
+        time: Arc::clone(&time),
+        timing: Default::default(),
+        agent_settings: Default::default(),
+        chosen_mode: Default::default(),
+    });
     let (router, starter) = EventRouter::new(RouterParts {
         events,
         services,
@@ -275,8 +293,16 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
         Some(handle) => router.with_scene_sharing(handle),
         None => router,
     };
+    #[cfg(not(target_os = "android"))]
+    let router = router.with_screen_remote(replay.screen.clone());
     let router_thread = spawn_router_thread(router)?;
-    Ok(AssembledApp::new(starter, still.service, router_thread))
+    Ok(AssembledApp::new(
+        starter,
+        still.service,
+        router_thread,
+        #[cfg(not(target_os = "android"))]
+        replay,
+    ))
 }
 
 /// Настройки пользователя и вид картинки — то, что действует с первого кадра.
@@ -422,14 +448,16 @@ fn performance_hints_service(support: PerformanceHintSupport) -> Arc<dyn Perform
 
 /// Запускает маршрутизатор событий на своём потоке.
 fn spawn_router_thread(router: EventRouter) -> Result<JoinHandle<()>, AssemblyError> {
-    thread::Builder::new()
-        .name("fasticamera-router".to_owned())
-        .spawn(move || {
+    // Участник очереди ходов; его тик 50 мс в пошаговом режиме идёт по часам водителя (очередь событий).
+    turns::spawn(
+        thread::Builder::new().name("fasticamera-router".to_owned()),
+        move || {
             // Сценарии изолированы внутри маршрутизатора; сюда долетает только паника его
             // собственного кода — громко, потому что без маршрутизатора события никто не читает.
             if let Err(panic) = run_guarded(|| router.run()) {
                 tracing::error!(target: "fasticamera::router", panic = %panic.log_text(), "маршрутизатор событий упал");
             }
-        })
-        .map_err(AssemblyError::RouterThread)
+        },
+    )
+    .map_err(AssemblyError::RouterThread)
 }

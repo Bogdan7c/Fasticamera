@@ -25,6 +25,9 @@ use crate::sink::{JournalSink, SinkLanes, SinkShared};
 use crate::summary::{JournalSummaryGrid, SummaryGridSide};
 use crate::writer::{BeginRequest, Command, EndRequest, QueueSlot, WriterHandle, WriterQueues, spawn_writer};
 
+#[path = "service_run.rs"]
+mod run;
+
 /// Служба журнала.
 pub struct JournalService {
     config: JournalConfig,
@@ -49,6 +52,8 @@ struct ServiceState {
     recording_path: Option<PathBuf>,
     /// Живой поток записи; есть, пока журнал включён.
     writer: Option<WriterHandle>,
+    /// Прогон на ПК, держащий журнал по своему пути (`sim-10`); на телефоне не бывает.
+    run: Option<run::RunHold>,
 }
 
 impl JournalService {
@@ -69,6 +74,7 @@ impl JournalService {
                 deferred: None,
                 recording_path: None,
                 writer: None,
+                run: None,
             }),
         })
     }
@@ -101,6 +107,14 @@ impl JournalService {
         self
     }
 
+    /// Отправитель записи на полной очереди ждёт места, а не теряет её (пошаговый прогон на ПК, `sim-10`: журнал не
+    /// должен зависеть от того, успел ли поток записи). Приложение на телефоне этого не включает.
+    #[must_use]
+    pub fn with_producers_waiting_for_room(self) -> Self {
+        self.shared.make_producers_wait_for_room();
+        self
+    }
+
     /// Приёмник для систем. Можно раздать до включения журнала: он оживёт, когда журнал включат.
     pub fn sink(&self) -> JournalSink {
         JournalSink::connected(Arc::clone(&self.shared))
@@ -110,7 +124,9 @@ impl JournalService {
     /// записи — со следующей (набор слоёв и сетка фиксируются на старте записи и стоят в заголовке, E14).
     pub fn set_desired(&self, desired: JournalDesired) {
         let mut state = self.lock_state();
-        if state.recording_path.is_some() {
+        if let Some(run) = &mut state.run {
+            run.restore = desired;
+        } else if state.recording_path.is_some() {
             state.deferred = Some(desired);
         } else {
             self.apply(&mut state, desired);
@@ -132,7 +148,11 @@ impl JournalService {
 
     /// Общий старт записи любого вида. Вид и место файла уже решены в `start`.
     fn begin(&self, start: JournalStartDetails) -> BeginOutcome {
-        let mut state = self.lock_state();
+        self.begin_locked(&mut self.lock_state(), start)
+    }
+
+    /// Старт под уже взятым замком службы.
+    fn begin_locked(&self, state: &mut ServiceState, mut start: JournalStartDetails) -> BeginOutcome {
         if state.recording_path.is_some() {
             return BeginOutcome::AlreadyRecording;
         }
@@ -143,6 +163,12 @@ impl JournalService {
             return BeginOutcome::Failed(JournalFailure::WriterUnavailable);
         };
 
+        // Прогон обещал своё место записи видео: её журнал ложится туда.
+        let run_placement = state.run.as_ref().and_then(|run| run.placement_for(&start.subject));
+        let takes_run_place = run_placement.is_some();
+        if let Some(placement) = run_placement {
+            start.placement = placement;
+        }
         let (reply, answer) = mpsc::sync_channel(1);
         let request = BeginRequest {
             start,
@@ -164,6 +190,9 @@ impl JournalService {
                 // Номер файла растёт ТОЛЬКО после того, как поток записи отрезал предысторию и открыл файл: продюсер,
                 // заметивший новый номер, отдаёт записи, которые встанут в очередь позже среза и попадут в этот файл.
                 self.shared.note_file_started();
+                if takes_run_place && let Some(run) = &mut state.run {
+                    run.note_video_opened();
+                }
                 BeginOutcome::Started { path }
             }
             Err(failure) => {
@@ -181,10 +210,14 @@ impl JournalService {
         // Момент конца фиксируется до замка: ожидание замка не должно удлинять запись.
         let ended_ns = end.resolve(|| self.shared.now_ns());
         let mut state = self.lock_state();
-        if state.recording_path.is_none() {
+        // Файл, открытый самим прогоном, закрывает только `close_run_journal`.
+        if state.recording_path.is_none() || state.run.as_ref().is_some_and(run::RunHold::owns_open_file) {
             return EndOutcome::NotRecording;
         }
         let outcome = self.finish_recording(&state, ended_ns);
+        if let Some(run) = &mut state.run {
+            run.note_video_finished(&outcome);
+        }
         // Что бы ни ответил поток, запись для службы закончена; отложенное желание вступает в силу.
         state.recording_path = None;
         if let Some(deferred) = state.deferred.take() {

@@ -177,6 +177,12 @@ impl super::AttachedDisplay {
                 let context = self.context.clone();
                 let lanes = session.video_encoder_lanes();
                 let surface_policy = session.encoder_surface_policy();
+                #[cfg(not(target_os = "android"))]
+                let surface_policy = surface_policy.with_frame_sums(
+                    self.frame_sums
+                        .as_ref()
+                        .map(crate::vulkan_backend::frame_sums::ScreenSums::sink),
+                );
                 let build: EncoderSinkBuild = Box::new(move || {
                     crate::vulkan_backend::camera::VulkanVideoEncoderSink::attach(
                         &context,

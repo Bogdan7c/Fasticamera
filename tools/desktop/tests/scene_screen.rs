@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use camera_contract::frame_passport::FrameSequence;
 use desktop_platform::app::display::HeadlessWindow;
+use fasticamera_desktop::png_io::DecodedPng;
 use raw_series::manifest::InterruptionCause;
 use raw_series::scene::SceneStream;
 use raw_series::scene::synthetic::{
@@ -174,7 +175,7 @@ fn a_wheel_pinch_magnifies_the_scene_and_the_factor_on_screen() {
     };
     wait_moving(&app, "сцена идёт", Field::Red);
     let wide = read_picture(&app.snapshot("wide.png"));
-    let label = |image: &fasticamera_desktop::png_io::DecodedPng| -> Vec<[u8; 4]> {
+    let label = |image: &DecodedPng| -> Vec<[u8; 4]> {
         (1788..1828)
             .flat_map(|y| (505..575).map(move |x| (x, y)))
             .map(|(x, y)| pixel(image, x, y))
@@ -331,29 +332,79 @@ fn switching_modes_keeps_the_scene_live() {
         return;
     };
     wait_moving(&app, "фото", Field::Red);
-    let photo = app.snapshot("photo.png");
+    let photo = wait_controls_at_rest(&app, "кнопки фото", |_| true);
 
+    // Режим сменился, когда сменились и встали вкладки: сама картинка камеры в нём та же.
     tap(&app, VIDEO_TAB);
+    wait_controls_at_rest(&app, "кнопки видео", |now| controls_differ(now, &photo));
     wait_moving(&app, "видео", Field::Red);
-    let video = app.snapshot("video.png");
 
+    // Калибровку жмём только по вставшим вкладкам: по едущим нажатие попадает мимо.
     tap(&app, PHOTO_TAB_FROM_VIDEO);
+    wait_controls_at_rest(&app, "снова кнопки фото", |now| {
+        !controls_differ(now, &photo)
+    });
     wait_moving(&app, "снова фото", Field::Red);
 
     tap(&app, CALIBRATION_TAB);
-    wait_moving(&app, "калибровка", Field::Red);
-    let calibration = app.snapshot("calibration.png");
-
-    // Режим действительно сменился: кнопки и панели под видоискателем разные.
-    let below = |a: &fasticamera_desktop::png_io::DecodedPng, b: &fasticamera_desktop::png_io::DecodedPng| {
-        (VIEWFINDER.1..2412)
-            .flat_map(|y| (0..1080).map(move |x| (x, y)))
-            .filter(|&(x, y)| pixel(a, x, y) != pixel(b, x, y))
-            .count()
-    };
-    assert!(below(&photo, &video) > 1_000);
-    assert!(below(&photo, &calibration) > 1_000);
+    let calibration = wait_controls_at_rest(&app, "калибровка", calibration_is_open);
+    // Полный номер под панелью не прочесть: сцена идёт, если в открытой части полосы клетки сменились дважды.
+    // Одной смены мало: её даёт и само раскрытие видоискателя на весь экран.
+    let mut cells = open_strip_cells(&calibration);
+    let mut changes = 0;
+    let moved = poll_until(FIRST_FRAME_DEADLINE, Duration::from_millis(100), || {
+        let now = app.snapshot("calibration-moving.png");
+        let seen = open_strip_cells(&now);
+        changes += usize::from(seen != cells);
+        cells = seen;
+        (changes >= 2 && calibration_is_open(&now)).then_some(())
+    });
+    assert!(moved.is_some(), "в калибровке картинка сцены стоит");
     assert_eq!(app.stop(), Vec::<String>::new());
+}
+
+/// Строки снимка с вкладками режимов. Выше них в калибровке живёт гистограмма: она меняется вместе со сценой.
+const TAB_ROWS: std::ops::Range<u32> = 2150..2412;
+/// Сколько пикселей в строках вкладок меняется при смене режима; меньше — те же кнопки.
+const CONTROLS_CHANGED_PIXELS: usize = 1_000;
+/// Место левой панели калибровки: в остальных режимах здесь чистое поле камеры.
+const CALIBRATION_PANEL_POINT: (u32, u32) = (150, 900);
+/// Поле камеры справа от панели калибровки: его не закрывает ни один режим.
+const OPEN_FIELD_POINT: (u32, u32) = (900, 900);
+/// Часть полосы номера правее панели калибровки и выше гистограммы: столбец и строки снимка.
+const OPEN_STRIP: (u32, std::ops::Range<u32>) = (610, 560..1190);
+
+/// Отличаются ли кнопки в строках вкладок.
+fn controls_differ(one: &DecodedPng, other: &DecodedPng) -> bool {
+    TAB_ROWS
+        .flat_map(|y| (0..1080).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixel(one, x, y) != pixel(other, x, y))
+        .count()
+        > CONTROLS_CHANGED_PIXELS
+}
+
+/// Панель калибровки на экране, а рядом с ней видно поле камеры сцены.
+fn calibration_is_open(image: &DecodedPng) -> bool {
+    let field_at = |(x, y): (u32, u32)| field_of(pixel(image, x, y));
+    field_at(OPEN_FIELD_POINT) == Field::Red && field_at(CALIBRATION_PANEL_POINT) != Field::Red
+}
+
+/// Светлые и тёмные клетки открытой части полосы номера, сверху вниз.
+fn open_strip_cells(image: &DecodedPng) -> Vec<bool> {
+    let (column, rows) = OPEN_STRIP;
+    rows.step_by(90).map(|y| pixel(image, column, y)[1] > 127).collect()
+}
+
+/// Ждёт, пока кнопки в строках вкладок встанут (два снимка подряд одинаковы) и подойдут под `accept`.
+fn wait_controls_at_rest(app: &InProcessApp, what: &str, accept: impl Fn(&DecodedPng) -> bool) -> DecodedPng {
+    let mut previous = app.snapshot("controls.png");
+    poll_until(FIRST_FRAME_DEADLINE, Duration::from_millis(150), || {
+        let now = app.snapshot("controls.png");
+        let at_rest = !controls_differ(&now, &previous);
+        previous = now;
+        (at_rest && accept(&previous)).then(|| previous.clone())
+    })
+    .unwrap_or_else(|| panic!("не дождались: {what}"))
 }
 
 /// Уход в фон и возврат во время игры: экран оживает той же сценой, кадры идут дальше.

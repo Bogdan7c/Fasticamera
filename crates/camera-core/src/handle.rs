@@ -7,7 +7,9 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use shell_contract::turns::Wait;
 
 use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::catalog::CameraCatalog;
@@ -107,21 +109,22 @@ impl EngineOutput {
 
     /// Ждёт снимок, подходящий под условие, но не дольше `timeout`.
     fn wait_for(&self, timeout: Duration, matches: &dyn Fn(&CameraStatus) -> bool) -> Option<CameraStatus> {
-        let deadline = Instant::now() + timeout;
+        let mut wait = None;
         let mut state = self.lock();
         loop {
             if matches(&state.status) {
                 return Some(state.status.clone());
             }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            // Нулевой предел — проверка без сна: ожидание не начинается.
+            if timeout.is_zero() {
                 return None;
             }
-            state = self
-                .published
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            let wait = wait.get_or_insert_with(|| Wait::begin_limited(timeout));
+            let remaining = wait.remaining();
+            if remaining.is_some_and(|left| left.is_zero()) {
+                return None;
+            }
+            state = wait.sleep_at_most(&self.state, &self.published, state, remaining);
         }
     }
 

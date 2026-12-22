@@ -48,6 +48,10 @@ pub struct VideoEncoderTargetConfig {
     pub image_count_request: VideoEncoderImageCountRequest,
     /// Просить ли у поверхности `STORAGE` для прямой записи ISP в картинки кодера (умолчание — просить, если можно).
     pub direct_write: DirectWriteRequest,
+    /// Нужны ли копии картинок в память процессора (только ПК: суммы кадров). Задаётся
+    /// [`Self::with_image_readback`].
+    #[cfg(not(target_os = "android"))]
+    image_readback: bool,
 }
 
 impl VideoEncoderTargetConfig {
@@ -60,6 +64,21 @@ impl VideoEncoderTargetConfig {
     pub fn with_image_count_request(mut self, request: VideoEncoderImageCountRequest) -> Self {
         self.image_count_request = request;
         self
+    }
+
+    /// Та же настройка с копиями картинок в память процессора: swapchain просит ещё и `TRANSFER_SRC`, поверхность без
+    /// него подключение отвергает.
+    #[cfg(not(target_os = "android"))]
+    #[must_use]
+    pub fn with_image_readback(mut self) -> Self {
+        self.image_readback = true;
+        self
+    }
+
+    /// Просили ли копии картинок.
+    #[cfg(not(target_os = "android"))]
+    pub fn copies_images(&self) -> bool {
+        self.image_readback
     }
 
     /// Та же настройка с другим решением о прямой записи.
@@ -77,6 +96,8 @@ impl Default for VideoEncoderTargetConfig {
             present_fence_capacity: Self::DEFAULT_PRESENT_FENCE_CAPACITY,
             image_count_request: VideoEncoderImageCountRequest::DEFAULT,
             direct_write: DirectWriteRequest::default(),
+            #[cfg(not(target_os = "android"))]
+            image_readback: false,
         }
     }
 }
@@ -97,6 +118,9 @@ pub enum VideoEncoderError {
         min: vk::Extent2D,
         max: vk::Extent2D,
     },
+    #[cfg(not(target_os = "android"))]
+    #[error("surface видеокодера не даёт копировать картинки (TRANSFER_SRC; есть {supported:?})")]
+    ImageCopyUnsupported { supported: vk::ImageUsageFlags },
     #[error("surface видеокодера не поддерживает COLOR_ATTACHMENT (есть {supported:?})")]
     ColorAttachmentUnsupported { supported: vk::ImageUsageFlags },
     #[error("surface видеокодера не предлагает подходящий формат для {mode:?} (есть {available:?})")]

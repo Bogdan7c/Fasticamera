@@ -54,7 +54,7 @@ fn a_recorder_gap_is_named_with_its_reason_until_the_lap_ends() {
     let journal_path = root.join("replay.jsonl");
     let mut config = ReplayConfig::new(&journal_path);
     config.delivery_delay = Duration::from_millis(1);
-    let time = SceneTime::new(5_000_000_000, config.clock_lead_in, config.clock_recheck_step);
+    let time = SceneTime::running(5_000_000_000, config.clock_lead_in, config.clock_recheck_step);
     let journal = RunJournal::create(&journal_path, 64, Arc::clone(&time)).expect("журнал");
     let notices = Notices {
         board: NoticeBoard::default(),

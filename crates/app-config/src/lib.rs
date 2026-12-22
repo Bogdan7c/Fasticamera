@@ -44,5 +44,5 @@ pub use scene_settings::{
 };
 pub use schema::{CURRENT_SCHEMA_VERSION, Migration, MigrationError, PRODUCT_MIGRATIONS};
 pub use shooting::RememberOutcome;
-pub use store::{ChangeOutcome, FlushOutcome, LoadOutcome, OpenedSettings, SettingsStore};
+pub use store::{ChangeOutcome, FlushOutcome, LeafChangeOutcome, LoadOutcome, OpenedSettings, SettingsStore};
 pub use writer::PersistenceOutcome;

@@ -353,6 +353,14 @@ impl EventRouter {
         self
     }
 
+    /// Ячейка, куда экран камеры кладёт свои ручки при установке (прогон сцены на ПК).
+    #[cfg(not(target_os = "android"))]
+    #[must_use]
+    pub(crate) fn with_screen_remote(mut self, remote: crate::scene_replay::ScreenRemote) -> Self {
+        self.camera_screen.set_remote(remote);
+        self
+    }
+
     /// Работает, пока живы отправители событий (на телефоне — весь процесс).
     pub fn run(mut self) {
         self.install_camera_screen();

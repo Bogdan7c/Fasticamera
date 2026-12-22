@@ -32,6 +32,8 @@ use gpu_vulkan::rgba8_image::Rgba8StorageImage;
 use gpu_vulkan::swapchain::PresentationSurface;
 use shell_contract::surface::NativeSurface;
 use shell_contract::time_source::{SharedTimeSource, TimeSource};
+#[cfg(not(target_os = "android"))]
+use shell_contract::turns;
 
 use super::JOB_DEADLINE;
 use super::ticket::JobTicket;
@@ -138,7 +140,17 @@ impl HeifTail {
                 }
             });
         match spawned {
-            Ok(thread) => Ok(Self { thread, cancel }),
+            Ok(thread) => {
+                // Пошаговый режим: хвост доводится до конца, пока поток рендера держит ход, — момент его «готово» не
+                // зависит от загрузки ПК. Итог забирает обычный опрос.
+                #[cfg(not(target_os = "android"))]
+                if turns::driven_by_steps() {
+                    while !thread.is_finished() {
+                        std::thread::sleep(TAIL_POLL_PERIOD);
+                    }
+                }
+                Ok(Self { thread, cancel })
+            }
             Err(error) => Err(TailSpawnRefused {
                 reason: format!("поток хвоста HEIF видеофото не запущен: {error}"),
                 job: shared_job

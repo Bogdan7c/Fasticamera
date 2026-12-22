@@ -161,6 +161,7 @@ pub fn scene_with(label: &str, adjust: impl FnOnce(&mut SyntheticScenePlan)) -> 
             ConfigPart::LaunchConfig,
             r#"{"device":{"make":"OnePlus","model":"CPH2447"}}"#.to_owned(),
         )],
+        journal: None,
     };
     let truth = write_synthetic_scene_with_inputs(&root.0.join("scene"), &plan, &inputs).expect("сцена пишется");
     Scene { root, truth }
@@ -307,6 +308,11 @@ impl Rig {
     pub fn with(plan: &VirtualDevicePlan, config: ReplayConfig) -> Self {
         let journal = config.run_journal_path.clone();
         let source = open_scene_source(plan, config).expect("сцена открывается");
+        Self::over(source, journal)
+    }
+
+    /// Бэкенд поверх уже открытого источника: пошаговым тестам нужен источник до запуска «приложения».
+    pub fn over(source: Arc<dyn CameraSource>, journal: PathBuf) -> Self {
         let primary = every_frame_stream();
         let secondary = every_frame_stream();
         let events = Arc::new(Events::default());

@@ -45,6 +45,14 @@ pub(crate) struct ScreenVideoLink {
 }
 
 impl ScreenVideoLink {
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn state_probe(&self) -> Option<crate::video_control::VideoStateProbe> {
+        match &self.control {
+            VideoControlSlot::Running(service) => Some(service.state_probe()),
+            VideoControlSlot::NotStarted | VideoControlSlot::Unavailable => None,
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             control: VideoControlSlot::NotStarted,

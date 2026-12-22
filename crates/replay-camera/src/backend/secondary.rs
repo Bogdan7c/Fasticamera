@@ -40,6 +40,9 @@ impl ReplayCameraBackend {
         };
         let playlist = Arc::new(Playlist::of_camera(&binding.material, stream, &binding.source_camera));
         let director = Arc::new(Mutex::new(Director::new(playlist, at_end)));
+        self.stage
+            .transport
+            .limit_to_segment(&director, &binding.material, stream);
         if !beside_primary {
             // Своя запись — свой конец и своё «сначала»: команды панели действуют и на неё.
             self.stage.transport.register_independent(&director);

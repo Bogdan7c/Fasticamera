@@ -201,6 +201,7 @@ dependencies = [
 name = "camera-source"
 version = "0.1.0"
 dependencies = [
+ "camera-contract",
  "camera-core",
  "raw-frame-stream",
  "shell-contract",
@@ -865,6 +866,7 @@ dependencies = [
  "motion-vulkan",
  "noise-model",
  "raw-frame-stream",
+ "raw-series",
  "render-loop",
  "scene-estimation",
  "scope-contract",

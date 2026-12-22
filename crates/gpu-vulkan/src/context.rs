@@ -9,6 +9,8 @@
 //! * расширения, не включённые профилем, недоступны: загрузчик возвращает типизированную ошибку,
 //!   а не `None`, который можно забыть проверить.
 
+#[cfg(not(target_os = "android"))]
+mod await_submits;
 mod loaders;
 mod memory;
 mod one_shot;
@@ -196,6 +198,9 @@ struct ContextInner {
     validation_hook: ValidationHook,
     live_objects: Arc<LiveObjectCounters>,
     submit_wait_timeout: Duration,
+    /// Пошаговый режим (только ПК): отправки дожидаются конца в самом вызове (см. `context/await_submits.rs`).
+    #[cfg(not(target_os = "android"))]
+    await_submits: std::sync::atomic::AtomicBool,
 }
 
 impl GpuContext {
@@ -288,6 +293,8 @@ impl GpuContext {
                 validation_hook,
                 live_objects: Arc::new(LiveObjectCounters::default()),
                 submit_wait_timeout: config.submit_wait_timeout,
+                #[cfg(not(target_os = "android"))]
+                await_submits: std::sync::atomic::AtomicBool::new(false),
             }),
         })
     }
@@ -542,13 +549,20 @@ impl GpuContext {
         run_step(
             unsafe { self.device().queue_submit2(*queue, submits, fence) },
             "vkQueueSubmit2",
-        )
+        )?;
+        #[cfg(not(target_os = "android"))]
+        self.await_submitted_work(*queue);
+        Ok(())
     }
 
     /// Выполняет `operation` с очередью под замком (для `vkQueuePresentKHR` и подобных вызовов).
     pub(crate) fn with_queue<T>(&self, operation: impl FnOnce(vk::Queue) -> T) -> T {
         let queue = self.lock_queue();
-        operation(*queue)
+        let outcome = operation(*queue);
+        // Показ тоже операция очереди (и сигналит fence показа): пошаговый режим ждёт и его.
+        #[cfg(not(target_os = "android"))]
+        self.await_submitted_work(*queue);
+        outcome
     }
 }
 

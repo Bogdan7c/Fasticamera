@@ -110,6 +110,9 @@ pub(super) struct TargetState {
     /// Снимок экрана (только ПК, E154): взведён ли, записан ли в кадр, буфер приёма.
     #[cfg(not(target_os = "android"))]
     screen_capture: super::screen_capture::ScreenCapture,
+    /// Копии каждого показанного кадра (только ПК, `sim-10`); `None` — не просили, ни копий, ни памяти.
+    #[cfg(not(target_os = "android"))]
+    frame_readbacks: Option<super::frame_readbacks::FrameReadbacks>,
 }
 
 /// Результат создания частей до сборки состояния.
@@ -176,6 +179,8 @@ impl TargetState {
             pending_present: None,
             #[cfg(not(target_os = "android"))]
             screen_capture: super::screen_capture::ScreenCapture::default(),
+            #[cfg(not(target_os = "android"))]
+            frame_readbacks: None,
         }
     }
 
@@ -432,6 +437,9 @@ impl TargetState {
         #[cfg(not(target_os = "android"))]
         if submitted.is_err() {
             self.screen_capture.submit_rejected();
+            if let Some(readbacks) = self.frame_readbacks.as_mut() {
+                readbacks.submit_rejected(frame.frame_index);
+            }
         }
         present_cpu.submit = submit_started.elapsed();
         self.last_present_cpu = Some(present_cpu);
@@ -651,6 +659,8 @@ impl TargetState {
             presentation,
             #[cfg(not(target_os = "android"))]
             screen_capture,
+            #[cfg(not(target_os = "android"))]
+            frame_readbacks,
             ..
         } = self;
         match wait {
@@ -673,6 +683,8 @@ impl TargetState {
                 // Буфер снимка GPU ещё может писать: он уходит в утечку вместе с кольцом.
                 #[cfg(not(target_os = "android"))]
                 std::mem::forget(screen_capture);
+                #[cfg(not(target_os = "android"))]
+                std::mem::forget(frame_readbacks);
                 Err((error, presentation))
             }
         }

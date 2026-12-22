@@ -5,6 +5,8 @@ use ash::vk;
 use shell_contract::clock::MonotonicNanos;
 
 mod card_over;
+#[cfg(not(target_os = "android"))]
+mod readback;
 
 use super::direct_write::{DirectWriteSupport, EncoderDirectImage};
 use super::plan::compose_layout_for_encoder;
@@ -296,7 +298,7 @@ impl VideoEncoderSurfaceTarget {
             image,
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
             vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-            vk::PipelineStageFlags2::NONE,
+            PRESENT_TRANSITION_DST_STAGE,
             vk::AccessFlags2::NONE,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             vk::ImageLayout::PRESENT_SRC_KHR,
@@ -371,7 +373,7 @@ impl VideoEncoderSurfaceTarget {
             image,
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
             vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-            vk::PipelineStageFlags2::NONE,
+            PRESENT_TRANSITION_DST_STAGE,
             vk::AccessFlags2::NONE,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             vk::ImageLayout::PRESENT_SRC_KHR,
@@ -508,6 +510,15 @@ impl Drop for VideoEncoderSurfaceTarget {
         }
     }
 }
+
+/// Стадия-получатель перехода картинки кодера в показ. На телефоне пустая (дальше только показ, видимость даёт
+/// семафор). На ПК за переходом может идти копия картинки в память процессора (`target/readback.rs`): чтобы её барьер
+/// встал за переходом, стадии должны пересекаться.
+pub(super) const PRESENT_TRANSITION_DST_STAGE: vk::PipelineStageFlags2 = if cfg!(target_os = "android") {
+    vk::PipelineStageFlags2::NONE
+} else {
+    vk::PipelineStageFlags2::ALL_COMMANDS
+};
 
 #[expect(clippy::too_many_arguments, reason = "все поля vk::ImageMemoryBarrier2")]
 pub(super) fn record_image_barrier(

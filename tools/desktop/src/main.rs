@@ -5,9 +5,12 @@ use std::process::ExitCode;
 use fasticamera_desktop::agent_socket::client::{reply_is_ok, run_control};
 use fasticamera_desktop::cli::{EXIT_USAGE, Invocation, RepoDefaults, USAGE, parse_invocation};
 use fasticamera_desktop::run::{print_summary, run_application};
+use fasticamera_desktop::stepped::commands::{CommandAnswer, run_compare, run_play, run_steps, run_verify};
 
 /// Код выхода при сбое запуска или команды.
 const EXIT_FAILURE: u8 = 1;
+/// Код выхода, когда пошаговая команда не смогла дать ответ (у `compare` это «сравнить нельзя»).
+const EXIT_CANNOT_RUN: u8 = 2;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,6 +37,10 @@ fn main() -> ExitCode {
                 ExitCode::from(EXIT_FAILURE)
             }
         },
+        Ok(Invocation::Play(args)) => answer(run_play(&args)),
+        Ok(Invocation::Steps(args)) => answer(run_steps(&args)),
+        Ok(Invocation::Verify(args)) => answer(run_verify(&args)),
+        Ok(Invocation::Compare(args)) => answer(run_compare(&args)),
         Ok(Invocation::Control(control)) => {
             match run_control(control.socket.as_deref(), &control.data_root, &control.command_line) {
                 Ok(reply) => {
@@ -49,6 +56,20 @@ fn main() -> ExitCode {
                     ExitCode::from(EXIT_FAILURE)
                 }
             }
+        }
+    }
+}
+
+/// Ответ пошаговой команды: JSON в stdout, код выхода — из итога.
+fn answer(outcome: CommandAnswer) -> ExitCode {
+    match outcome {
+        Ok((json, code)) => {
+            println!("{json}");
+            ExitCode::from(code)
+        }
+        Err(error) => {
+            eprintln!("ОШИБКА: {error}");
+            ExitCode::from(EXIT_CANNOT_RUN)
         }
     }
 }

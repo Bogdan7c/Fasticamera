@@ -27,19 +27,22 @@ use super::frame_clock::{FrameClock, FrameTick};
 use super::present_target::TickPlan;
 use super::present_target_stats::PresentTargetTracker;
 use super::render_wake::RenderWake;
-use super::status::{BackendHealth, FaultInfo, FaultKind, RenderState, RenderStatus};
-use crate::backend::{BackendDiagnostics, BackendError, DisplayBackend, DisplayInfo, FrameTiming, PresentOutcome};
+use super::status::{FaultInfo, FaultKind, RenderState, RenderStatus};
+use crate::backend::{BackendError, DisplayBackend, FrameTiming, PresentOutcome};
 use crate::config::RenderLoopConfig;
 use crate::mailbox::{InboxEvent, RenderInboxReceiver, StampedEvent};
 use crate::pacing::{PacingParams, PacingTracker};
 use crate::path_timing::{BackendPathTiming, LoopStage, LoopTiming};
+use crate::step_mode::{decision_instant, periodic_work_due};
 use crate::surface_state::{SurfaceAction, SurfacePhase, SurfaceStateMachine};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
 use crate::viewfinder::{HorizonFactsBoard, ViewfinderCommand, ViewfinderCommandOutcome};
 
 mod display_wait;
 mod frame_accounting;
+mod health;
 mod publication;
+mod step_answers;
 mod still_steps;
 mod timing;
 mod video_probe_commands;
@@ -161,6 +164,12 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         }
     }
 
+    /// Пульт, которым будят этот поток (его держит и ручка потока — для остановки).
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn render_wake(&self) -> RenderWake {
+        self.render_wake.clone()
+    }
+
     /// Точка входа потока. Возвращается только после остановки.
     ///
     /// Каждая итерация цикла идёт под перехватом паники: паника вне вызова бэкенда (часы
@@ -194,6 +203,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             self.receiver.take_pending()
         } else {
             let limit = self.wait_limit_without_presentation();
+            self.settle_answers_before_sleep();
             let waiting_since = Instant::now();
             let batch = self.receiver.wait_for_events(limit);
             self.loop_timing
@@ -230,7 +240,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         };
         // Публикация — по делу: события, кадр экрана или срок. Пробуждения видеопути (кадр камеры, опрос GPU)
         // идут чаще и статус не меняют.
-        if had_events || frame_rendered || Instant::now() >= self.next_idle_publish_at {
+        if had_events || frame_rendered || periodic_work_due(self.next_idle_publish_at) {
             self.publish_now();
         }
         self.sync_screen_wake(commands);
@@ -610,7 +620,8 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         let SurfacePhase::Attached { size, .. } = self.machine.phase() else {
             return;
         };
-        let now = Instant::now();
+        // Пауза между повторами меняет поведение, поэтому в пошаговом режиме идёт по часам водителя.
+        let now = decision_instant(&self.time);
         let retry_interval = self.config.recreate_retry_interval();
         if let Some(previous) = self.last_self_requested_recreate
             && now.saturating_duration_since(previous) < retry_interval
@@ -639,64 +650,6 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         tracing::error!(target: LOG_TARGET, operation, %reason, "ошибка бэкенда");
         self.status.backend_errors += 1;
         self.status.last_backend_error = Some(format!("{operation}: {reason}"));
-    }
-
-    // ---- диагностика ----
-
-    fn poll_diagnostics_if_due(&mut self) {
-        if Instant::now() >= self.next_diagnostics_at {
-            self.poll_diagnostics();
-        }
-    }
-
-    fn poll_diagnostics(&mut self) {
-        self.next_diagnostics_at = Instant::now() + self.config.diagnostics_poll_interval();
-        let Some(diagnostics) = self.guarded(DisplayBackend::diagnostics) else {
-            return;
-        };
-        // Период экрана спрашиваем у бэкенда на каждом опросе: режим дисплея меняется на ходу
-        // (OxygenOS поднимает 60 -> 120 Гц после первого касания).
-        self.adopt_reported_refresh_cycle(diagnostics.display.as_ref());
-        self.status.pacing = self.pacing.snapshot();
-        self.status.present_target = self.present_target.snapshot();
-        self.status.adpf = self.adpf.snapshot();
-        self.status.display = diagnostics.display.clone();
-        self.adopt_backend_health(&diagnostics);
-    }
-
-    /// Переносит счётчики бэкенда (объекты GPU, validation, неудачные detach) в статус.
-    fn adopt_backend_health(&mut self, diagnostics: &BackendDiagnostics) {
-        self.status.backend = BackendHealth::from_diagnostics(diagnostics);
-        self.adopt_backend_path_timing(diagnostics.video_path_timing);
-    }
-
-    /// Громко сообщает о новых неудачных detach: окно уже возвращено и квитанция подтверждается
-    /// (оболочка не должна зависнуть), но Vulkan-объекты утекли, и это не должно быть тихим.
-    fn report_new_detach_failures(&self, failures_before: u64) {
-        let failures_now = self.status.backend.detach_failures;
-        if failures_now > failures_before {
-            tracing::error!(
-                target: LOG_TARGET,
-                detach_failures = failures_now,
-                "detach не освободил GPU-объекты: ANativeWindow возвращён и квитанция подтверждена, но VkSurfaceKHR/swapchain утекли и могут удерживать подключение производителя к окну"
-            );
-        }
-    }
-
-    /// Пейсинг судит по РЕАЛЬНОМУ периоду экрана, если бэкенд его знает: система может
-    /// держать 90 Гц, хотя просили 120, и тогда сравнение с 120 Гц дало бы ложные пропуски.
-    /// Пока период неизвестен (или цепочки нет, как после `detach`), остаётся последнее
-    /// известное значение: изначально это запасной период из `preferred_frame_rate_hz`.
-    fn adopt_reported_refresh_cycle(&mut self, display: Option<&DisplayInfo>) {
-        let Some(period) = display.and_then(|info| info.refresh_cycle) else {
-            return;
-        };
-        // Дрожание измерения (единицы мкс) период не меняет: смена логируется только настоящая.
-        if self.pacing.set_refresh_period(period) {
-            tracing::info!(target: LOG_TARGET, period_us = period.as_micros(), "пейсинг переключён на реальный период экрана");
-        }
-        // Отчёт — по периоду, который реально судит пейсинг (а не по последнему шумному замеру).
-        self.status.pacing_refresh_period = self.pacing.refresh_period();
     }
 
     // ---- неисправность и остановка ----

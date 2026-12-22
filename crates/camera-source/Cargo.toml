@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+camera-contract.workspace = true
 camera-core.workspace = true
 raw-frame-stream.workspace = true
 shell-contract.workspace = true

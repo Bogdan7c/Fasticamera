@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use camera_source::NoticeKind;
+use shell_contract::time_source::TimeSource;
 
 use super::feeder::Feeder;
 use crate::journal::StreamRole;
@@ -96,7 +97,13 @@ impl Feeder {
             threshold_ms: 1_000.0 / f64::from(fps) * f64::from(config.lag_threshold_frames),
             notice_after: config.lag_notice_after,
         };
-        match self.lag.note(Instant::now(), lag_ms, limits) {
+        // Под водителем настоящее время ничего не говорит: срок отставания идёт по его часам.
+        let measured_at = if self.is_stepped() {
+            self.stage.time.instant()
+        } else {
+            Instant::now()
+        };
+        match self.lag.note(measured_at, lag_ms, limits) {
             LagVerdict::Quiet => {}
             LagVerdict::Behind => self.stage.notices.raise(
                 key,

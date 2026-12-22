@@ -10,12 +10,13 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use frame_journal::{
-    AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalService,
-    JournalSink, JournalSummaryGrid, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
-    SettingsSnapshot, SummaryGridSide, VideoInfo,
+    AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalClock, JournalConfig, JournalDesired, JournalDirectory,
+    JournalService, JournalSink, JournalSummaryGrid, LayerSet, RecordingJournalEnd, RecordingJournalStart,
+    RecordingMode, SettingsSnapshot, SummaryGridSide, VideoInfo,
 };
 use serde_json::Value;
 
@@ -96,6 +97,25 @@ impl JournalProbe {
             path: PathBuf::new(),
             label: label.to_owned(),
         }
+    }
+
+    /// Запись на часах водителя шагов (`sim-10`): метки `t` берутся из `clock`, а полная полоса задерживает
+    /// отправителя вместо потери — журнал двух прогонов можно сравнивать построчно.
+    pub fn recording_on_clock(label: &str, desired: JournalDesired, clock: Arc<dyn JournalClock>) -> Self {
+        let directory = TempDirectory::new(label);
+        let service = JournalService::new(Self::quick_config(), JournalDirectory::new(directory.path()))
+            .expect("конфиг журнала верен")
+            .with_clock(clock)
+            .with_producers_waiting_for_room();
+        service.set_desired(desired);
+        let mut probe = Self {
+            service,
+            _directory: directory,
+            path: PathBuf::new(),
+            label: label.to_owned(),
+        };
+        probe.begin_recording();
+        probe
     }
 
     /// Меняет желаемое состояние службы (вне записи применяется сразу, во время записи откладывается до её конца).

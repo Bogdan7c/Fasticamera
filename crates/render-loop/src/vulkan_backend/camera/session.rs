@@ -44,6 +44,8 @@ mod scene_overflow;
 mod scene_secondary;
 mod shutdown;
 mod slot;
+#[cfg(not(target_os = "android"))]
+mod step_answers;
 mod step_cpu_stages;
 mod still_feed;
 mod tail_summary;
@@ -245,6 +247,9 @@ pub struct CameraSession {
     /// В изображении видоискателя лежит актуальный кадр, его можно перекомпоновать. Сбрасывается
     /// чёрным кадром, остановкой потока, сменой рисовальщика и неудачей ISP.
     isp_image_shown: bool,
+    /// Номер кадра камеры на последнем принятом кадре экрана (только ПК: подпись суммы кадра экрана).
+    #[cfg(not(target_os = "android"))]
+    screen_shown_sequence: Option<u64>,
     /// Чей кадр ISP записал в слот (для привязки статистики AWB); `None` — кадр слота не дошёл до GPU.
     slot_frames: Vec<Option<SlotFrame>>,
     /// Номер кадра потока, чьи команды записаны в слот (`None` — сабмита не было): по нему время
@@ -413,6 +418,8 @@ impl CameraSession {
             exposure,
             statistics: StatisticsSchedule::new(statistics_period),
             isp_image_shown: false,
+            #[cfg(not(target_os = "android"))]
+            screen_shown_sequence: None,
             slot_frames: Vec::new(),
             slot_frame_indices: Vec::new(),
             completed_gpu_timings: Vec::new(),

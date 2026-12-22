@@ -8,10 +8,10 @@
 use std::fs::{File, OpenOptions};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::Duration;
 
 use shell_contract::surface::{NativeSurface, SurfaceGeneration};
+use shell_contract::turns::Wait;
 use shell_contract::video_recorder::{
     AudioPcmQueue, RecordingOutput, VideoAudioTrackSpec, VideoPacketPoll, VideoPauseUpdate, VideoRecorderFailure,
     VideoRecorderRuntimeState, VideoRecorderSession, VideoRecorderStats,
@@ -191,7 +191,10 @@ impl VideoRecorderSession for DesktopRecorderSession {
             return Ok(VideoPacketPoll::EndOfStream);
         }
         // Пакетов не будет: выдерживаем срок опроса, чтобы поток муксера не крутился вхолостую.
-        thread::sleep(timeout);
+        let waiting = Wait::begin_limited(timeout);
+        while !waiting.expired() {
+            waiting.pause(timeout);
+        }
         Ok(VideoPacketPoll::Empty)
     }
 

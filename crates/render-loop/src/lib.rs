@@ -15,6 +15,7 @@ pub mod mailbox;
 pub mod pacing;
 pub mod path_timing;
 pub mod pipeline_cache_store;
+mod step_mode;
 pub mod still;
 pub mod still_diagnostics;
 pub mod surface_state;

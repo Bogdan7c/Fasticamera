@@ -15,9 +15,10 @@
 //! [`ScreenSnapshotError::BackendGone`], а не вечное ожидание.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpu_vulkan::swapchain::{CaptureArm, DisplayTarget, ScreenCaptureError, ScreenImage};
+use shell_contract::turns::Wait;
 
 /// Почему снимка нет. Варианты не сливаются: срок, «не умеет», «сломалось» и «бэкенда нет» вызывающий
 /// обрабатывает по-разному (команда агента называет причину).
@@ -79,7 +80,9 @@ impl ScreenSnapshotPort {
     /// Снимок экрана: картинка первого кадра, нарисованного после этого запроса, как она ушла на показ.
     /// Блокирует вызывающий поток не дольше `timeout`.
     pub fn request(&self, timeout: Duration) -> Result<Arc<ScreenImage>, ScreenSnapshotError> {
-        let started = Instant::now();
+        // Просящий — тоже может быть участником очереди ходов (пошаговый режим): ждёт через `Wait`, предел — по часам
+        // водителя. Просящий вне очереди ждёт по-настоящему и водителя не останавливать не должен.
+        let wait = Wait::begin_limited(timeout);
         let mut state = self.shared.lock();
         if state.backend_gone {
             return Err(ScreenSnapshotError::BackendGone);
@@ -93,16 +96,13 @@ impl ScreenSnapshotPort {
             if state.backend_gone {
                 return Err(ScreenSnapshotError::BackendGone);
             }
-            let waited = started.elapsed();
-            let Some(left) = timeout.checked_sub(waited).filter(|left| !left.is_zero()) else {
-                return Err(ScreenSnapshotError::Timeout { waited });
-            };
-            state = self
-                .shared
-                .answered
-                .wait_timeout(state, left)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            let left = wait.remaining().unwrap_or_default();
+            if left.is_zero() {
+                return Err(ScreenSnapshotError::Timeout {
+                    waited: timeout.saturating_sub(left),
+                });
+            }
+            state = wait.sleep_at_most(&self.shared.state, &self.shared.answered, state, Some(left));
         }
     }
 }

@@ -39,6 +39,8 @@ pub mod gpu_timing;
 pub mod hardware_buffer_cache;
 pub mod host_buffer;
 pub mod host_readback;
+#[cfg(not(target_os = "android"))]
+pub mod image_readback;
 pub mod instance;
 pub mod linear_sampler;
 pub mod live_objects;

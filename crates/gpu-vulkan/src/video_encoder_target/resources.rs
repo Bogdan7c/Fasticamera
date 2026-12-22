@@ -31,6 +31,9 @@ pub(super) struct Resources {
     pub(super) render_finished: Vec<OwnedSemaphore>,
     pub(super) _surface: OwnedSurface,
     pub(super) images: Vec<vk::Image>,
+    /// Буфер копии на каждую картинку (только ПК; пуст, пока копии не просили).
+    #[cfg(not(target_os = "android"))]
+    pub(super) readbacks: Vec<crate::image_readback::ImageReadback>,
 }
 
 pub(super) fn build_resources(
@@ -70,6 +73,8 @@ pub(super) fn build_resources(
         config.image_count_request,
         &direct_write_inputs,
     )?;
+    #[cfg(not(target_os = "android"))]
+    let plan = with_copy_usage(plan, &support, config)?;
     let surface_query = clock.lap();
     let loader = context.swapchain_loader()?;
     let create_info = vk::SwapchainCreateInfoKHR::default()
@@ -163,7 +168,11 @@ pub(super) fn build_resources(
         pip_compositor: pip_compositor_time,
         total: clock.total(),
     };
+    #[cfg(not(target_os = "android"))]
+    let readbacks = std::iter::repeat_with(Default::default).take(images.len()).collect();
     let resources = Resources {
+        #[cfg(not(target_os = "android"))]
+        readbacks,
         present_tracking,
         compositor,
         pip_compositor,
@@ -175,6 +184,24 @@ pub(super) fn build_resources(
         images,
     };
     Ok((resources, info))
+}
+
+/// Добавляет право копии, если цель подключают с копиями картинок (суммы кадров на ПК).
+#[cfg(not(target_os = "android"))]
+fn with_copy_usage(
+    mut plan: VideoEncoderSwapchainPlan,
+    support: &SurfaceSupport,
+    config: &VideoEncoderTargetConfig,
+) -> Result<VideoEncoderSwapchainPlan, VideoEncoderError> {
+    if config.copies_images() {
+        if !support.supported_usage.contains(vk::ImageUsageFlags::TRANSFER_SRC) {
+            return Err(VideoEncoderError::ImageCopyUnsupported {
+                supported: support.supported_usage,
+            });
+        }
+        plan.usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+    }
+    Ok(plan)
 }
 
 fn create_view(context: &GpuContext, image: vk::Image, format: vk::Format) -> Result<OwnedImageView, GpuError> {

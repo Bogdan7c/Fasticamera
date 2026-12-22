@@ -47,6 +47,15 @@ impl PendingRead {
     pub(super) fn recv_timeout(&self, wait: Duration) -> Result<ReadOutcome, RecvTimeoutError> {
         self.outcome.recv_timeout(wait)
     }
+
+    /// Дожидается чтения по-настоящему, сколько бы оно ни шло.
+    pub(super) fn wait(&self) -> ReadOutcome {
+        self.outcome.recv().unwrap_or_else(|_| {
+            Err(ReadFailure {
+                reason: "поток чтения оборвался".to_owned(),
+            })
+        })
+    }
 }
 
 impl Drop for PendingRead {
@@ -62,7 +71,8 @@ pub(super) struct Readers {
 }
 
 impl Readers {
-    pub(super) fn spawn(count: usize) -> std::io::Result<Self> {
+    /// `count` потоков чтения; `delay` — искусственное замедление каждого кадра (проверка детерминизма), обычно ноль.
+    pub(super) fn spawn(count: usize, delay: Duration) -> std::io::Result<Self> {
         let (jobs, receiver) = channel::<Job>();
         let receiver = Arc::new(Mutex::new(receiver));
         let threads = (0..count.max(1))
@@ -70,7 +80,7 @@ impl Readers {
                 let receiver = Arc::clone(&receiver);
                 std::thread::Builder::new()
                     .name(format!("replay-reader-{index}"))
-                    .spawn(move || work(&receiver))
+                    .spawn(move || work(&receiver, delay))
             })
             .collect::<std::io::Result<Vec<_>>>()?;
         Ok(Self {
@@ -114,7 +124,7 @@ impl Drop for Readers {
     }
 }
 
-fn work(receiver: &Mutex<Receiver<Job>>) {
+fn work(receiver: &Mutex<Receiver<Job>>, delay: Duration) {
     loop {
         // Замок держится только на время выдачи задания, читают потоки параллельно.
         let job = receiver.lock().unwrap_or_else(PoisonError::into_inner).recv();
@@ -129,6 +139,9 @@ fn work(receiver: &Mutex<Receiver<Job>>) {
         if abandoned.load(Ordering::Acquire) {
             // Буфер вернётся в пул сбросом задания.
             continue;
+        }
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
         }
         let outcome =
             fill(&bytes, raw_result.as_ref(), &mut buffer).map(|raw_result| ReadyFrame { buffer, raw_result });

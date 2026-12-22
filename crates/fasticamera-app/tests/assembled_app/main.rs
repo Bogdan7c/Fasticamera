@@ -50,4 +50,5 @@ mod vsync;
 mod full_path;
 mod port_clock;
 mod refused_parts;
+mod scene_replay;
 mod two_apps;

@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use shell_contract::turns::{self, Wait};
 use thiserror::Error;
 
 use super::config::{AppPresence, VideoControlTiming};
@@ -38,6 +39,26 @@ pub enum VideoControlShutdown {
     AlreadyStopped,
 }
 
+/// Наблюдение за службой из другого потока (прогон сцены на ПК): только чтение снимков.
+#[cfg(not(target_os = "android"))]
+#[derive(Clone)]
+pub(crate) struct VideoStateProbe(Arc<ControlShared>);
+
+#[cfg(not(target_os = "android"))]
+impl VideoStateProbe {
+    pub(crate) fn recording_state(&self) -> video_contract::RecordingState {
+        self.0.published_recording_state()
+    }
+
+    pub(crate) fn preview_hold(&self) -> super::shared::PreviewHold {
+        self.0.preview_hold()
+    }
+
+    pub(crate) fn is_preview_settled_armed(&self) -> bool {
+        self.0.is_preview_settled_armed()
+    }
+}
+
 /// Служба видеозаписи: один рекордер и один рабочий поток на всё приложение.
 ///
 /// Экран подключается к ней [`Self::attach_screen`] при каждой установке; запись не принадлежит экрану и не
@@ -59,9 +80,9 @@ impl VideoControlService {
         driver.apply_timing(&timing);
         let shared = Arc::new(ControlShared::new(initial_context));
         let worker_shared = Arc::clone(&shared);
-        let worker = thread::Builder::new()
-            .name(WORKER_THREAD_NAME.to_owned())
-            .spawn(move || super::worker::run(worker_shared, driver, timing))?;
+        let worker = turns::spawn(thread::Builder::new().name(WORKER_THREAD_NAME.to_owned()), move || {
+            super::worker::run(worker_shared, driver, timing)
+        })?;
         Ok(Self {
             shared,
             worker: Some(worker),
@@ -95,6 +116,11 @@ impl VideoControlService {
         self.shared.preview_hold()
     }
 
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn state_probe(&self) -> VideoStateProbe {
+        VideoStateProbe(Arc::clone(&self.shared))
+    }
+
     /// Выключает службу: команды доисполняются, активная запись сохраняется, ожидание ограничено.
     pub fn shutdown(mut self) -> VideoControlShutdown {
         self.stop_worker()
@@ -105,13 +131,14 @@ impl VideoControlService {
             return VideoControlShutdown::AlreadyStopped;
         };
         self.shared.request_shutdown();
-        let deadline = Instant::now() + self.shutdown_wait;
+        // В пошаговом режиме ожидание уступает ход: иначе рабочий поток не смог бы дойти до выхода.
+        let wait = Wait::begin_limited(self.shutdown_wait);
         while !worker.is_finished() {
-            if Instant::now() >= deadline {
+            if wait.expired() {
                 tracing::error!(target: LOG_TARGET, wait = ?self.shutdown_wait, "служба видеозаписи не завершилась вовремя");
                 return VideoControlShutdown::TimedOut;
             }
-            thread::sleep(SHUTDOWN_POLL_STEP);
+            wait.pause(SHUTDOWN_POLL_STEP);
         }
         match worker.join() {
             Ok(()) if self.shared.health() == VideoControlHealth::Panicked => VideoControlShutdown::WorkerPanicked,

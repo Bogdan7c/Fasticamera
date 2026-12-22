@@ -3,18 +3,21 @@ use std::path::Path;
 use super::*;
 use crate::test_dirs::ScratchDir;
 
+/// Конфиг из репозитория с другой папкой сцен: заодно проверяется, что он разбирается.
+fn config_with_root(scenes_root: &str) -> ToolConfig {
+    let mut config = ToolConfig::load(&crate::cli::RepoDefaults::from_build_location().tool_config_path).unwrap();
+    config.scenes_root = scenes_root.to_owned();
+    config
+}
+
 #[test]
 fn scenes_root_expands_home_and_keeps_absolute_paths() {
-    let home_based = ToolConfig {
-        scenes_root: "~/captures".to_owned(),
-    };
+    let home_based = config_with_root("~/captures");
     let root = home_based.scenes_root(Some(Path::new("/h"))).unwrap();
     assert_eq!(root, Path::new("/h/captures"));
     assert!(matches!(home_based.scenes_root(None), Err(SettingsError::NoHome(_))));
 
-    let absolute = ToolConfig {
-        scenes_root: "/data/scenes".to_owned(),
-    };
+    let absolute = config_with_root("/data/scenes");
     assert_eq!(absolute.scenes_root(None).unwrap(), Path::new("/data/scenes"));
 }
 

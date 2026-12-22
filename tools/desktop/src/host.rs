@@ -353,7 +353,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn replay_config(run_dir: &Path, at_end: EndOfMaterial) -> ReplayConfig {
+pub(crate) fn replay_config(run_dir: &Path, at_end: EndOfMaterial) -> ReplayConfig {
     let mut config = ReplayConfig::new(run_dir.join(REPLAY_JOURNAL_NAME));
     config.at_end = at_end;
     config.build_revision = Some(BUILD_REVISION.to_owned());
@@ -407,7 +407,7 @@ fn session_of(app: &DesktopApp, generation: u64, plan: Option<VirtualDevicePlan>
 }
 
 /// Убирает экран и останавливает приложение; возвращает, что прошло не штатно.
-fn stop_app(app: DesktopApp) -> Vec<String> {
+pub(crate) fn stop_app(app: DesktopApp) -> Vec<String> {
     let mut problems = Vec::new();
     if app.control.is_screen_shown() {
         match app.control.withdraw_screen(SURFACE_RELEASE_TIMEOUT_ON_STOP) {

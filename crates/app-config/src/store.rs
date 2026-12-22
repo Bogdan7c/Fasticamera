@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use settings_contract::{
-    PersistenceState, RestoredShooting, SaveRefusal, SettingChange, SettingRejected, SettingsSnapshot, SettingsWarning,
-    ShootingMemory,
+    AppSettings, PersistenceState, RestoredShooting, SaveRefusal, SettingChange, SettingRejected, SettingsSnapshot,
+    SettingsWarning, ShootingMemory,
 };
 
 use crate::apply::{ApplyEffect, apply_change};
@@ -24,6 +24,7 @@ use crate::config::{ConfigError, LaunchPins, StoreConfig, StoreMode};
 use crate::document::{ImportMarkers, SettingsContent};
 use crate::file::{CorruptionReason, LOG_TARGET, ReadResult, SettingsFile};
 use crate::legacy::{LegacyWhiteSource, import_legacy_white};
+use crate::scene_settings::{SettingsDrift, SettingsJsonError, SettingsLeafChange, apply_settings_changes};
 use crate::schema::SchemaPlan;
 use crate::shooting::{RememberOutcome, ShootingStore};
 use crate::writer::{FlushResult, PersistenceOutcome, SaveRequest, SettingsWriter};
@@ -67,6 +68,17 @@ pub enum ChangeOutcome {
     AlreadyInState,
     /// Отвергнуто: состояние не тронуто.
     Rejected(SettingRejected),
+}
+
+/// Исход `apply_leaf_changes`.
+#[derive(Debug, Clone)]
+pub enum LeafChangeOutcome {
+    /// Приняты все листья: новый снимок и запись на диск.
+    Applied(Arc<SettingsSnapshot>),
+    /// Все значения уже такие: ничего не изменилось.
+    AlreadyInState,
+    /// Хотя бы один лист не лёг (неизвестный путь или значение): не изменено НИЧЕГО, названо что именно.
+    Rejected(Vec<SettingsDrift>),
 }
 
 /// Чем закончился `flush`.
@@ -261,6 +273,11 @@ impl SettingsStore {
             Ok(ApplyEffect::Unchanged) => return ChangeOutcome::AlreadyInState,
             Ok(ApplyEffect::Changed) => {}
         }
+        ChangeOutcome::Applied(self.publish(&mut state, settings))
+    }
+
+    /// Новое поколение настроек и запрос записи.
+    fn publish(&self, state: &mut State, settings: AppSettings) -> Arc<SettingsSnapshot> {
         // Выключенный тумблер «Сохранять …» забывает своё значение сразу (инвариант памяти съёмки).
         state.shooting.forget_unpreserved(&settings.preserve);
         let snapshot = Arc::new(SettingsSnapshot {
@@ -269,8 +286,27 @@ impl SettingsStore {
             ..(*state.snapshot).clone()
         });
         state.snapshot = Arc::clone(&snapshot);
-        self.queue_save(&mut state);
-        ChangeOutcome::Applied(snapshot)
+        self.queue_save(state);
+        snapshot
+    }
+
+    /// Меняет настройки по путям через точку (как в записи `settings_change` журнала): разбор тот же, что у файла
+    /// настроек. Всё или ничего — чтобы опечатка в пути не выглядела применённой правкой.
+    ///
+    /// # Errors
+    /// [`SettingsJsonError`]: настройки не переводятся в JSON и обратно.
+    pub fn apply_leaf_changes(&self, changes: &[SettingsLeafChange]) -> Result<LeafChangeOutcome, SettingsJsonError> {
+        let mut state = self.lock_state();
+        let application = apply_settings_changes(&state.snapshot.settings, changes)?;
+        if !application.drift.is_empty() {
+            return Ok(LeafChangeOutcome::Rejected(application.drift));
+        }
+        if application.settings == state.snapshot.settings {
+            return Ok(LeafChangeOutcome::AlreadyInState);
+        }
+        Ok(LeafChangeOutcome::Applied(
+            self.publish(&mut state, application.settings),
+        ))
     }
 
     /// Запоминает состояние съёмки по включённым тумблерам «Сохранять …». Поколение настроек не растёт:

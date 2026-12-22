@@ -86,7 +86,7 @@ impl VideoEncoderSurfaceTarget {
             image,
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
             vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-            vk::PipelineStageFlags2::NONE,
+            super::PRESENT_TRANSITION_DST_STAGE,
             vk::AccessFlags2::NONE,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             vk::ImageLayout::PRESENT_SRC_KHR,

@@ -27,6 +27,9 @@ pub enum VsyncMode {
     CompositorWithFallback,
     /// Только метроном: режим без окна, сигналов композитора нет вовсе.
     MetronomeOnly,
+    /// Тики даёт пошаговый водитель ([`super::StepTicks`]): своего потока у такта нет, иначе тик приходил бы не между
+    /// событиями сцены, а когда проснётся метроном.
+    SteppedByDriver,
 }
 
 /// Диагностика такта: сколько тиков дал каждый источник (накопительно за все подписки).
@@ -65,7 +68,7 @@ pub enum CompositorSignalOutcome {
     Published,
     /// Тик подавлен: предыдущий был ближе полупериода.
     SuppressedTooClose,
-    /// Режим «только метроном»: сигналы композитора не нужны.
+    /// Режим без окна (метроном или водитель): сигналы композитора не нужны.
     IgnoredInMetronomeMode,
 }
 
@@ -123,7 +126,7 @@ impl TickCore {
 
     /// Композитор сообщил «кадр показан» в момент `now`.
     pub(super) fn on_compositor_signal(&self, now: MonotonicNanos) -> CompositorSignalOutcome {
-        if self.mode == VsyncMode::MetronomeOnly {
+        if self.mode != VsyncMode::CompositorWithFallback {
             return CompositorSignalOutcome::IgnoredInMetronomeMode;
         }
         let now_nanos = now.as_nanos();
@@ -150,7 +153,7 @@ impl TickCore {
             .saturating_add(self.period_nanos);
         // В режиме с композитором — ещё и тишина дольше полутора периодов.
         let silence_due = match self.mode {
-            VsyncMode::MetronomeOnly => i64::MIN,
+            VsyncMode::MetronomeOnly | VsyncMode::SteppedByDriver => i64::MIN,
             VsyncMode::CompositorWithFallback => state
                 .last_compositor_signal
                 .unwrap_or(self.started)

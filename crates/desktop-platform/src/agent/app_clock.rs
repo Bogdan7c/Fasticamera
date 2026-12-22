@@ -6,10 +6,10 @@
 //!
 //! На стоящих часах (заморозка) жест невозможен: ожидание не висит, а кончается отказом [`ClockStands`].
 
-use std::thread;
 use std::time::{Duration, Instant};
 
 use shell_contract::time_source::TimeSource;
+use shell_contract::turns::{Wait, driven_by_steps};
 
 /// Сколько НАСТОЯЩЕГО времени часы приложения могут не двигаться, прежде чем ждать их признаётся бессмысленным.
 const STALL_LIMIT: Duration = Duration::from_millis(500);
@@ -27,6 +27,7 @@ pub struct ClockStands;
 pub(super) fn wait_until(time: &dyn TimeSource, deadline: Instant) -> Result<(), ClockStands> {
     let mut seen = time.instant();
     let mut moved_at = Instant::now();
+    let waiting = Wait::begin();
     loop {
         let now = time.instant();
         if now >= deadline {
@@ -35,11 +36,12 @@ pub(super) fn wait_until(time: &dyn TimeSource, deadline: Instant) -> Result<(),
         if now != seen {
             seen = now;
             moved_at = Instant::now();
-        } else if moved_at.elapsed() >= STALL_LIMIT {
+        } else if !driven_by_steps() && moved_at.elapsed() >= STALL_LIMIT {
+            // Под пошаговым водителем часы стоят между шагами всегда: это не заморозка, а чужой ход.
             return Err(ClockStands);
         }
         let real = time.real_wait(deadline.saturating_duration_since(now));
-        thread::sleep(real.clamp(SHORTEST_SLEEP, LONGEST_SLEEP));
+        waiting.pause(real.clamp(SHORTEST_SLEEP, LONGEST_SLEEP));
     }
 }
 

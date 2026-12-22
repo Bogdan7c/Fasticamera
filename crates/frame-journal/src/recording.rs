@@ -165,6 +165,8 @@ pub struct SceneJournalStart {
 pub(crate) enum RecordingSubject {
     Video(VideoInfo),
     Scene(SceneJournalId),
+    /// Прогон на ПК без видео (`sim-10`): ни видеофайла, ни номера сцены.
+    Run,
 }
 
 /// Старт записи любого вида в том виде, в котором его знают поток записи и заголовок: общие поля плюс предмет записи и

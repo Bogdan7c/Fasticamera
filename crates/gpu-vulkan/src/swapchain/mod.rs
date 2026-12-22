@@ -26,6 +26,8 @@ pub mod surface;
 pub mod target;
 
 mod fault_injection;
+#[cfg(not(target_os = "android"))]
+mod frame_readbacks;
 pub(crate) mod present_fences;
 pub mod present_sync;
 mod resources;
@@ -43,6 +45,8 @@ pub use self::frame::{
     AcquireOutcome, AcquireWaitSplit, DisplayFrame, PendingPresentRelease, PresentCpuSplit, PresentOutcome,
     PresentRelease, PresentRequest, PresentTiming,
 };
+#[cfg(not(target_os = "android"))]
+pub use self::frame_readbacks::FrameReadback;
 pub use self::policy::{PlanOutcome, SurfaceSupport, SwapchainImageUse, SwapchainPlan};
 pub use self::present_sync::{PresentSync, SubmitProgress, SyncedPresent};
 #[cfg(not(target_os = "android"))]

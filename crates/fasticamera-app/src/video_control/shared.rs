@@ -17,6 +17,7 @@ use camera_screen::{
     VideoCommandWatermark, VideoFacts, VideoFactsSnapshot, VideoRecorderEvent, VideoRecorderUpdate, VideoRecordingKind,
     VideoScreenIntent, VideoSnapshotSequence, VideoSubmitRejection,
 };
+use shell_contract::turns::{self, Wait};
 use video_contract::RecordingState;
 
 use super::config::AppPresence;
@@ -88,6 +89,24 @@ pub enum PreviewHold {
     Released,
     /// Взвод есть или исполняется: камеру отпускать рано.
     Held,
+}
+
+/// Сколько рабочему потоку спать без событий.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct WorkSleep {
+    /// Через сколько ближайший срок по часам приложения (им меряется ожидание в пошаговом режиме).
+    pub(super) until_due: Duration,
+    /// Сколько спать по настоящим часам до перепроверки (живой режим).
+    pub(super) real: Duration,
+}
+
+impl WorkSleep {
+    /// Только забрать накопленное, не засыпая.
+    #[cfg(test)]
+    pub(super) const NONE: Self = Self {
+        until_due: Duration::ZERO,
+        real: Duration::ZERO,
+    };
 }
 
 /// Общее состояние службы.
@@ -252,6 +271,16 @@ impl ControlShared {
         }
     }
 
+    /// Взведено ли превью прямо сейчас и никакая команда взвода не ждёт и не исполняется. Это не [`Self::preview_hold`]:
+    /// тот «держит камеру» уже по одной заявке, а заявка может кончиться отказом.
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn is_preview_settled_armed(&self) -> bool {
+        let state = self.lock();
+        state.worker_holds_preview
+            && !state.executing_arming_command
+            && !state.commands.iter().any(|queued| may_arm_camera(&queued.intent))
+    }
+
     // ---- Сторона рабочего потока ------------------------------------------------------------------------------
 
     /// Рабочий поток закончил итерацию и публикует, держит ли он взвод. Команды, ещё стоящие в очереди, держат
@@ -262,18 +291,29 @@ impl ControlShared {
         state.executing_arming_command = false;
     }
 
-    /// Ждёт работы не дольше `timeout` и забирает всё накопленное разом.
-    pub(super) fn wait_for_work(&self, seen: &mut SeenGenerations, timeout: Duration) -> WorkerInbox {
+    /// Ждёт работы не дольше `sleep` и забирает всё накопленное разом.
+    pub(super) fn wait_for_work(&self, seen: &mut SeenGenerations, sleep: WorkSleep) -> WorkerInbox {
         let mut state = self.lock();
         let has_work = |state: &ControlState, seen: &SeenGenerations| {
             !state.commands.is_empty() || state.shutdown_requested || state.context_generation != seen.context
         };
         if !has_work(&state, seen) {
-            state = self
-                .wake
-                .wait_timeout_while(state, timeout, |state| !has_work(state, seen))
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            state = if turns::driven_by_steps() {
+                // Срок считается по часам водителя. Ход отдаётся хотя бы раз даже при нулевом сроке: не наступивший
+                // на стоящих часах срок не должен держать очередь.
+                let wait = Wait::begin_limited(sleep.until_due);
+                loop {
+                    state = wait.sleep(&self.state, &self.wake, state);
+                    if has_work(&state, seen) || wait.expired() {
+                        break state;
+                    }
+                }
+            } else {
+                self.wake
+                    .wait_timeout_while(state, sleep.real, |state| !has_work(state, seen))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            };
         }
         let context_change = (state.context_generation != seen.context).then(|| state.context.clone());
         seen.context = state.context_generation;

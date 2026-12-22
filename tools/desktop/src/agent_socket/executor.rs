@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::protocol::{
     JournalSummary, Reply, ScreenOutcome, ScreenSide, TransportCommand, WindowSizeRequest, parse_transport_line,
 };
+use super::server::LineHandler;
 use super::snapshots::SnapshotStore;
 use crate::host::{AppHost, Session};
 use crate::simulator::library::scan_scenes;
@@ -117,7 +118,7 @@ impl CommandExecutor {
     }
 
     /// Исполняет одну строку и возвращает ответ. Ошибки не теряются: любая становится `Reply::Failure` с причиной.
-    pub fn run_line(&self, line: &str) -> Reply {
+    fn execute_line(&self, line: &str) -> Reply {
         let transport = match parse_transport_line(line) {
             Ok(transport) => transport,
             Err(error) => return Reply::failure(error.to_string()),
@@ -155,21 +156,7 @@ impl CommandExecutor {
             return Reply::failure("идёт смена сцены: приложение перезапускается, повторите чуть позже");
         };
         match agent_session(&session).execute(command) {
-            Ok(AgentReply::Done) => Reply::Done,
-            Ok(AgentReply::Snapshot(image)) => match self.snapshots.save(&image, snapshot_path) {
-                Ok(saved) => Reply::Snapshot {
-                    path: saved.path,
-                    width: saved.width,
-                    height: saved.height,
-                },
-                Err(error) => Reply::failure(error.to_string()),
-            },
-            Ok(AgentReply::Journal(snapshot)) => Reply::Journal(JournalSummary::from(&snapshot)),
-            Ok(AgentReply::Report(report)) => Reply::Report(report),
-            Ok(AgentReply::Quit) => {
-                self.quit.request();
-                Reply::Done
-            }
+            Ok(reply) => reply_line(reply, &self.snapshots, snapshot_path, &self.quit),
             Err(error) => Reply::failure(self.explain(&error.to_string())),
         }
     }
@@ -207,6 +194,38 @@ impl CommandExecutor {
         match self.host.gpu_failure() {
             Some(failure) => format!("{reason}; видеокарта не поднялась: {failure}"),
             None => reason.to_owned(),
+        }
+    }
+}
+
+impl LineHandler for CommandExecutor {
+    fn run_line(&self, line: &str) -> Reply {
+        self.execute_line(line)
+    }
+}
+
+/// Ответ приложения на языке сокета: снимок пишется файлом, `quit` поднимает сигнал.
+pub fn reply_line(
+    reply: AgentReply,
+    snapshots: &SnapshotStore,
+    snapshot_path: Option<PathBuf>,
+    quit: &QuitSignal,
+) -> Reply {
+    match reply {
+        AgentReply::Done => Reply::Done,
+        AgentReply::Snapshot(image) => match snapshots.save(&image, snapshot_path) {
+            Ok(saved) => Reply::Snapshot {
+                path: saved.path,
+                width: saved.width,
+                height: saved.height,
+            },
+            Err(error) => Reply::failure(error.to_string()),
+        },
+        AgentReply::Journal(snapshot) => Reply::Journal(JournalSummary::from(&snapshot)),
+        AgentReply::Report(report) => Reply::Report(report),
+        AgentReply::Quit => {
+            quit.request();
+            Reply::Done
         }
     }
 }

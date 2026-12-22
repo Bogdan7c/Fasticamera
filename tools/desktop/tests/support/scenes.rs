@@ -22,6 +22,8 @@ pub const LAYOUT: SyntheticFrameLayout = SyntheticFrameLayout {
 pub struct SceneSpec {
     pub acts: Vec<SyntheticAct>,
     pub appearance: SyntheticAppearance,
+    /// Текст журнала сцены (записанные действия человека); `None` — заглушка без входов.
+    pub journal: Option<String>,
 }
 
 impl SceneSpec {
@@ -35,6 +37,7 @@ impl SceneSpec {
         Self {
             acts,
             appearance: SyntheticAppearance::RECOGNIZABLE,
+            journal: None,
         }
     }
 }
@@ -64,6 +67,7 @@ pub fn write_scene_from(directory: &Path, name: &str, spec: SceneSpec) -> Synthe
             ConfigPart::LaunchConfig,
             r#"{"device":{"make":"OnePlus","model":"CPH2447"}}"#.to_owned(),
         )],
+        journal: spec.journal,
     };
     write_synthetic_scene_with_inputs(directory, &plan, &inputs).expect("сцена пишется")
 }
@@ -84,7 +88,7 @@ fn description(facing: u8, focal_mm: f32, (width, height): (i32, i32)) -> Vec<u8
     push(
         tags::AVAILABLE_CAPABILITIES,
         EntryType::Byte,
-        vec![tags::CAPABILITY_RAW],
+        vec![tags::CAPABILITY_RAW, tags::CAPABILITY_MANUAL_SENSOR],
     );
     push(tags::PIXEL_ARRAY_SIZE, EntryType::Int32, ints(&[width, height]));
     push(tags::ACTIVE_ARRAY_SIZE, EntryType::Int32, ints(&[0, 0, width, height]));
@@ -105,6 +109,14 @@ fn description(facing: u8, focal_mm: f32, (width, height): (i32, i32)) -> Vec<u8
         EntryType::Int64,
         longs(&[i64::from(raw10), i64::from(width), i64::from(height), 16_666_667]),
     );
+    // Ручной сенсор: без него движок отвергает поправку экспозиции и точку замера.
+    push(tags::SENSITIVITY_RANGE, EntryType::Int32, ints(&[100, 6400]));
+    push(
+        tags::EXPOSURE_TIME_RANGE,
+        EntryType::Int64,
+        longs(&[10_000, 1_000_000_000]),
+    );
+    push(tags::MAX_FRAME_DURATION, EntryType::Int64, longs(&[1_000_000_000]));
     push(tags::COLOR_FILTER_ARRANGEMENT, EntryType::Byte, vec![tags::CFA_RGGB]);
     push(tags::BLACK_LEVEL_PATTERN, EntryType::Int32, ints(&[64; 4]));
     push(tags::WHITE_LEVEL, EntryType::Int32, ints(&[1023]));

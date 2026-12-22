@@ -33,11 +33,14 @@ use std::time::{Duration, Instant};
 use frame_journal::{JournalSink, PowerAtStart};
 use shell_contract::power::{BatteryState, BatteryStateSource};
 use shell_contract::thermal::ThermalReading;
+use shell_contract::turns;
 
 use super::environment_mapping::power_at_start_of;
 use super::environment_worker::{Job, WorkerContext, run_worker};
 
 const LOG_TARGET: &str = "fasticamera::flight_recorder";
+/// Страховка от зависшего потока чтения в пошаговом режиме.
+const STEPPED_FLUSH_WAIT: Duration = Duration::from_secs(30);
 const THREAD_NAME: &str = "fasticamera-journal-power";
 
 /// Настройки выборки. Собираются из конфига запуска (`flight_recorder.environment`, см. [`super::launch_environment`])
@@ -117,7 +120,8 @@ impl SamplerState {
     /// Состояние из кэша, если оно не старше `max_age`.
     pub(super) fn fresh_battery(&self, max_age: Duration) -> Option<BatteryState> {
         let cached = (*self.lock_cache())?;
-        (cached.read_at.elapsed() <= max_age).then_some(cached.state)
+        // Настоящее время в пошаговом режиме ничего не решает: прочитанное остаётся свежим.
+        (turns::driven_by_steps() || cached.read_at.elapsed() <= max_age).then_some(cached.state)
     }
 
     pub(super) fn count_emitted_sample(&self) {
@@ -221,6 +225,12 @@ impl EnvironmentSampler {
             return;
         };
         match attached.jobs.try_send(Job::Sample(*reading)) {
+            // Пошаговый режим: запись питания должна лечь в журнал на этом ходу, а не когда успеет поток чтения.
+            Ok(()) if turns::driven_by_steps() => {
+                if !self.flush(STEPPED_FLUSH_WAIT) {
+                    self.note_dropped("поток чтения батареи не обработал показание за срок");
+                }
+            }
             Ok(()) => {}
             Err(TrySendError::Full(_)) => self.note_dropped("ящик показаний полон: поток чтения батареи не успевает"),
             Err(TrySendError::Disconnected(_)) => self.note_dropped("поток чтения батареи остановился"),

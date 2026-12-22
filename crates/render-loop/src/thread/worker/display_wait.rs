@@ -4,8 +4,13 @@
 //! ожидания следующего такта), а пока GPU работает над шагом или отложенным показом, он просыпается коротким
 //! опросом, чтобы отдать кадр кодеру сразу после готовности GPU. Экран идёт своим тактом: тик запускает кадр экрана,
 //! но видео его не ждёт и не опаздывает из-за него дольше длины самого кадра экрана.
+//!
+//! Предел всего ожидания — [`Wait`]: в пошаговом режиме он идёт по часам водителя. Перед каждым сном поток ведомого
+//! водителем прогона отдаёт все ответы видеокарты (`step_answers.rs`).
 
 use std::time::Instant;
+
+use shell_contract::turns::Wait;
 
 use super::super::frame_clock::{FrameClock, FrameWait};
 use super::super::status::FaultKind;
@@ -38,12 +43,12 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
 
     /// Ждёт тик не дольше `vsync_wait_timeout`, обрабатывая видео на каждом пробуждении, и рисует кадр экрана.
     pub(super) fn present_next_frame(&mut self, workload: VideoWorkload) -> DisplayWait {
-        let wait_started = Instant::now();
-        let full_limit = self.config.vsync_wait_timeout();
+        let full_wait = Wait::begin_limited(self.config.vsync_wait_timeout());
         loop {
             // Видео — до сна и после каждого пробуждения: приход кадра или готовность GPU обрабатываются сразу.
             self.drive_video_steps(workload, LoopStage::VideoSteps);
-            let remaining = full_limit.saturating_sub(wait_started.elapsed());
+            self.settle_answers_before_sleep();
+            let remaining = full_wait.remaining().unwrap_or_default();
             if remaining.is_zero() {
                 self.loop_timing.note_vsync_wait_timeout();
                 return DisplayWait::NoFrame;

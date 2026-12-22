@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::time_source::{SystemTimeSource, TimeSource};
+use shell_contract::turns;
 
 use super::LOG_TARGET;
 use crate::backend::{FrameLatchPlan, LatchWaitResult};
@@ -18,7 +19,9 @@ pub(super) fn wait_for_latch(
     camera_polled_on_tick: bool,
     time: &dyn TimeSource,
 ) -> LatchWaitResult {
-    if plan.mode != LateLatchMode::BeforeCameraPoll || !camera_polled_on_tick {
+    // Пошаговый режим (`sim-10`): часы стоят, кадр камеры подаёт водитель и ждёт ответа — ждать «свежее» нечего, а
+    // предел сна по настоящим часам сделал бы итог зависимым от загрузки ПК.
+    if plan.mode != LateLatchMode::BeforeCameraPoll || !camera_polled_on_tick || turns::driven_by_steps() {
         return LatchWaitResult::NotRequested;
     }
     match plan.wait_until_latch(time) {

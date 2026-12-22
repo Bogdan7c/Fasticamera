@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::executor::CommandExecutor;
 use super::protocol::Reply;
 
 /// Наибольшая длина строки команды, байт. Самая длинная осмысленная — `snapshot` с длинным путём или
@@ -47,6 +46,12 @@ pub enum ServerError {
     },
 }
 
+/// Кто исполняет строки сокета: живое приложение или пошаговый сеанс.
+pub trait LineHandler: Send + Sync {
+    /// Исполняет одну строку. Отказ — тоже ответ ([`Reply::Failure`]).
+    fn run_line(&self, line: &str) -> Reply;
+}
+
 /// Запущенный сервер сокета.
 #[derive(Debug)]
 pub struct AgentServer {
@@ -57,7 +62,7 @@ pub struct AgentServer {
 
 impl AgentServer {
     /// Создаёт сокет по пути `socket_path` и начинает принимать соединения.
-    pub fn start(socket_path: PathBuf, executor: Arc<CommandExecutor>) -> Result<Self, ServerError> {
+    pub fn start(socket_path: PathBuf, executor: Arc<dyn LineHandler>) -> Result<Self, ServerError> {
         check_socket_path_length(&socket_path)?;
         let listener = UnixListener::bind(&socket_path).map_err(|source| ServerError::Bind {
             path: socket_path.clone(),
@@ -117,7 +122,7 @@ pub fn check_socket_path_length(socket_path: &Path) -> Result<(), ServerError> {
     Ok(())
 }
 
-fn accept_loop(listener: &UnixListener, executor: &Arc<CommandExecutor>, shutdown: &AtomicBool) {
+fn accept_loop(listener: &UnixListener, executor: &Arc<dyn LineHandler>, shutdown: &AtomicBool) {
     for incoming in listener.incoming() {
         if shutdown.load(Ordering::SeqCst) {
             return;
@@ -127,7 +132,7 @@ fn accept_loop(listener: &UnixListener, executor: &Arc<CommandExecutor>, shutdow
                 let executor = Arc::clone(executor);
                 let spawned = std::thread::Builder::new()
                     .name("agent-socket-client".to_owned())
-                    .spawn(move || serve_connection(stream, &executor));
+                    .spawn(move || serve_connection(stream, executor.as_ref()));
                 if let Err(error) = spawned {
                     tracing::error!(%error, "поток соединения агента не создан");
                 }
@@ -141,7 +146,7 @@ fn accept_loop(listener: &UnixListener, executor: &Arc<CommandExecutor>, shutdow
 }
 
 /// Читает строки соединения и отвечает на каждую одной строкой JSON, пока клиент не закроет соединение.
-fn serve_connection(stream: UnixStream, executor: &CommandExecutor) {
+fn serve_connection(stream: UnixStream, executor: &dyn LineHandler) {
     let mut writer = match stream.try_clone() {
         Ok(writer) => writer,
         Err(error) => {

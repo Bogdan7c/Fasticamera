@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::turns;
+
 /// Номер surface по порядку появления (с 1). Отличает новую surface от старой, если события
 /// о них пришли вперемешку: квитанция и размеры всегда относятся к конкретному номеру.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -181,7 +183,7 @@ pub struct SurfaceReleaseWaiter {
 impl SurfaceReleaseWaiter {
     /// Ждёт подтверждения не дольше `timeout`.
     pub fn wait(self, timeout: Duration) -> SurfaceReleaseOutcome {
-        match self.receiver.recv_timeout(timeout) {
+        match turns::recv_timeout(&self.receiver, timeout) {
             Ok(ReleaseSignal::Confirmed) => SurfaceReleaseOutcome::Confirmed,
             // Disconnected возможен, только если квитанцию забыли (mem::forget): Drop не сработал.
             Ok(ReleaseSignal::Dropped) | Err(RecvTimeoutError::Disconnected) => {

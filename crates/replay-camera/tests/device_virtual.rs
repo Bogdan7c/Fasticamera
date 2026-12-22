@@ -100,6 +100,7 @@ fn write_scene(directory: &Path, name: &str, descriptions: Vec<(&'static str, Ve
             ConfigPart::LaunchConfig,
             r#"{"device":{"make":"OnePlus","model":"CPH2447"}}"#.to_owned(),
         )],
+        journal: None,
     };
     write_synthetic_scene_with_inputs(directory, &plan, &inputs).expect("сцена пишется");
 }

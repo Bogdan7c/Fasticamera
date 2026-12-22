@@ -8,7 +8,7 @@ use camera_screen::VideoCommandWatermark;
 
 use super::config::VideoControlTiming;
 use super::driver::VideoRecorderDriver;
-use super::shared::{ControlShared, RecordingAtPanic, SeenGenerations};
+use super::shared::{ControlShared, RecordingAtPanic, SeenGenerations, WorkSleep};
 use super::shutdown_policy::refusal_during_shutdown;
 
 const LOG_TARGET: &str = "fasticamera::video_control";
@@ -41,7 +41,11 @@ fn control_loop(shared: &ControlShared, driver: &mut VideoRecorderDriver, timing
         // Сроки посчитаны по часам приложения, а спит поток по настоящим: порт говорит, сколько спать до
         // перепроверки. Раннее пробуждение срок не «истекает» — каждая итерация сверяется с часами заново.
         let until_due = driver.next_wake_in(driver.now(), timing.recording_poll);
-        let inbox = shared.wait_for_work(&mut seen, driver.real_wait(until_due));
+        let sleep = WorkSleep {
+            until_due,
+            real: driver.real_wait(until_due),
+        };
+        let inbox = shared.wait_for_work(&mut seen, sleep);
         if let Some(context) = inbox.context_change {
             driver.apply_context(context);
         }

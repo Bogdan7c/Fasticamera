@@ -88,7 +88,7 @@ impl Stage {
         memory: Arc<dyn FrameMemory>,
         events: BackendEventSink,
     ) -> std::io::Result<Self> {
-        let readers = Readers::spawn(config.reader_threads)?;
+        let readers = Readers::spawn(config.reader_threads, config.read_delay)?;
         let reaper = Reaper::spawn(config.wait_step, config.fence_drain_timeout)?;
         Ok(Self {
             config,

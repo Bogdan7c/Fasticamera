@@ -135,6 +135,8 @@ impl CameraSession {
             armed.steps.abandon(slot);
             return false;
         }
+        #[cfg(not(target_os = "android"))]
+        encoder.record_frame_sum_copies(command_buffer, &pending);
         let mut submission = QueueSubmission::new();
         for frame in &pending {
             submission = submission

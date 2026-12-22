@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use desktop_platform::app::display::DesktopSurfaceKind;
 use desktop_platform::app::launch::DesktopLaunchOptions;
+use desktop_platform::stubs::video_recorder::FreeSpace;
 use desktop_platform::vsync::RefreshRate;
 
 use crate::agent_socket::client::SOCKET_FILE_NAME;
@@ -99,6 +100,8 @@ impl ToolRuntime {
                     surface: settings.surface,
                     refresh_rate: settings.refresh_rate,
                     source: None,
+                    frame_sums: None,
+                    free_space: FreeSpace::OfTheDisk,
                 },
                 scenes_root,
                 repeat: args.simulator.repeat,

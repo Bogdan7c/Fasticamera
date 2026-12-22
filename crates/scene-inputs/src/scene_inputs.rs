@@ -4,8 +4,10 @@
 //! формата не отдаётся: через него достаются опись памяти алгоритмов, счётчики рекордера и путь к журналу, то есть всё,
 //! что порт считает сам или проверяет только на приёмке. Здесь собраны методы, которые отдают лишь входы.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
+use frame_journal::input_reader::JournalInput;
 use raw_series::scene::{
     AudioLines, CameraDescriptionText, ConfigPart, ConfigText, FrameQuery, SceneAudio, SceneCompletion, SceneFrame,
     SceneReadError, SceneReader, SceneSensor, SceneStream, SceneTimeline, SceneWarning, SensorKind, SensorLines,
@@ -87,6 +89,26 @@ impl SceneInputs {
     /// Что читатель отбросил или заметил, не отказываясь открыть сцену (оборванный хвост, пропавший файл датчика).
     pub fn warnings(&self) -> &[SceneWarning] {
         self.reader.warnings()
+    }
+
+    /// Отметки доставки гироскопа: метка сенсора кадра → метка последнего отсчёта, который телефон видел на этом кадре
+    /// (запись-вход `sensor_delivery`, E143). Потребителей на кадре двое (стабилизатор и шумодав) — берётся поздняя
+    /// отметка. Пусто — журнала со входами нет или потребители гироскоп не читали; кадра без отметки в таблице нет.
+    pub fn gyro_delivery_marks(&self) -> BTreeMap<i64, i64> {
+        let mut marks = BTreeMap::new();
+        let JournalInputsState::Available(inputs) = &self.journal else {
+            return marks;
+        };
+        for line in &inputs.lines {
+            let JournalInput::SensorDelivery(delivery) = &line.input else {
+                continue;
+            };
+            if let Some(until_ns) = delivery.gyro_until_ns {
+                let mark = marks.entry(delivery.sensor_ns).or_insert(until_ns);
+                *mark = until_ns.max(*mark);
+            }
+        }
+        marks
     }
 
     /// Входы журнала вместе с их местом среди кадров сцены, по возрастанию сквозного номера.

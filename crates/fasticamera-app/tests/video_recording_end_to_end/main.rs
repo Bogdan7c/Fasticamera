@@ -51,6 +51,8 @@ mod scene_stream_arming;
 )]
 mod screen_stand;
 mod service_lifecycle;
+#[cfg(not(target_os = "android"))]
+mod stepped_service;
 mod still_during_recording;
 mod storage_fakes;
 mod storage_usb_otg;

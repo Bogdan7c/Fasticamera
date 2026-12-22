@@ -36,6 +36,7 @@ pub(super) fn subscribe(context: Arc<Context>) -> Result<OrientationSubscription
     let counter = Arc::clone(&samples_seen);
     let tick = context.config.sensor_tick;
     let timeline = context.timeline.clone();
+    let worker_context = Arc::clone(&context);
     let pump = SensorPump::new(move || {
         // Пока событие некому отдать, отсчёты не тратим: иначе первая ориентация пропала бы.
         let Some(listener) = context.listener() else { return };
@@ -53,7 +54,7 @@ pub(super) fn subscribe(context: Arc<Context>) -> Result<OrientationSubscription
                 listener.deliver(SourceEvent::Orientation(orientation));
             }
         };
-        let now = context.time.boottime_ns();
+        let now = context.sensor_now();
         if matches!(leg.kind, LegKind::Still { .. }) {
             // Неподвижный телефон: акселерометр показывает то же, что в стоящий момент сцены.
             let (Some(held), Some(period_ns)) = (value_at(track, leg.scene_start_ns), typical_period_ns(track)) else {
@@ -70,7 +71,12 @@ pub(super) fn subscribe(context: Arc<Context>) -> Result<OrientationSubscription
         }
     });
     timeline.attach_pump(&pump);
-    let worker =
-        Worker::spawn("sim-orientation", tick, move || pump.run()).map_err(|error| failure(error.to_string()))?;
+    let tick_pump = move || {
+        // Под водителем отсчёты уходят только по его заказу.
+        if !worker_context.is_driven() {
+            pump.run();
+        }
+    };
+    let worker = Worker::spawn("sim-orientation", tick, tick_pump).map_err(|error| failure(error.to_string()))?;
     Ok(OrientationSubscription::new(samples_seen, Box::new(worker)))
 }

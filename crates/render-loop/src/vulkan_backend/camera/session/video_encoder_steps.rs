@@ -2,7 +2,6 @@
 //! отключение кодера после стопа. Заполнитель переворота — в `video_filler_steps.rs`.
 
 use super::super::pipelines::video_chain::pictures::FullPictureAge;
-use std::time::Instant;
 
 use shell_contract::clock::MonotonicNanos;
 
@@ -16,6 +15,7 @@ use super::super::video_path::step_ring::{STEP_DRAIN_TIMEOUT, StepSlot};
 use super::super::video_path::teardown::{QuiesceOutcome, StepQuiesce};
 use super::CameraSession;
 use super::video_steps::StepFrame;
+use crate::step_mode::decision_instant;
 use crate::viewfinder::VideoPathPhase;
 
 impl CameraSession {
@@ -158,12 +158,12 @@ impl CameraSession {
             if !(encoder.feed().is_finished() || timed_out || failed_while_stopping) {
                 return;
             }
-            armed.encoder_close = Some(StepQuiesce::begin(Instant::now()));
+            armed.encoder_close = Some(StepQuiesce::begin(decision_instant(&self.time)));
         }
         let Some(quiesce) = armed.encoder_close else {
             return;
         };
-        let steps_idle = match quiesce.poll(armed.steps.is_idle(), Instant::now(), STEP_DRAIN_TIMEOUT) {
+        let steps_idle = match quiesce.poll(armed.steps.is_idle(), decision_instant(&self.time), STEP_DRAIN_TIMEOUT) {
             QuiesceOutcome::Waiting => return,
             QuiesceOutcome::Idle => true,
             QuiesceOutcome::TimedOut => false,

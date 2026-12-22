@@ -23,6 +23,7 @@
 //! * [`sensor_ring`] — кольцо отсчётов датчика с курсорами читателей и явным отчётом о потере (сцена RAW);
 //! * [`raw_sensor`] — датчики сцены: акселерометр 400 Гц, необработанные гироскоп и акселерометр, датчики
 //!   производителя, описание датчика из платформы, трейт `SceneSensorSource`;
+//! * [`turns`] — как поток ждёт: по-настоящему или по очереди ходов пошагового водителя (ПК);
 //! * [`vsync`] — тики vsync и линии кадра платформы (пейсинг рендера);
 //! * [`diagnostics`] — счётчики шва для smoke-проверок;
 //! * [`sync_fence`] — владение sync_fd: fence ожидания перед GPU и fence освобождения после GPU;
@@ -51,6 +52,8 @@ pub mod raw_sensor;
 pub mod saf_storage;
 pub mod safe_area;
 pub mod sensor_ring;
+#[cfg(all(test, not(target_os = "android")))]
+mod stepped_waits_tests;
 pub mod still_media;
 pub mod surface;
 pub mod sync_fence;
@@ -60,6 +63,7 @@ pub mod thermal;
 pub mod thermal_policy;
 pub mod time_source;
 pub mod touch;
+pub mod turns;
 pub mod video_probe;
 pub mod video_recorder;
 pub mod vsync;

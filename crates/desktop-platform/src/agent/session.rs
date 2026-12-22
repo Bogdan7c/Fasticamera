@@ -13,6 +13,7 @@ use gpu_vulkan::swapchain::ScreenImage;
 use serde_json::{Value, json};
 use shell_contract::orientation::DeviceOrientation;
 use shell_contract::touch::SurfacePoint;
+use shell_contract::turns::Wait;
 
 use super::app_clock::{ClockStands, ensure_running, wait_until};
 use super::command::AgentCommand;
@@ -129,7 +130,11 @@ impl AgentSession {
             }
             AgentCommand::Journal => Ok(AgentReply::Journal(self.journal.snapshot())),
             AgentCommand::Wait(duration) => {
-                std::thread::sleep(*duration);
+                // Живое приложение ждут по настоящим часам, пошаговое — по часам водителя.
+                let waiting = Wait::begin_limited(*duration);
+                while !waiting.expired() {
+                    waiting.pause(*duration);
+                }
                 Ok(AgentReply::Done)
             }
             AgentCommand::Notices => self.notices(),

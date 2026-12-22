@@ -27,6 +27,7 @@ use crate::status::AppPresence;
 use crate::three_a_wiring::ThreeAWiring;
 use frame_journal::JournalSink;
 use shell_contract::time_source::{SharedTimeSource, SystemTimeSource, TimeSource};
+use shell_contract::turns;
 
 const LOG_TARGET: &str = "fasticamera::camera::runtime";
 
@@ -120,7 +121,8 @@ impl CameraRuntime {
     ///
     /// Это продуктовый вход, поэтому `time` обязателен: по этим часам идут все сроки движка (восстановление,
     /// фокус, серия, вспышка, белое, тёплая камера). Остальные `spawn_*` подставляют настоящие часы. Ожидания
-    /// самих потоков ([`CameraRuntime::shutdown`], [`CameraHandle::wait_until_status`]) всегда настоящие.
+    /// самих потоков ([`CameraRuntime::shutdown`], [`CameraHandle::wait_until_status`]) настоящие; в пошаговом
+    /// режиме их пределы идут по часам водителя ([`shell_contract::turns`]).
     pub fn spawn_with_journal(
         config: CameraEngineConfig,
         presence: AppPresence,
@@ -171,10 +173,9 @@ impl CameraRuntime {
             output: Arc::clone(&output),
             finished_signal,
         };
-        let join = thread::Builder::new()
-            .name(CAMERA_THREAD_NAME.to_owned())
-            .spawn(move || worker.run())
-            .map_err(RuntimeSpawnError::ThreadSpawn)?;
+        // Участник очереди ходов: в пошаговом режиме движок работает только тогда, когда ему дал ход водитель.
+        let builder = thread::Builder::new().name(CAMERA_THREAD_NAME.to_owned());
+        let join = turns::spawn(builder, move || worker.run()).map_err(RuntimeSpawnError::ThreadSpawn)?;
         let handle = CameraHandle::new(Arc::clone(&inbox), output);
         Ok((
             CameraRuntime {
@@ -197,13 +198,13 @@ impl CameraRuntime {
             return ShutdownReport::Stopped;
         };
         self.inbox.request_stop();
-        match self.finished.recv_timeout(timeout) {
+        match turns::recv_timeout(&self.finished, timeout) {
             Err(RecvTimeoutError::Timeout) => {
                 tracing::error!(target: LOG_TARGET, ?timeout, "поток камеры не остановился вовремя, отпускаем его");
                 ShutdownReport::TimedOut
             }
             // Сообщений поток не шлёт: `Disconnected` и есть «вышел».
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => match join.join() {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => match turns::join(join) {
                 Ok(()) => ShutdownReport::Stopped,
                 Err(_) => {
                     tracing::error!(target: LOG_TARGET, "поток камеры завершился паникой мимо перехвата");
@@ -425,3 +426,7 @@ mod journal_tests;
 #[cfg(test)]
 #[path = "runtime_time_tests.rs"]
 mod time_tests;
+
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "runtime_steps_tests.rs"]
+mod steps_tests;

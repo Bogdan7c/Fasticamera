@@ -60,6 +60,10 @@ impl CameraSession {
             Ok(GpuPresentOutcome::NeedsRecreate) | Err(_) => return,
         };
         let shown = self.camera_frame_in_picture(pipelines, content, recorded, composed);
+        #[cfg(not(target_os = "android"))]
+        {
+            self.screen_shown_sequence = shown.map(|frame| frame.seq);
+        }
         self.viewfinder.journal_mut().note_tick_presented(presented, shown);
     }
 

@@ -83,6 +83,23 @@ pub trait VideoProbeSinkBackend: Send {
             what: "приёмник видеокодера не умеет рисовать карточку PiP поверх прямой записи".to_owned(),
         })
     }
+    /// Суммы кадров (только ПК, `sim-10`): дописывает в буфер шага копию картинки `acquired` — после всего, что в неё
+    /// пишет. Приёмник без настоящей поверхности или без включённых сумм не делает ничего.
+    #[cfg(not(target_os = "android"))]
+    fn record_frame_sum_copy(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+    ) -> Result<(), GpuError> {
+        let _ = (command_buffer, acquired);
+        Ok(())
+    }
+    /// Суммы кадров (только ПК): GPU закончил шаг, кадр отдаётся кодеру — считает сумму записанной копии и отдаёт её
+    /// приёмнику сумм. `sequence` — номер кадра камеры (`None` у заполнителя).
+    #[cfg(not(target_os = "android"))]
+    fn report_frame_sum(&mut self, acquired: AcquiredEncoderImage, sequence: Option<u64>, pts_ns: i64) {
+        let _ = (acquired, sequence, pts_ns);
+    }
     /// Полоса `lane` свободна (сабмит, который её использовал, завершён).
     fn collect_slot(&mut self, lane: usize) -> Result<(), GpuError>;
     fn queue_present(

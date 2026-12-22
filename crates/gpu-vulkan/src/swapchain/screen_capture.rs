@@ -23,11 +23,9 @@ use super::policy::SwapchainPlan;
 use crate::context::GpuContext;
 use crate::error::GpuError;
 use crate::frame_ring::SlotIndex;
-use crate::host_buffer::{HostBuffer, HostBufferUsage};
+use crate::host_buffer::HostBuffer;
+use crate::image_readback::{ImageBeforeCopy, image_byte_length, receiving_buffer, record_image_to_host_copy};
 use crate::test_pattern::SurfaceTransform;
-
-/// Байт на пиксель у всех форматов, которые выбирает политика swapchain (8:8:8:8 и 10:10:10:2).
-const BYTES_PER_PIXEL: u64 = 4;
 
 /// Снимок экрана: картинка показанного кадра в RGBA8 (закодированные значения, как ушли на экран).
 #[derive(Clone, PartialEq, Eq)]
@@ -169,18 +167,26 @@ impl ScreenCapture {
             super::frame::LayoutTransition::ColorAttachmentToPresent.record(device, command_buffer, image);
             return Ok(());
         }
-        let needed = u64::from(plan.extent.width) * u64::from(plan.extent.height) * BYTES_PER_PIXEL;
-        let buffer = match self.receiving_buffer(context, needed) {
+        // Прежний буфер свободен: копия в него прочитана (`recorded` пуст — иначе снимок не взводится).
+        let buffer = match receiving_buffer(&mut self.buffer, context, image_byte_length(plan.extent)) {
             Ok(buffer) => buffer,
             Err(error) => {
                 // Кадр важнее снимка: показываем как обычно, снимок снимаем с взвода, причину отдаём ждущим.
+                let error = ScreenCaptureError::from(error);
                 super::frame::LayoutTransition::ColorAttachmentToPresent.record(device, command_buffer, image);
                 self.armed = false;
                 self.failure = Some(error.clone());
                 return Err(error);
             }
         };
-        record_copy_then_present(device, command_buffer, image, buffer.buffer_handle(), plan.extent);
+        record_image_to_host_copy(
+            device,
+            command_buffer,
+            image,
+            buffer,
+            plan.extent,
+            ImageBeforeCopy::ColorAttachment,
+        );
         self.armed = false;
         self.recorded = Some(RecordedCopy {
             slot,
@@ -222,30 +228,12 @@ impl ScreenCapture {
         }
     }
 
-    /// Буфер приёма нужного размера: старый переиспользуется, меньший заменяется.
-    fn receiving_buffer(&mut self, context: &GpuContext, needed: u64) -> Result<&HostBuffer, ScreenCaptureError> {
-        let fits = self.buffer.as_ref().is_some_and(|buffer| buffer.size_bytes() >= needed);
-        if !fits {
-            // Прежний буфер свободен: копия в него прочитана (`recorded` пуст — иначе снимок не взводится).
-            // `ReadWriteStorage` несёт `TRANSFER_DST` — приёмник копии; память кэшируемая: CPU читает мегабайты.
-            self.buffer = Some(HostBuffer::new_for_cpu_reads(
-                context,
-                needed,
-                HostBufferUsage::ReadWriteStorage,
-            )?);
-        }
-        self.buffer
-            .as_ref()
-            .ok_or_else(|| ScreenCaptureError::Gpu("буфер снимка не создан".to_owned()))
-    }
-
     fn read_copy(&self, copy: &RecordedCopy) -> Result<ScreenImage, ScreenCaptureError> {
         let buffer = self
             .buffer
             .as_ref()
             .ok_or_else(|| ScreenCaptureError::Gpu("буфер снимка пропал до чтения".to_owned()))?;
-        let pixels = u64::from(copy.extent.width) * u64::from(copy.extent.height);
-        let length = usize::try_from(pixels * BYTES_PER_PIXEL)
+        let length = usize::try_from(image_byte_length(copy.extent))
             .map_err(|_| ScreenCaptureError::Gpu("снимок не помещается в адресное пространство".to_owned()))?;
         // Fence слота сигнален, а барьер «копия → чтение хостом» записан в том же сабмите: байты дописаны.
         let raw = buffer.read_bytes(0, length)?;
@@ -325,93 +313,6 @@ fn ten_to_eight(value: u32) -> u8 {
 /// 2-битная альфа (младшие 2 бита `value`) → 8 бит: 0, 85, 170, 255.
 fn two_to_eight(value: u32) -> u8 {
     u8::try_from((value & 0x3) * 85).unwrap_or(u8::MAX)
-}
-
-/// Записывает копию картинки в буфер и переход в показ (synchronization2).
-///
-/// Порядок: рисование закончило писать → картинка в `TRANSFER_SRC_OPTIMAL` → копия всей картинки в буфер →
-/// картинка в `PRESENT_SRC_KHR` (видимость для показа даёт семафор «рендер готов», как у обычного перехода) →
-/// запись копии видна чтению хостом после fence слота.
-fn record_copy_then_present(
-    device: &ash::Device,
-    command_buffer: vk::CommandBuffer,
-    image: vk::Image,
-    buffer: vk::Buffer,
-    extent: vk::Extent2D,
-) {
-    let range = vk::ImageSubresourceRange::default()
-        .aspect_mask(vk::ImageAspectFlags::COLOR)
-        .level_count(1)
-        .layer_count(1);
-    let image_barrier = vk::ImageMemoryBarrier2::default()
-        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .image(image)
-        .subresource_range(range);
-    let to_copy = [image_barrier
-        .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-        .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::COPY)
-        .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
-        .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)];
-    // SAFETY: командный буфер в состоянии записи (контракт цели показа), image — картинка swapchain этого кадра.
-    unsafe {
-        device.cmd_pipeline_barrier2(
-            command_buffer,
-            &vk::DependencyInfo::default().image_memory_barriers(&to_copy),
-        )
-    };
-
-    let region = vk::BufferImageCopy::default()
-        .buffer_offset(0)
-        // Нули: строки в буфере плотно, без выравнивания (размер буфера посчитан так же).
-        .buffer_row_length(0)
-        .buffer_image_height(0)
-        .image_subresource(
-            vk::ImageSubresourceLayers::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
-                .layer_count(1),
-        )
-        .image_extent(vk::Extent3D {
-            width: extent.width,
-            height: extent.height,
-            depth: 1,
-        });
-    // SAFETY: картинка в TRANSFER_SRC_OPTIMAL (барьер выше), буфер с TRANSFER_DST и размером под всю картинку
-    // (`receiving_buffer`), область — вся картинка.
-    unsafe {
-        device.cmd_copy_image_to_buffer(
-            command_buffer,
-            image,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            buffer,
-            &[region],
-        );
-    }
-
-    let to_present = [image_barrier
-        .src_stage_mask(vk::PipelineStageFlags2::COPY)
-        .src_access_mask(vk::AccessFlags2::NONE)
-        .dst_stage_mask(vk::PipelineStageFlags2::NONE)
-        .dst_access_mask(vk::AccessFlags2::NONE)
-        .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-        .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)];
-    let to_host = [vk::BufferMemoryBarrier2::default()
-        .src_stage_mask(vk::PipelineStageFlags2::COPY)
-        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-        .dst_stage_mask(vk::PipelineStageFlags2::HOST)
-        .dst_access_mask(vk::AccessFlags2::HOST_READ)
-        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .buffer(buffer)
-        .offset(0)
-        .size(vk::WHOLE_SIZE)];
-    let dependency = vk::DependencyInfo::default()
-        .image_memory_barriers(&to_present)
-        .buffer_memory_barriers(&to_host);
-    // SAFETY: тот же командный буфер в состоянии записи; барьеры ссылаются на живые картинку и буфер.
-    unsafe { device.cmd_pipeline_barrier2(command_buffer, &dependency) };
 }
 
 #[cfg(test)]

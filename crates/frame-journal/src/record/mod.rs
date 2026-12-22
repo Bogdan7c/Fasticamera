@@ -29,6 +29,7 @@ mod three_a;
 
 use serde::Serialize;
 
+use crate::attribution::RecordOrigin;
 use crate::ordinal::JournalOrdinal;
 use crate::summary::ShaderSummaryLine;
 
@@ -144,6 +145,21 @@ pub enum BaseRecord {
 }
 
 impl BaseRecord {
+    /// Вид входа у НОВОЙ записи-входа: повтор состояния в начале файла (`cause = journal_file_start`) и не-входы —
+    /// `None`. По нему приёмник решает, чью отметку происхождения забрать.
+    pub(crate) fn new_input_kind(&self) -> Option<InputKind> {
+        let repeated = match self {
+            Self::AnchoredAction(anchored) => !anchored.cause.is_command(),
+            Self::SettingsState(state) => !state.cause.is_command(),
+            Self::LookRecipe(look) => !look.cause.is_command(),
+            _ => false,
+        };
+        if repeated {
+            return None;
+        }
+        self.input_class().input_kind()
+    }
+
     /// Вход это или нет (E133). Исчерпывающий `match` без `_ =>`: новый вид основы не соберётся, пока ему не сказали.
     pub fn input_class(&self) -> InputClass {
         match self {
@@ -226,6 +242,9 @@ pub struct ProbeRecord {
 #[serde(untagged)]
 pub(crate) enum QueuedRecord {
     Base(BaseRecord),
+    /// Запись основы с названным происхождением (`origin`): действия прогона на ПК и правки агента. Телефон таких не
+    /// создаёт; тело в `Box`, поэтому запись очереди не растёт.
+    Attributed(Box<AttributedRecord>),
     /// Запись слоя «Скорость и кодер».
     SpeedEncoder(SpeedEncoderRecord),
     /// Запись слоя «Stabilization & Gyro»: с полосы слоя (упакована потоком записи) или редкая `stab_config`
@@ -241,6 +260,14 @@ pub(crate) enum QueuedRecord {
     /// Сводка шейдера. Приходит с полосы сводок и упаковывается потоком записи (`Box` держит запись очереди
     /// того же размера, что и раньше: сами числа лежат в куче и только в занятой части).
     Summary(Box<ShaderSummaryLine>),
+}
+
+/// Запись основы вместе с тем, кто её вход подал: в строке те же поля и ещё `origin`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct AttributedRecord {
+    pub origin: RecordOrigin,
+    #[serde(flatten)]
+    pub record: BaseRecord,
 }
 
 /// Строка пробного слоя `{"k":"probe",...}`.
@@ -311,6 +338,7 @@ impl QueuedRecord {
     pub(crate) fn kind_name(&self) -> &'static str {
         match self {
             Self::Base(record) => base_kind_name(record),
+            Self::Attributed(attributed) => base_kind_name(&attributed.record),
             Self::SpeedEncoder(record) => record.kind_name(),
             Self::Stabilization(line) => line.kind_name(),
             Self::Processing(line) => line.kind_name(),
@@ -326,6 +354,10 @@ impl QueuedRecord {
     pub(crate) fn event_name(&self) -> Option<&'static str> {
         match self {
             Self::Base(BaseRecord::Event(event)) => Some(event.name()),
+            Self::Attributed(attributed) => match &attributed.record {
+                BaseRecord::Event(event) => Some(event.name()),
+                _ => None,
+            },
             Self::Journal(JournalOwnLine::Event(event)) => Some(event.name()),
             _ => None,
         }
@@ -341,6 +373,7 @@ impl QueuedRecord {
     pub(crate) fn frame_key(&self) -> Option<FrameKey> {
         match self {
             Self::Base(record) => record.frame_key(),
+            Self::Attributed(attributed) => attributed.record.frame_key(),
             Self::SpeedEncoder(record) => record.frame_key(),
             Self::Stabilization(_) | Self::Processing(_) | Self::ThreeA(_) | Self::Journal(_) | Self::Summary(_) => {
                 None
@@ -356,6 +389,7 @@ impl QueuedRecord {
     pub fn input_class(&self) -> InputClass {
         match self {
             Self::Base(record) => record.input_class(),
+            Self::Attributed(attributed) => attributed.record.input_class(),
             Self::SpeedEncoder(_)
             | Self::Stabilization(_)
             | Self::Processing(_)

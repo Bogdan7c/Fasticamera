@@ -30,6 +30,8 @@ pub const SCHEMA_VERSION: u32 = 3;
 pub(crate) enum HeaderMode {
     Video,
     Scene,
+    /// Прогон на ПК без видео (`sim-10`): на телефоне не бывает, версия схемы та же.
+    Run,
 }
 
 /// Блок `header.scene`: только у записи сцены.

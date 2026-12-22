@@ -26,6 +26,8 @@
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "android"))]
+use shell_contract::turns;
 use video_stabilization::VideoOrientationHint;
 
 use crate::path_timing::EncoderTargetBuildStages;
@@ -159,12 +161,23 @@ impl EncoderAttachSlot {
                     wake.wake_now();
                 }
             });
-        if let Err(error) = spawn {
-            tracing::error!(target: LOG_TARGET, %error, "не удалось запустить поток подключения кодера");
-            return Err(VideoProbeCommandOutcome::Rejected {
-                reason: format!("не удалось запустить поток подключения кодера: {error}"),
-            });
+        let thread = match spawn {
+            Ok(thread) => thread,
+            Err(error) => {
+                tracing::error!(target: LOG_TARGET, %error, "не удалось запустить поток подключения кодера");
+                return Err(VideoProbeCommandOutcome::Rejected {
+                    reason: format!("не удалось запустить поток подключения кодера: {error}"),
+                });
+            }
+        };
+        // Пошаговый режим: поток рендера ждёт цель здесь же, в своём ходу, — первый опрос отвечает одинаково в каждом
+        // прогоне. В живом режиме поток отпускается и доживает сам (ответ заберёт `poll`).
+        #[cfg(not(target_os = "android"))]
+        if turns::driven_by_steps() && thread.join().is_err() {
+            tracing::error!(target: LOG_TARGET, "поток подключения кодера упал");
         }
+        #[cfg(target_os = "android")]
+        drop(thread);
         self.pending = Some(PendingEncoderAttach {
             receiver,
             request,

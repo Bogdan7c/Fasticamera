@@ -20,6 +20,7 @@ use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::one_shot_queue::TimelineCompletion;
 use gpu_vulkan::swapchain::PresentTiming;
 use gpu_vulkan::sync::{CompletionWatchHealth, GpuCompletionWatch, TimelineSemaphore};
+use shell_contract::turns;
 
 use crate::path_timing::GpuWakeMode;
 use crate::thread::RenderWake;
@@ -78,7 +79,14 @@ impl GpuDoneWake {
 
     /// Запускает поток-ожидатель, будящий `wake`. Отказ запуска — в журнал и запасной опрос.
     pub(in crate::vulkan_backend) fn attach(context: &GpuContext, wake: RenderWake) -> Self {
-        let source = match GpuCompletionWatch::spawn(context, move || wake.gpu_completed()) {
+        // Пошаговый режим: ответы GPU поток получает внутри своего хода. Служебный поток-ожидатель будил бы его «когда
+        // успеет» — посреди чужого хода или нет, зависело бы от загрузки ПК, поэтому он будить не должен.
+        let wakes_render = !turns::driven_by_steps();
+        let source = match GpuCompletionWatch::spawn(context, move || {
+            if wakes_render {
+                wake.gpu_completed();
+            }
+        }) {
             Ok(watch) => WakeSource::Event(watch),
             Err(error) => {
                 tracing::warn!(

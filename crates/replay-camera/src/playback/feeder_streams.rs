@@ -56,13 +56,14 @@ impl Feeder {
         if now.saturating_duration_since(since) >= self.stage.config.stall_restart {
             return true;
         }
-        self.control.pause(self.stage.config.wait_step);
+        self.pause(self.stage.config.wait_step);
         false
     }
 
     /// Новый поток кадров той же сессии: конец прежнего и начало с новым паспортом.
     pub(super) fn restart_stream(&mut self, position: Position, cause: StreamStartCause) {
         let previous = self.live;
+        self.note_work();
         if self.down.is_none() {
             self.producer.end_stream(self.epoch());
             self.report_stream_ended(self.epoch());
@@ -97,7 +98,7 @@ impl Feeder {
             }
         }
         if pool.layout() != self.pool.layout() {
-            self.ahead.clear();
+            self.drop_ahead(0);
         }
         self.pool = pool;
         self.epoch.store(epoch.0, Ordering::Release);
@@ -135,7 +136,7 @@ impl Feeder {
             ),
         );
         if !failed {
-            self.control.pause(IDLE_WAIT);
+            self.pause(IDLE_WAIT);
             return;
         }
         self.failed = true;

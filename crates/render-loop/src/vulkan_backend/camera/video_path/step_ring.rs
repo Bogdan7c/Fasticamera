@@ -99,6 +99,11 @@ pub(in crate::vulkan_backend::camera) struct StepRing {
     next: usize,
     /// Слот отправлял работу, итоги которой ещё не собраны (сбор — при следующей выдаче слота).
     awaiting_collect: Vec<bool>,
+    /// Каким по счёту сабмитом отправлен слот (только ПК): пошаговый режим собирает итоги в порядке отправки.
+    #[cfg(not(target_os = "android"))]
+    submitted_as: Vec<u64>,
+    #[cfg(not(target_os = "android"))]
+    submissions: u64,
 }
 
 impl StepRing {
@@ -109,6 +114,10 @@ impl StepRing {
             plan,
             next: 0,
             awaiting_collect: vec![false; plan.steps],
+            #[cfg(not(target_os = "android"))]
+            submitted_as: vec![0; plan.steps],
+            #[cfg(not(target_os = "android"))]
+            submissions: 0,
         })
     }
 
@@ -171,6 +180,11 @@ impl StepRing {
             completion.note_submitted(signal);
         }
         self.awaiting_collect[slot.index] = true;
+        #[cfg(not(target_os = "android"))]
+        {
+            self.submissions += 1;
+            self.submitted_as[slot.index] = self.submissions;
+        }
         self.next = (slot.index + 1) % self.plan.steps;
         Ok(work)
     }
@@ -188,11 +202,20 @@ impl StepRing {
     }
 
     /// Слоты, чьи завершённые шаги ждут сбора итогов (опрос без ожидания).
+    ///
+    /// Порядок: по номеру слота (так на телефоне), а в пошаговом режиме ПК — по порядку отправки: вердикты и записи
+    /// журнала кадра `k` идут раньше кадра `k + 1`, где бы в кольце ни стояли их слоты.
     pub(in crate::vulkan_backend::camera) fn finished_awaiting_collect(&self) -> Vec<StepSlot> {
-        (0..self.plan.steps)
+        #[cfg_attr(target_os = "android", allow(unused_mut))]
+        let mut finished: Vec<StepSlot> = (0..self.plan.steps)
             .filter(|&index| self.awaiting_collect[index] && self.ring.is_slot_free(index).unwrap_or(false))
             .map(|index| self.slot_of(index))
-            .collect()
+            .collect();
+        #[cfg(not(target_os = "android"))]
+        if shell_contract::turns::driven_by_steps() {
+            finished.sort_by_key(|slot| self.submitted_as[slot.index]);
+        }
+        finished
     }
 
     /// Снятие кольца: `gpu_idle` — GPU закончил все его шаги (подтверждено ожиданием). Занятое GPU кольцо не
@@ -248,6 +271,9 @@ impl StepRing {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_os = "android"))]
+    use std::sync::Arc;
+
     use super::*;
 
     /// Контекст `Headless`; без GPU тест падает, если не включён осознанный пропуск `FASTICAMERA_SKIP_GPU_TESTS=1`.
@@ -288,6 +314,64 @@ mod tests {
             context.live_objects(),
             with_one_ring,
             "простаивающее кольцо уничтожено: счётчики вернулись к состоянию с одним утёкшим кольцом"
+        );
+    }
+
+    /// Отправляет пустые шаги в слоты `order` и возвращает, в каком порядке кольцо отдаёт их на сбор.
+    #[cfg(not(target_os = "android"))]
+    fn collect_order(context: &GpuContext, order: [usize; 3]) -> Vec<usize> {
+        let mut ring = StepRing::new(context, SlotPlan::for_display(2)).expect("кольцо шагов");
+        let completion = GpuDoneWake::not_attached();
+        for index in order {
+            let slot = ring.slot_of(index);
+            ring.begin(slot).expect("запись шага");
+            ring.submit(slot, gpu_vulkan::sync::QueueSubmission::new(), &completion)
+                .expect("пустой шаг принят");
+        }
+        assert!(ring.wait_all(Duration::from_secs(5)).expect("ожидание шагов"));
+        let collected = ring.finished_awaiting_collect().iter().map(|slot| slot.index).collect();
+        assert_eq!(ring.retire(true), StepRingRetirement::Destroyed);
+        collected
+    }
+
+    // Очередь ходов есть только на ПК.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn driven_thread_collects_steps_in_submission_order_and_a_free_running_one_by_slot() {
+        use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
+        use shell_contract::time_source::fake::ManualTimeSource;
+        use shell_contract::turns::table::{DismissOnDrop, TurnLimits, TurnTable};
+
+        let Some(context) = gpu_context_or_skip() else {
+            return;
+        };
+        assert_eq!(
+            collect_order(&context, [2, 0, 1]),
+            vec![0, 1, 2],
+            "живой режим: по номеру слота"
+        );
+
+        let time = ManualTimeSource::starting_at(MonotonicNanos::from_nanos(1), BoottimeNanos::from_nanos(1));
+        let table = TurnTable::new(
+            time,
+            TurnLimits {
+                longest_turn: Duration::from_secs(30),
+                most_rounds: 16,
+            },
+        );
+        let _dismiss = DismissOnDrop(Arc::clone(&table));
+        let driven = {
+            let context = context.clone();
+            table
+                .spawn("render", move || collect_order(&context, [2, 0, 1]))
+                .expect("поток под очередью")
+        };
+        table.settle().expect("поток отработал свой ход");
+        assert!(driven.is_finished());
+        assert_eq!(
+            driven.join().expect("без паники"),
+            vec![2, 0, 1],
+            "пошаговый режим: по отправке"
         );
     }
 

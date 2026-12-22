@@ -85,7 +85,7 @@ impl Feeder {
     /// кадры, чей срок уже наступил: прыгать рано.
     pub(super) fn jump_to(&mut self, deadline_ns: i64) -> bool {
         if self.stage.follower_behind(self.stage.time.boottime_ns()) {
-            self.control.pause(self.stage.config.wait_step);
+            self.pause(self.stage.config.wait_step);
             return false;
         }
         self.stage.time.advance_to(deadline_ns);
@@ -195,12 +195,18 @@ impl Feeder {
     fn repeat_timing(&mut self, index: usize, shot: &Shot) -> FrameTiming {
         let period_ns = self.period_ns(index, shot.run);
         let now = self.stage.time.boottime_ns();
-        // Поток, начатый прямо на стоп-кадре (перенастройка на паузе), начинается «сейчас».
-        let pc_ns = self.last_pc_ns.map_or(now, |last| last + period_ns);
         let standing = self.anchor.clone().filter(|leg| {
             self.followed_offset.is_some()
                 || (matches!(leg.kind, LegKind::Still { .. }) && leg.scene_start_ns == shot.scene_ns)
         });
+        // Поток, начатый прямо на стоп-кадре (перенастройка на паузе, подготовка пошагового прогона), начинается
+        // «сейчас». Срок первого повтора называется один раз — отрезком стоп-кадра: брать «сейчас» на каждой проверке
+        // значило бы отодвигать срок вечно.
+        let pc_ns = match (self.last_pc_ns, &standing) {
+            (Some(last), _) => last + period_ns,
+            (None, Some(still)) if matches!(still.kind, LegKind::Still { .. }) => still.to_pc(shot.scene_ns),
+            (None, _) => now,
+        };
         let leg = match standing {
             Some(leg) => leg,
             None => {

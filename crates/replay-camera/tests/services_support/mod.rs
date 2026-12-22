@@ -88,7 +88,9 @@ pub fn stand(test: &str, adjust: impl FnOnce(&mut SyntheticScenePlan)) -> Stand 
 /// Часы за секунду до первого кадра: синтетическая сцена начинается с пятой секунды, и предыстории датчиков нужно
 /// неотрицательное время (у настоящей сцены метки — часы телефона с загрузки, запас там огромный).
 pub fn scene_time(first_frame_ns: i64) -> Arc<SceneTime> {
-    SceneTime::new(first_frame_ns, Duration::from_secs(1), Duration::from_millis(5))
+    let time = SceneTime::standing(first_frame_ns, Duration::from_secs(1), Duration::from_millis(5));
+    time.unfreeze();
+    time
 }
 
 pub fn open(

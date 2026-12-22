@@ -49,6 +49,11 @@ pub struct ReplayConfig {
     pub clock_lead_in: Duration,
     /// Самый долгий настоящий сон ждущего срока по часам сцены: за это время замечается смена темпа и заморозка.
     pub clock_recheck_step: Duration,
+    /// Искусственная задержка чтения каждого кадра: режим помех проверки детерминизма. Обычно ноль.
+    pub read_delay: Duration,
+    /// Пошаговый прогон: сколько настоящего времени ждать возврата буферов по fence, прежде чем назвать прогон
+    /// несравнимым. Страховка от зависания, на исправный прогон не влияет.
+    pub stepped_wait_limit: Duration,
     /// Пределы множителя скорости: медленнее — кадров не дождаться, быстрее — диск и видеокарта всё равно не успеют
     /// (для «как можно быстрее» есть предельный темп).
     pub speed_limits: RangeInclusive<f64>,
@@ -76,6 +81,8 @@ impl ReplayConfig {
             services: ServicesConfig::default(),
             clock_lead_in: Duration::from_secs(5),
             clock_recheck_step: Duration::from_millis(5),
+            read_delay: Duration::ZERO,
+            stepped_wait_limit: Duration::from_secs(10),
             speed_limits: 0.05..=16.0,
         }
     }

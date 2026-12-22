@@ -355,6 +355,7 @@ dependencies = [
 name = "camera-source"
 version = "0.1.0"
 dependencies = [
+ "camera-contract",
  "camera-core",
  "raw-frame-stream",
  "shell-contract",
@@ -887,6 +888,7 @@ dependencies = [
  "eframe",
  "egui",
  "fasticamera-app",
+ "frame-journal",
  "gpu-vulkan",
  "log",
  "png",
@@ -895,6 +897,7 @@ dependencies = [
  "raw-window-handle",
  "render-loop",
  "replay-camera",
+ "scene-inputs",
  "serde",
  "serde_json",
  "shell-contract",
@@ -2375,6 +2378,7 @@ dependencies = [
  "motion-vulkan",
  "noise-model",
  "raw-frame-stream",
+ "raw-series",
  "scene-estimation",
  "scope-contract",
  "scope-model",

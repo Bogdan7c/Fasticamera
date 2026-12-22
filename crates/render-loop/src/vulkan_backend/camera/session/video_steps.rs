@@ -152,6 +152,8 @@ impl CameraSession {
     fn run_rear_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) {
         let step_budget = self.video_path.switches().max_steps_per_wake;
         run_within_budget(step_budget, || {
+            #[cfg(not(target_os = "android"))]
+            self.settle_steps_before_next(pipelines);
             self.present_finished_encoder_steps();
             // Заполнитель перехода дописывает зазор ДО выбора места: он и кадр делят одно кольцо шагов.
             match self.close_filler_gap_before_first_live_frame(pipelines, now) {
@@ -488,6 +490,10 @@ impl CameraSession {
         let wants_export = (self.ledger.needs_release_fence(FrameChange::Consume)
             || self.dual_cam.needs_release_fence(&secondary))
             && self.recovery.can_export();
+        #[cfg(not(target_os = "android"))]
+        if let Some(encoder) = self.video_path.encoder_mut() {
+            encoder.record_frame_sum_copies(command_buffer, &pending);
+        }
         let mut submission = QueueSubmission::new().wait_for_imported_fence(&camera_wait, SYNC_STAGE);
         if let Some(secondary_wait) = secondary.wait_semaphore() {
             submission = submission.wait_for_imported_fence(secondary_wait, SYNC_STAGE);
@@ -637,7 +643,7 @@ impl CameraSession {
     }
 
     /// Итоги завершённых шагов (статистика AE/AWB, время GPU, возврат лизингов) без ожидания GPU.
-    fn collect_finished_steps(&mut self, pipelines: &mut CameraPipelines) {
+    pub(super) fn collect_finished_steps(&mut self, pipelines: &mut CameraPipelines) {
         let finished = self
             .video_path
             .armed()

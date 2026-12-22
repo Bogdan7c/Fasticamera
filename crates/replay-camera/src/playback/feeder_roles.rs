@@ -21,8 +21,9 @@ impl Feeder {
     pub(super) fn switch_role(&mut self, role: StreamRole) {
         self.forget_lag();
         self.forget_follower_due();
+        self.note_work();
         self.role = role;
-        self.ahead.clear();
+        self.drop_ahead(0);
         self.blocked_since = None;
         self.anchor = None;
         self.last_pc_ns = None;
@@ -60,7 +61,7 @@ impl Feeder {
         if let Some(leg) = primary {
             if leg.pc_end_ns.is_some() {
                 self.forget_follower_due();
-                self.control.pause(HOLD_WAIT);
+                self.pause(HOLD_WAIT);
                 return;
             }
             let shift_ns = leg.shift_ns();
@@ -75,7 +76,7 @@ impl Feeder {
             self.anchor = Some(leg);
         } else if self.anchor.is_none() && self.stage.primary_frame_expected() {
             // Свой отсчёт времени начинается в фазе кадров основной: дождаться первого.
-            self.control.pause(self.stage.config.wait_step);
+            self.pause(self.stage.config.wait_step);
             return;
         }
         self.feed_from_director();
@@ -92,13 +93,14 @@ impl Feeder {
             director.restart();
         }
         director.seek(index);
-        self.ahead.clear();
+        drop(director);
+        self.drop_ahead(0);
     }
 
     /// Тёплая камера: один кадр и ответ, чтобы движок узнал, что поток идёт. Байты никто не увидит — их не читаем.
     pub(super) fn feed_standby(&mut self) {
         if self.announced {
-            self.control.pause(IDLE_WAIT);
+            self.pause(IDLE_WAIT);
             return;
         }
         let playlist = Arc::clone(lock_director(&self.source.director).playlist());
@@ -106,7 +108,7 @@ impl Feeder {
             return;
         };
         let (Some(frame), Some(buffer)) = (self.source.frame(shot.run, shot.item), self.pool.try_acquire()) else {
-            self.control.pause(self.stage.config.wait_step);
+            self.pause(self.stage.config.wait_step);
             return;
         };
         let pc_ns = self.stage.time.boottime_ns();
@@ -124,6 +126,7 @@ impl Feeder {
             self.producer
                 .offer_capture_result(epoch, FrameCaptureDetails { result, color }, self.stage.time.instant());
         }
+        self.note_work();
         self.announced = true;
         self.stage.events.deliver(BackendEvent::StandbyStreaming {
             session: self.generation,

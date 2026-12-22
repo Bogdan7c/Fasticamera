@@ -627,7 +627,8 @@ impl CoreRun {
 
     fn collect_stills(&mut self) {
         if let Some(rx) = self.stills.heif_rx.take() {
-            match rx.recv_timeout(Duration::from_secs(6)) {
+            // Сценарий идёт на участнике-маршрутизаторе: обычный сон остановил бы поток, который готовит фото.
+            match shell_contract::turns::recv_timeout(&rx, Duration::from_secs(6)) {
                 Ok(Ok(out)) => {
                     self.report.heif_still_uri = Some(out.uri);
                     self.report.heif_still_dimensions = Some((out.width, out.height));
@@ -637,7 +638,8 @@ impl CoreRun {
             }
         }
         if let Some(rx) = self.stills.jpeg_rx.take() {
-            match rx.recv_timeout(Duration::from_secs(6)) {
+            // Сценарий идёт на участнике-маршрутизаторе: обычный сон остановил бы поток, который готовит фото.
+            match shell_contract::turns::recv_timeout(&rx, Duration::from_secs(6)) {
                 Ok(Ok(out)) => {
                     self.report.jpeg_still_uri = Some(out.uri);
                     self.report.jpeg_still_dimensions = Some((out.width, out.height));

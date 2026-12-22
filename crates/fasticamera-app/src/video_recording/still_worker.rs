@@ -15,6 +15,7 @@ use render_loop::viewfinder::{StillResponder, VideoProbeCommand, VideoStillForma
 use shell_contract::still_media::{
     HeifAvailability, HeifEncodeSettings, HeifEncoderService, JpegCompressor, MediaStoreService, PendingMediaRequest,
 };
+use shell_contract::turns;
 
 use crate::viewfinder_control::{ControlDelivery, RenderControl};
 
@@ -164,10 +165,11 @@ fn start_video_still_with_waits(
                 pending.discard();
                 return Err(format!("команда HEIF видеофото не доставлена рендеру: {delivery:?}"));
             }
-            thread::Builder::new()
-                .name("fasticamera-vidstill-heif".to_owned())
-                .spawn(move || {
-                    let result = match gpu_rx.recv_timeout(waits.gpu_answer) {
+            // Участник очереди ходов: его ответ службе записи попадает в журнал на том же ходу при любой скорости.
+            turns::spawn(
+                thread::Builder::new().name("fasticamera-vidstill-heif".to_owned()),
+                move || {
+                    let result = match turns::recv_timeout(&gpu_rx, waits.gpu_answer) {
                         Ok(Ok(captured)) => match encoder.finish(HEIF_ENCODE_TIMEOUT) {
                             Ok(()) => pending
                                 .publish()
@@ -195,8 +197,9 @@ fn start_video_still_with_waits(
                         }
                     };
                     let _ = done_tx.send(result);
-                })
-                .map_err(|err| format!("поток публикации HEIF видеофото: {err}"))?;
+                },
+            )
+            .map_err(|err| format!("поток публикации HEIF видеофото: {err}"))?;
         }
         VideoStillFormatChoice::Jpeg => {
             let delivery = render.video_probe(VideoProbeCommand::CaptureVideoStill(VideoStillRequest::new(
@@ -209,12 +212,12 @@ fn start_video_still_with_waits(
             }
             let store = Arc::clone(&services.media_store);
             let jpeg = Arc::clone(&services.jpeg);
-            thread::Builder::new()
-                .name("fasticamera-vidstill-jpeg".to_owned())
-                .spawn(move || {
+            // Участник очереди ходов: его ответ службе записи попадает в журнал на том же ходу при любой скорости.
+            turns::spawn(
+                thread::Builder::new().name("fasticamera-vidstill-jpeg".to_owned()),
+                move || {
                     let result = (|| -> Result<VideoStillCaptureOutcome, String> {
-                        let captured = gpu_rx
-                            .recv_timeout(waits.gpu_answer)
+                        let captured = turns::recv_timeout(&gpu_rx, waits.gpu_answer)
                             .map_err(|err| describe_missing_gpu_answer(err, "JPEG", waits.gpu_answer))??;
                         // Байты кадра читаются прямо из памяти, куда их записал GPU: рендер отдал владение, а не копию.
                         let rgba_bytes = captured
@@ -246,8 +249,9 @@ fn start_video_still_with_waits(
                         })
                     })();
                     let _ = done_tx.send(result);
-                })
-                .map_err(|err| format!("поток сжатия JPEG видеофото: {err}"))?;
+                },
+            )
+            .map_err(|err| format!("поток сжатия JPEG видеофото: {err}"))?;
         }
     }
 

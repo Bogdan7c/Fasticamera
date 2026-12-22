@@ -6,11 +6,13 @@
 //! * [`cli`] — разбор командной строки (запуск и подкоманда `ctl`);
 //! * [`run`], [`headless`], [`window`] — запуск в выбранном режиме; [`runtime`], [`host`] — общая часть режимов;
 //! * [`agent_socket`] — сокет агента: протокол, исполнитель, сервер, клиент;
+//! * [`stepped`] — пошаговые прогоны сцены: `play`, `verify`, `compare`; [`compare`] — сравнитель;
 //! * [`simulator`] — камера симулятора: сцены, план устройства, настройки панели;
 //! * [`png_io`] — PNG снимков; [`logging`] — логи процесса; [`test_dirs`] — помощники проверок.
 
 pub mod agent_socket;
 pub mod cli;
+pub mod compare;
 pub mod headless;
 pub mod host;
 pub mod log_bridge;
@@ -19,5 +21,6 @@ pub mod png_io;
 pub mod run;
 pub mod runtime;
 pub mod simulator;
+pub mod stepped;
 pub mod test_dirs;
 pub mod window;

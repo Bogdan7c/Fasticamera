@@ -31,6 +31,8 @@ impl CameraSession {
         // Как у задней камеры: граница шагов за пробуждение из конфига, остальное ждёт в очереди.
         let step_budget = self.video_path.switches().max_steps_per_wake;
         run_within_budget(step_budget, || {
+            #[cfg(not(target_os = "android"))]
+            self.settle_steps_before_next(pipelines);
             let slot = match self.video_path.armed().map(|armed| armed.try_next_step_slot()) {
                 Some(Ok(Some(slot))) => slot,
                 // Все слоты в полёте: кадры фронталки подождут в своей очереди до следующего пробуждения.
@@ -107,6 +109,10 @@ impl CameraSession {
             return;
         };
         let encoder_frames = self.record_lead_encoder_frames(pipelines, command_buffer, slot, &recorded.lead, now);
+        #[cfg(not(target_os = "android"))]
+        if let Some(encoder) = self.video_path.encoder_mut() {
+            encoder.record_frame_sum_copies(command_buffer, &encoder_frames);
+        }
         let prepared = PreparedSecondary::NewFrame(pending);
         let wants_export = self.dual_cam.needs_release_fence(&prepared) && self.recovery.can_export();
         let mut submission = QueueSubmission::new();

@@ -28,5 +28,7 @@ mod worker;
 pub use config::{AppPresence, VideoControlTiming};
 pub use driver::VideoRecorderDriver;
 pub use port::VideoControlPort;
+#[cfg(not(target_os = "android"))]
+pub(crate) use service::VideoStateProbe;
 pub use service::{VideoControlService, VideoControlShutdown, VideoControlSpawnError};
 pub use shared::{PreviewHold, VideoControlHealth};

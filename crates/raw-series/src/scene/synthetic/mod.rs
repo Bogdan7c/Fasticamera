@@ -51,6 +51,8 @@ use crate::manifest::{
 };
 use crate::writer::FrameHeader;
 
+/// Журнал-заглушка сцены, которой свой журнал не дали.
+const STUB_JOURNAL: &str = "{\"k\":\"header\"}\n{\"k\":\"footer\"}\n";
 /// Время первого кадра сцены.
 const FIRST_FRAME_NANOS: i64 = 5_000_000_000;
 /// За сколько до первого кадра начинаются датчики.
@@ -125,6 +127,8 @@ pub struct SyntheticInputs {
     pub camera_descriptions: Vec<(&'static str, Vec<u8>)>,
     /// (часть конфигурации, её текст).
     pub configs: Vec<(ConfigPart, String)>,
+    /// Текст журнала сцены; `None` — заглушка: она доказывает связь по имени и сумме, но читать в ней нечего.
+    pub journal: Option<String>,
 }
 
 /// Как [`write_synthetic_scene`], но с описаниями камер и частями конфигурации вызывающего.
@@ -143,7 +147,7 @@ pub fn write_synthetic_scene_with_inputs(
     for act in &plan.acts {
         recording.perform(act)?;
     }
-    recording.finish(directory, plan)
+    recording.finish(directory, plan, inputs.journal.as_deref().unwrap_or(STUB_JOURNAL))
 }
 
 /// Показание датчика как функция времени.
@@ -508,14 +512,16 @@ impl SyntheticRecording {
         Ok(())
     }
 
-    fn finish(self, directory: &Path, plan: &SyntheticScenePlan) -> Result<SyntheticTruth, SceneWriteError> {
-        // Формата журнала этот crate не знает: заглушка доказывает связь по имени и сумме.
+    /// `journal` пишется как есть: формата журнала этот crate не знает.
+    fn finish(
+        self,
+        directory: &Path,
+        plan: &SyntheticScenePlan,
+        journal: &str,
+    ) -> Result<SyntheticTruth, SceneWriteError> {
         let journal_file_name = format!("{}.journal.jsonl", plan.scene_id);
-        std::fs::write(
-            directory.join(&journal_file_name),
-            "{\"k\":\"header\"}\n{\"k\":\"footer\"}\n",
-        )
-        .map_err(|source| SceneWriteError::from_io(ScenePlace::whole(&journal_file_name), source))?;
+        std::fs::write(directory.join(&journal_file_name), journal)
+            .map_err(|source| SceneWriteError::from_io(ScenePlace::whole(&journal_file_name), source))?;
         let summary = self.writer.finish(SceneClosing {
             ending: plan.ending.clone(),
             end_facts: environment_facts("light", 0.75),

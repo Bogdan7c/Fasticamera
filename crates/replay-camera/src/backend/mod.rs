@@ -152,6 +152,7 @@ impl ReplayCameraBackend {
         let director = self.directors.entry(key).or_insert_with(|| {
             let playlist = Arc::new(Playlist::of_stream(&binding.material, stream));
             let director = Arc::new(Mutex::new(Director::new(playlist, transport.at_end())));
+            transport.limit_to_segment(&director, &binding.material, stream);
             transport.register(Arc::clone(&director));
             director
         });

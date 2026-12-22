@@ -12,6 +12,9 @@
 //! * [`scene_time`] — часы сцены: по ним идут все решения и метки (пауза, скорость, заморозка, шаг);
 //! * [`timeline`] — отрезки: где метка сцены приходится на часы прогона и что вставлено между ними (E55).
 //!
+//! Под пошаговым водителем (`sim-10`) источник отдаёт `CameraSource::stepped_feed`: кадры и отсчёты датчиков идут по
+//! заказу, а не по часам.
+//!
 //! На Android crate пустой: в APK он не входит, но стадия `clippy-android --workspace` его собирает.
 #![cfg(not(target_os = "android"))]
 
@@ -25,6 +28,7 @@ pub mod playback;
 pub mod scene_time;
 pub mod services;
 mod source;
+mod stepped;
 pub mod timeline;
 
 pub use config::ReplayConfig;

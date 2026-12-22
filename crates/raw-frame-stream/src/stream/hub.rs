@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use frame_journal::JournalSink;
+use shell_contract::turns::Wait;
 
 use super::deferred::Deferred;
 use super::journal::{JournalAttachment, JournalPort};
@@ -139,8 +140,9 @@ impl StreamHub {
         timeout: Duration,
         mut attempt: impl FnMut(&mut HubState) -> Option<R>,
     ) -> Option<R> {
-        // Слишком большой `timeout` не помещается в `Instant`: тогда ждём без срока.
-        let deadline = Instant::now().checked_add(timeout);
+        // Ожидание (и его предел: в пошаговом режиме — по часам водителя) одно на весь цикл. Проверка без ожидания
+        // (`timeout` = 0) его не начинает: иначе опрос выглядел бы для водителя работой потока.
+        let wait = (!timeout.is_zero()).then(|| Wait::begin_limited(timeout));
         let wait_started = Instant::now();
         let mut state = self.lock();
         // Замеряется только первый захват и первая попытка — это проход роли `Consumers`. Повторные круги цикла
@@ -155,20 +157,14 @@ impl StreamHub {
         if let Some(found) = first_attempt {
             return Some(found);
         }
+        let wait = wait?;
         loop {
-            let remaining = match deadline {
-                Some(deadline) => deadline.saturating_duration_since(Instant::now()),
-                None => Duration::from_secs(3600),
-            };
-            if remaining.is_zero() {
+            let remaining = wait.remaining();
+            if remaining.is_some_and(|left| left.is_zero()) {
                 return None;
             }
-            // Ложные пробуждения и таймаут разбирает следующий круг цикла по `deadline`.
-            state = self
-                .lossless_wakeup
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            // Ложные пробуждения и таймаут разбирает следующий круг цикла по пределу ожидания.
+            state = wait.sleep_at_most(&self.state, &self.lossless_wakeup, state, remaining);
             if let Some(found) = attempt(&mut state) {
                 return Some(found);
             }

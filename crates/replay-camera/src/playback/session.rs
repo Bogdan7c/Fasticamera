@@ -12,6 +12,7 @@ use camera_core::request_controls::RequestControls;
 use camera_source::FrameMemoryError;
 use raw_frame_stream::{RawFrameProducer, StreamEpoch};
 use scene_inputs::SceneStream;
+use shell_contract::turns;
 
 use super::director::Director;
 use super::feeder::Feeder;
@@ -101,18 +102,14 @@ impl Control {
         self.wake.notify_all();
     }
 
-    /// Ждёт `timeout` или любого нового приказа.
-    pub(crate) fn pause(&self, timeout: Duration) {
+    /// Ждёт `timeout` или любого нового приказа; под пошаговым водителем — следующего своего хода.
+    pub(crate) fn pause(&self, wait: &turns::Wait, timeout: Duration) {
         let orders = self.lock();
         if orders.stop {
             return;
         }
         // Побудка до срока — это и есть цель: вызывающий перечитает приказы.
-        drop(
-            self.wake
-                .wait_timeout(orders, timeout)
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        drop(wait.sleep_at_most(&self.orders, &self.wake, orders, Some(timeout)));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Orders> {
@@ -169,9 +166,8 @@ impl Session {
         let control = Arc::new(Control::new(start.role));
         let feeder = Feeder::open(Arc::clone(stage), Arc::clone(&control), &start)?;
         let epoch = feeder.epoch_cell();
-        let thread = std::thread::Builder::new()
-            .name(format!("replay-feed-{}", start.camera))
-            .spawn(move || feeder.run())?;
+        let builder = std::thread::Builder::new().name(format!("replay-feed-{}", start.camera));
+        let thread = turns::spawn(builder, move || feeder.run())?;
         Ok(Self {
             control,
             epoch,
@@ -194,7 +190,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.control.change(|orders| orders.stop = true);
         if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
+            && turns::join(thread).is_err()
         {
             tracing::error!(camera = %self.camera, "поток подачи кадров завершился паникой");
         }

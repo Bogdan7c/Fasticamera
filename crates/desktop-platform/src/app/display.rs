@@ -21,7 +21,7 @@ use gpu_vulkan::error::GpuInitError;
 use gpu_vulkan::validation::ValidationMode;
 use raw_frame_stream::ViewfinderFrames;
 use render_loop::viewfinder::WhiteLinks;
-use render_loop::vulkan_backend::{ScreenSnapshotPort, VulkanBackendConfig, VulkanDisplayBackend};
+use render_loop::vulkan_backend::{ScreenSnapshotPort, SharedFrameSumSink, VulkanBackendConfig, VulkanDisplayBackend};
 use shell_contract::surface::PlatformWindow;
 
 use super::camera::absent_camera_importer_factory;
@@ -72,6 +72,8 @@ pub struct DesktopDisplayPlatform {
     /// Сюда уходит контекст открытого показа или причина, по которой видеокарта не поднялась.
     gpu: GpuContextSlot,
     frames: DesktopFrameImport,
+    /// Кому отдавать суммы кадров экрана и записи; `None` — их не считают.
+    frame_sums: Option<SharedFrameSumSink>,
 }
 
 impl DesktopDisplayPlatform {
@@ -87,7 +89,15 @@ impl DesktopDisplayPlatform {
             snapshots,
             gpu,
             frames,
+            frame_sums: None,
         }
+    }
+
+    /// Считать суммы кадров и отдавать их `sink` (прогон, который будут сравнивать).
+    #[must_use]
+    pub fn with_frame_sums(mut self, sink: Option<SharedFrameSumSink>) -> Self {
+        self.frame_sums = sink;
+        self
     }
 }
 
@@ -101,6 +111,10 @@ impl DisplayPlatform for DesktopDisplayPlatform {
         let importer = match &self.frames {
             DesktopFrameImport::NoCamera => absent_camera_importer_factory(),
             DesktopFrameImport::Frames(registry) => packed_raw_importer_factory(registry.clone()),
+        };
+        let config = match &self.frame_sums {
+            Some(sink) => config.with_frame_sums(Arc::clone(sink)),
+            None => config,
         };
         let opened = match self.surface_kind {
             DesktopSurfaceKind::WaylandWindow => {

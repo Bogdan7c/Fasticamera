@@ -264,6 +264,9 @@ impl CameraSession {
         crate::vulkan_backend::camera::video_encoder_sink::EncoderSurfacePolicy {
             image_count: switches.encoder_image_count,
             encoder_write: switches.encoder_write,
+            // Суммы кадров ставит владелец конфига бэкенда (сессия камеры о них не знает).
+            #[cfg(not(target_os = "android"))]
+            frame_sums: None,
         }
     }
 

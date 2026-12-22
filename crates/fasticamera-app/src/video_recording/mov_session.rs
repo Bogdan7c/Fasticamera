@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use shell_contract::surface::NativeSurface;
+use shell_contract::turns::{self, Wait};
 use shell_contract::video_recorder::{
     AudioPacketPoll, RecordingOutput, VideoOutputTarget, VideoPacketPoll, VideoRecorderRuntimeState,
     VideoRecorderSession,
@@ -30,6 +31,7 @@ use super::mov_audio_align::{AudioTrackState, write_aligned_aac, write_aligned_l
 use super::mov_failure::{MuxLoopFailure, failure_from_recorder};
 use super::mov_video_journal::{VideoPlacement, journal_video_written};
 use crate::flight_recorder::MuxPacketJournal;
+use crate::stepped_poll::StepPoll;
 
 const FDK_AAC_PRIMING_SAMPLES: u32 = 1600;
 
@@ -191,9 +193,10 @@ impl MovActiveEncoder {
         let health_w = Arc::clone(&health);
         let has_audio_pipeline = audio_handle.is_some();
 
-        let worker = thread::Builder::new()
-            .name("fasticamera-video-mux".to_owned())
-            .spawn(move || {
+        // Участник очереди ходов: его `health` и `bytes_written` меняют решения службы записи, а пакеты — журнал.
+        let worker = turns::spawn(
+            thread::Builder::new().name("fasticamera-video-mux".to_owned()),
+            move || {
                 run_mux_worker(
                     session,
                     muxer,
@@ -206,10 +209,11 @@ impl MovActiveEncoder {
                     health_w,
                     writer_failure_code,
                 )
-            })
-            .map_err(|err| VideoEncoderPortError::StartFailed {
-                reason: format!("не удалось запустить поток Rust-муксера: {err}"),
-            })?;
+            },
+        )
+        .map_err(|err| VideoEncoderPortError::StartFailed {
+            reason: format!("не удалось запустить поток Rust-муксера: {err}"),
+        })?;
 
         Ok(Self {
             input_surface,
@@ -265,7 +269,7 @@ impl ActiveVideoEncoder for MovActiveEncoder {
                 reason: "поток Rust-муксера уже завершился".to_owned(),
             });
         };
-        match worker.join() {
+        match turns::join(worker) {
             Ok(outcome) => outcome.result,
             Err(_) => Err(VideoEncoderPortError::FinalizeFailed {
                 reason: "паника в потоке Rust-муксера".to_owned(),
@@ -281,10 +285,13 @@ impl ActiveVideoEncoder for MovActiveEncoder {
         self.abort_requested.store(true, Ordering::Release);
         self.stop_requested.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            let _ = turns::join(worker);
         }
     }
 }
+
+/// Срок одного опроса видеокодера в живом режиме.
+const VIDEO_PACKET_POLL: Duration = Duration::from_millis(4);
 
 #[derive(Debug, Clone)]
 struct PendingAacPacket {
@@ -318,7 +325,9 @@ fn run_mux_worker<W: Write + Seek + Send>(
     let mut pending_lpcm: VecDeque<MovAudioChunk> = VecDeque::with_capacity(64);
     let mut pending_aac: VecDeque<PendingAacPacket> = VecDeque::with_capacity(64);
     let mut eos_sent = false;
-    let mut eos_deadline: Option<Instant> = None;
+    // Срок ожидания конца потока кодера: настоящие часы в живом режиме, часы водителя в пошаговом.
+    let mut eos_limit: Option<Wait> = None;
+    let mut poll = StepPoll::begin();
     let mut video_eos_reached = false;
     let mut lpcm_disconnected = !has_audio_pipeline || !matches!(params.audio_kind, RustMuxAudioKind::MovLpcm { .. });
     let mut aac_eos_reached = !has_audio_pipeline || !matches!(params.audio_kind, RustMuxAudioKind::Mp4AacLc { .. });
@@ -338,18 +347,17 @@ fn run_mux_worker<W: Write + Seek + Send>(
     };
 
     while !abort_requested.load(Ordering::Acquire) {
+        poll.next_round(VIDEO_PACKET_POLL);
         if stop_requested.load(Ordering::Acquire) && !eos_sent {
             eos_sent = true;
             let limit = *timeout_ms.lock().unwrap_or_else(PoisonError::into_inner);
-            eos_deadline = Some(Instant::now() + limit);
+            eos_limit = Some(Wait::begin_limited(limit));
             if let Err(err) = session.signal_video_end_of_stream() {
                 mux_failure = Some(failure_from_recorder(&err));
                 break;
             }
         }
-        if let Some(deadline) = eos_deadline
-            && Instant::now() >= deadline
-        {
+        if eos_limit.as_ref().is_some_and(Wait::expired) {
             break;
         }
 
@@ -363,6 +371,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
             loop {
                 match audio_rx.try_recv() {
                     Ok(chunk) => {
+                        poll.note_progress();
                         if let Some(origin) = origin_boottime_us {
                             if let Err(err) = write_aligned_lpcm(
                                 &mut muxer,
@@ -400,6 +409,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
             loop {
                 match session.poll_audio_packet(Duration::from_millis(0)) {
                     Ok(AudioPacketPoll::Packet(pkt)) => {
+                        poll.note_progress();
                         if pkt.is_config {
                             muxer.set_audio_codec_config(&pkt.payload);
                             continue;
@@ -431,6 +441,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
                     }
                     Ok(AudioPacketPoll::Empty) => break,
                     Ok(AudioPacketPoll::EndOfStream) => {
+                        poll.note_progress();
                         aac_eos_reached = true;
                         break;
                     }
@@ -447,8 +458,9 @@ fn run_mux_worker<W: Write + Seek + Send>(
 
         // 2) Опрашиваем видеопакет от аппаратного видеокодера.
         if !video_eos_reached {
-            match session.poll_video_packet(Duration::from_millis(4)) {
+            match session.poll_video_packet(poll.port_wait(VIDEO_PACKET_POLL)) {
                 Ok(VideoPacketPoll::Packet(pkt)) => {
+                    poll.note_progress();
                     if pkt.is_config {
                         muxer.set_video_codec_config(&pkt.payload);
                         continue;
@@ -521,6 +533,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
                 }
                 Ok(VideoPacketPoll::Empty) => {}
                 Ok(VideoPacketPoll::EndOfStream) => {
+                    poll.note_progress();
                     video_eos_reached = true;
                     if aac_eos_reached && lpcm_disconnected {
                         break;

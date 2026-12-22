@@ -22,6 +22,8 @@ mod config;
 #[cfg(not(target_os = "android"))]
 mod desktop;
 mod dual_cam;
+#[cfg(not(target_os = "android"))]
+mod frame_sums;
 mod journal_entry;
 mod mapping;
 mod present_history;
@@ -42,6 +44,8 @@ pub use camera::{
 #[cfg(feature = "test-support")]
 pub use camera::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
 pub use config::VulkanBackendConfig;
+#[cfg(not(target_os = "android"))]
+pub use frame_sums::{FrameSumSink, PictureSum, ScreenFrameSum, SharedFrameSumSink, SumPixelFormat, VideoFrameSum};
 #[cfg(feature = "test-support")]
 pub use readback::ViewfinderReadback;
 #[cfg(not(target_os = "android"))]
@@ -759,6 +763,11 @@ impl DisplayBackend for VulkanDisplayBackend {
             .map_or_else(Vec::new, AttachedDisplay::drain_finished_video_commands)
     }
 
+    #[cfg(not(target_os = "android"))]
+    fn await_frame_answers(&mut self) {
+        self.await_attached_frame_answers();
+    }
+
     fn attach_time(&mut self, time: SharedTimeSource) {
         // Сессия присоединённой surface уже поставила сроки на прежних часах: подмена на ходу смешала бы две шкалы.
         if self.attached.is_some() {
@@ -772,6 +781,11 @@ impl DisplayBackend for VulkanDisplayBackend {
             still.set_clock(Box::new(PortStillClock::new(Arc::clone(&time))));
         }
         self.time = time;
+        // Метод зовёт поток рендера: здесь он узнаёт, что его ведёт водитель по шагам.
+        #[cfg(not(target_os = "android"))]
+        if shell_contract::turns::driven_by_steps() {
+            self.enter_step_mode();
+        }
     }
 
     fn attach_render_wake(&mut self, wake: crate::thread::RenderWake) {

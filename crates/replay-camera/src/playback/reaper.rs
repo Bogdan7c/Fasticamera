@@ -7,6 +7,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use camera_android::fence_poll::{FencePollReading, read_poll_events};
@@ -19,11 +20,39 @@ struct Retiring {
     fences: Vec<OwnedFd>,
 }
 
+/// Сколько кадров у жнеца ещё не в пуле.
+#[derive(Default)]
+struct InFlight {
+    count: Mutex<usize>,
+    idle: Condvar,
+}
+
+impl InFlight {
+    fn add(&self) {
+        *self.lock() += 1;
+    }
+
+    /// Кадр ушёл от жнеца: в пул или в утёкшие.
+    fn done(&self) {
+        let mut count = self.lock();
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.idle.notify_all();
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, usize> {
+        // Под замком только счёт: паника другого потока его не портит.
+        self.count.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Ручка жнеца. Клоны лежат в каждом кадре, отданном приложению.
 #[derive(Clone)]
 pub struct Reaper {
     incoming: Sender<Retiring>,
     leaks: Arc<AtomicU64>,
+    in_flight: Arc<InFlight>,
 }
 
 impl Reaper {
@@ -31,10 +60,28 @@ impl Reaper {
         let (incoming, receiver) = channel();
         let leaks = Arc::new(AtomicU64::new(0));
         let thread_leaks = Arc::clone(&leaks);
+        let in_flight = Arc::new(InFlight::default());
+        let thread_in_flight = Arc::clone(&in_flight);
         std::thread::Builder::new()
             .name("replay-reaper".to_owned())
-            .spawn(move || run(&receiver, &thread_leaks, wait_step, drain_timeout))?;
-        Ok(Self { incoming, leaks })
+            .spawn(move || run(&receiver, &thread_leaks, &thread_in_flight, wait_step, drain_timeout))?;
+        Ok(Self {
+            incoming,
+            leaks,
+            in_flight,
+        })
+    }
+
+    /// Дожидается, пока все отданные буферы вернутся в пул (их fence просигналят), не дольше `limit`; `false` — не
+    /// дождались. Пошаговой подаче: сколько буферов свободно, не должно зависеть от проворства этого потока.
+    pub fn wait_idle(&self, limit: Duration) -> bool {
+        let count = self.in_flight.lock();
+        let (count, _timed_out) = self
+            .in_flight
+            .idle
+            .wait_timeout_while(count, limit, |count| *count > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        *count == 0
     }
 
     /// Сколько буферов оставлено утёкшими: их fence не сигналил.
@@ -48,16 +95,24 @@ impl Reaper {
             drop(buffer);
             return;
         }
+        self.in_flight.add();
         if let Err(refused) = self.incoming.send(Retiring { buffer, fences }) {
             // Поток жнеца умер (паника): дождаться fence некому, значит буфер писать нельзя.
             tracing::error!("поток освобождения кадров не работает: буфер оставлен утёкшим");
             self.leaks.fetch_add(1, Ordering::Relaxed);
             refused.0.buffer.quarantine();
+            self.in_flight.done();
         }
     }
 }
 
-fn run(receiver: &Receiver<Retiring>, leaks: &AtomicU64, wait_step: Duration, drain_timeout: Duration) {
+fn run(
+    receiver: &Receiver<Retiring>,
+    leaks: &AtomicU64,
+    in_flight: &InFlight,
+    wait_step: Duration,
+    drain_timeout: Duration,
+) {
     let mut waiting: Vec<Retiring> = Vec::new();
     let mut closed_at = None;
     loop {
@@ -77,7 +132,7 @@ fn run(receiver: &Receiver<Retiring>, leaks: &AtomicU64, wait_step: Duration, dr
                 }
             }
         }
-        sweep(&mut waiting, leaks, wait_step);
+        sweep(&mut waiting, leaks, in_flight, wait_step);
         if let Some(closed_at) = closed_at {
             if waiting.is_empty() {
                 return;
@@ -86,6 +141,7 @@ fn run(receiver: &Receiver<Retiring>, leaks: &AtomicU64, wait_step: Duration, dr
                 for retiring in waiting.drain(..) {
                     leaks.fetch_add(1, Ordering::Relaxed);
                     retiring.buffer.quarantine();
+                    in_flight.done();
                 }
                 tracing::error!("fence кадров не дождались при остановке: буферы оставлены утёкшими");
                 return;
@@ -95,7 +151,7 @@ fn run(receiver: &Receiver<Retiring>, leaks: &AtomicU64, wait_step: Duration, dr
 }
 
 /// Один проход: ждёт не дольше `wait_step` любого fence и отпускает кадры, у которых сигнальны все.
-fn sweep(waiting: &mut Vec<Retiring>, leaks: &AtomicU64, wait_step: Duration) {
+fn sweep(waiting: &mut Vec<Retiring>, leaks: &AtomicU64, in_flight: &InFlight, wait_step: Duration) {
     if waiting.is_empty() {
         return;
     }
@@ -126,6 +182,7 @@ fn sweep(waiting: &mut Vec<Retiring>, leaks: &AtomicU64, wait_step: Duration) {
             tracing::error!("fence кадра в состоянии ошибки: буфер оставлен утёкшим");
             leaks.fetch_add(1, Ordering::Relaxed);
             waiting.remove(index).buffer.quarantine();
+            in_flight.done();
             continue;
         }
         let mut reading = fence_readings.iter();
@@ -134,6 +191,7 @@ fn sweep(waiting: &mut Vec<Retiring>, leaks: &AtomicU64, wait_step: Duration) {
             .retain(|_| reading.next() != Some(&FencePollReading::Signaled));
         if waiting[index].fences.is_empty() {
             drop(waiting.remove(index).buffer);
+            in_flight.done();
         } else {
             index += 1;
         }

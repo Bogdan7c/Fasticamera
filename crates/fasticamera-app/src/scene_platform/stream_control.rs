@@ -15,7 +15,7 @@
 //! 2. `reconcile`/`ensure_matches`: если идущий поток собран иначе — перезапуск через движок.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use camera_contract::frame_passport::{FrameSequence, StreamPassport};
 use raw_frame_stream::{CpuRead, CpuReadWanted, LosslessFrames, LosslessQueuePlan, RawFrameStream};
@@ -23,6 +23,7 @@ use raw_series::BufferLayout;
 use raw_series::scene::SceneStream;
 use raw_series_recorder::{StreamInput, record_bytes_per_frame};
 use settings_contract::RawSceneSwitch;
+use shell_contract::turns::Wait;
 
 use super::frame_bytes::PlatformFrameBytes;
 use super::restart::{RestartRequest, StreamRestarter};
@@ -233,7 +234,7 @@ impl SceneStreamControl {
     /// Ждёт, пока каждый из `streams` вернётся собранным как надо. Сначала поток обязан пропасть или смениться,
     /// поэтому условие — «идёт И собран как надо»: старый, неверный поток под него не подходит.
     fn wait_until_rebuilt(&self, streams: &[SceneStream], scene_wanted: bool) -> bool {
-        let deadline = Instant::now() + self.settings.rebuild_timeout;
+        let wait = Wait::begin_limited(self.settings.rebuild_timeout);
         loop {
             if streams
                 .iter()
@@ -241,10 +242,10 @@ impl SceneStreamControl {
             {
                 return true;
             }
-            if Instant::now() >= deadline {
+            if wait.expired() {
                 return false;
             }
-            std::thread::sleep(self.settings.rebuild_poll);
+            wait.pause(self.settings.rebuild_poll);
         }
     }
 }

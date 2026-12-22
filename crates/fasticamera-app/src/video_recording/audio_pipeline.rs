@@ -5,11 +5,13 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use crate::stepped_poll::StepPoll;
 use audio_engine::{AtomicAudioLevelMeter, AudioClockPolicy, AudioDspConfig, AudioDspProcessor, PcmSampleFormat};
 use shell_contract::audio_capture::{
     AudioActualBackend, AudioCaptureBackendKind, AudioCaptureError, AudioCaptureService, AudioCaptureSpec,
     AudioInputSource, AudioPlaybackCoexistenceState, AudioRouteInfo,
 };
+use shell_contract::turns;
 use shell_contract::video_recorder::AudioPcmQueue;
 use video_contract::{
     AudioDspSettings, AudioGainDb, AudioLevelSnapshot, AudioLimiterToggle, AudioPipelineMode, AudioRecordingConfig,
@@ -171,10 +173,11 @@ impl AudioPipelineHandle {
         };
 
         let shared_w = Arc::clone(&shared);
-        let worker = thread::Builder::new()
-            .name("fasticamera-audio".to_owned())
-            .spawn(move || run_audio_worker(stream, processor, sink, shared_w))
-            .map_err(|err| format!("не удалось запустить поток fasticamera-audio: {err}"))?;
+        // Участник очереди ходов: уровень звука виден на экране, а блоки идут в файл и журнал.
+        let worker = turns::spawn(thread::Builder::new().name("fasticamera-audio".to_owned()), move || {
+            run_audio_worker(stream, processor, sink, shared_w)
+        })
+        .map_err(|err| format!("не удалось запустить поток fasticamera-audio: {err}"))?;
 
         Ok(Self {
             route,
@@ -236,7 +239,7 @@ impl AudioPipelineHandle {
     fn stop_inner(&mut self) -> AudioPipelineSummary {
         self.shared.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            let _ = turns::join(worker);
         }
         if let Some(q) = self.aac_queue.take() {
             q.signal_eos();
@@ -273,6 +276,9 @@ impl Drop for AudioPipelineHandle {
     }
 }
 
+/// Пауза пустого круга после роспуска очереди ходов (в живом режиме ждёт сам микрофон).
+const EMPTY_READ_PAUSE: std::time::Duration = std::time::Duration::from_millis(4);
+
 fn run_audio_worker(
     mut stream: Box<dyn shell_contract::audio_capture::AudioCaptureStream>,
     mut processor: AudioDspProcessor,
@@ -287,7 +293,10 @@ fn run_audio_worker(
     let mut out_buf = vec![0_u8; AUDIO_BLOCK_FRAMES_CAP * out_bps];
     let mut read_count = 0_u64;
 
+    let mut poll = StepPoll::begin();
     while !shared.stop.load(Ordering::Acquire) {
+        // Пустой блок (микрофон ещё не набрал) в пошаговом режиме отдаёт ход: часы двигает только водитель.
+        poll.next_round(EMPTY_READ_PAUSE);
         let status = match stream.read_chunk(&mut raw_buf) {
             Ok(s) => s,
             Err(err) => {
@@ -298,6 +307,7 @@ fn run_audio_worker(
         if status.frames_read == 0 || status.bytes_read == 0 {
             continue;
         }
+        poll.note_progress();
         if status.timestamp_available {
             shared.ts_available.fetch_add(1, Ordering::Relaxed);
         } else {

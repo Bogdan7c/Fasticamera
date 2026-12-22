@@ -15,9 +15,10 @@
 //! а потребитель узнаёт, сколько тиков он пропустил (`skipped`), и видит это в счётчиках.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::clock::MonotonicNanos;
+use crate::turns::Wait;
 
 #[path = "vsync_timelines.rs"]
 mod timelines;
@@ -162,8 +163,7 @@ impl VsyncSlot {
     /// Ждёт тик с номером больше `after_sequence` не дольше `timeout`.
     /// Остановка приоритетнее готового тика: потребитель должен выйти, а не рисовать дальше.
     pub fn wait_next(&self, after_sequence: u64, timeout: Duration) -> VsyncWait {
-        // Крайний срок считаем один раз: ложные пробуждения не удлиняют ожидание.
-        let deadline = Instant::now().checked_add(timeout);
+        let mut wait = None;
         let mut state = self.lock_state();
         loop {
             if state.stopped {
@@ -177,19 +177,10 @@ impl VsyncSlot {
                 let skipped = tick.sequence - after_sequence - 1;
                 return VsyncWait::Tick { tick, skipped };
             }
-            let remaining = match deadline {
-                Some(deadline) => deadline.saturating_duration_since(Instant::now()),
-                // Срок не представим (огромный timeout): ждём порциями, пока не придёт тик или стоп.
-                None => Duration::from_secs(3600),
-            };
-            if remaining.is_zero() {
+            let Some(woken) = self.sleep_for_tick(&mut wait, timeout, state) else {
                 return VsyncWait::TimedOut;
-            }
-            let (guard, _) = self
-                .tick_or_stop
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(PoisonError::into_inner);
-            state = guard;
+            };
+            state = woken;
         }
     }
 
@@ -209,7 +200,7 @@ impl VsyncSlot {
     /// Как [`Self::wait_next`], но ещё и просыпается от [`Self::kick`]. Остановка приоритетнее всего, свежий тик —
     /// приоритетнее пробуждения (и сбрасывает его: потребитель всё равно сделает «всё, что накопилось», вместе с тиком).
     pub fn wait_next_or_kick(&self, after_sequence: u64, timeout: Duration) -> VsyncOrKick {
-        let deadline = Instant::now().checked_add(timeout);
+        let mut wait = None;
         let mut state = self.lock_state();
         loop {
             if state.stopped {
@@ -227,19 +218,32 @@ impl VsyncSlot {
             if std::mem::take(&mut state.kicked) {
                 return VsyncOrKick::Kicked;
             }
-            let remaining = match deadline {
-                Some(deadline) => deadline.saturating_duration_since(Instant::now()),
-                None => Duration::from_secs(3600),
-            };
-            if remaining.is_zero() {
+            let Some(woken) = self.sleep_for_tick(&mut wait, timeout, state) else {
                 return VsyncOrKick::TimedOut;
-            }
-            let (guard, _) = self
-                .tick_or_stop
-                .wait_timeout(state, remaining)
-                .unwrap_or_else(PoisonError::into_inner);
-            state = guard;
+            };
+            state = woken;
         }
+    }
+
+    /// Один сон в ожидании тика; `None` — предел вышел. Предел общий на всё ожидание (ложные пробуждения его не
+    /// удлиняют), а в пошаговом режиме идёт по часам водителя.
+    fn sleep_for_tick<'a>(
+        &'a self,
+        wait: &mut Option<Wait>,
+        timeout: Duration,
+        state: MutexGuard<'a, SlotState>,
+    ) -> Option<MutexGuard<'a, SlotState>> {
+        // Проверка без сна не начинает ожидание: иначе опрос выглядел бы для водителя работой потока.
+        if timeout.is_zero() {
+            return None;
+        }
+        // Ожидание одно на весь цикл и начинается только перед первым настоящим сном.
+        let wait = wait.get_or_insert_with(|| Wait::begin_limited(timeout));
+        let remaining = wait.remaining();
+        if remaining.is_some_and(|left| left.is_zero()) {
+            return None;
+        }
+        Some(wait.sleep_at_most(&self.state, &self.tick_or_stop, state, remaining))
     }
 
     /// Останавливает ящик: все ожидающие просыпаются с [`VsyncWait::Stopped`]. Повторный вызов безвреден.

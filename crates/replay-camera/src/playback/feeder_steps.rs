@@ -59,6 +59,6 @@ impl Feeder {
             self.report_holding();
         }
         self.forget_follower_due();
-        self.control.pause(self.stage.time.real_wait(std::time::Duration::ZERO));
+        self.pause(self.stage.time.real_wait(std::time::Duration::ZERO));
     }
 }

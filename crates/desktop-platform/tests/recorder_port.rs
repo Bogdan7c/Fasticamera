@@ -24,7 +24,7 @@ use desktop_platform::event_link::EventLink;
 use desktop_platform::run_journal::{JOURNAL_FILE_NAME, RunJournal};
 use desktop_platform::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
 use desktop_platform::stubs::video_recorder::{
-    DesktopVideoRecorder, FILE_NOT_WRITTEN_NOTICE_KEY, RecordingLog, RecordingState,
+    DesktopVideoRecorder, FILE_NOT_WRITTEN_NOTICE_KEY, FreeSpace, RecordingLog, RecordingState,
 };
 use fasticamera::video_recording::ShellVideoEncoderPort;
 use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
@@ -394,6 +394,15 @@ fn sound_permission_follows_the_source_and_free_space_is_the_real_disk_value() {
         free.abs_diff(measured) <= tolerance,
         "свободное место {free} расходится с диском {measured}"
     );
+
+    // Прогон, который сравнивают, объявляет место сам: диск ПК ни при чём.
+    let declared = Arc::into_inner(sounding.recorder)
+        .expect("приёмник больше никому не нужен")
+        .with_free_space(FreeSpace::Declared(7));
+    let target = VideoOutputTarget::FilePath {
+        path: missing.to_string_lossy().into_owned(),
+    };
+    assert_eq!(declared.available_space_bytes(&target).expect("объявлено"), 7);
 }
 
 /// Независимое измерение свободного места тестом: `df` той же папки.

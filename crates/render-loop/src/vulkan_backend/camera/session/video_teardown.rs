@@ -7,14 +7,13 @@
 //! Срок ожидания простоя — `STEP_DRAIN_TIMEOUT`: GPU не освободился — учтённая утечка, как раньше, но поток не стоит.
 //! Блокирующее снятие остаётся только там, где результат нужен немедленно (перевзвод, закрытие сессии).
 
-use std::time::Instant;
-
 use gpu_vulkan::swapchain::DisplayTarget;
 
 use super::super::pipelines::CameraPipelines;
 use super::super::video_path::step_ring::STEP_DRAIN_TIMEOUT;
 use super::super::video_path::teardown::{TeardownAction, TeardownStage};
 use super::{CameraSession, LOG_TARGET};
+use crate::step_mode::decision_instant;
 
 impl CameraSession {
     /// Начинает снятие взвода: этап хвоста или сразу ожидание простоя шагов. Повторный вызов ничего не меняет.
@@ -24,7 +23,7 @@ impl CameraSession {
             return;
         };
         if armed.teardown.is_none() {
-            armed.teardown = Some(TeardownStage::begin(tail_pending, Instant::now()));
+            armed.teardown = Some(TeardownStage::begin(tail_pending, decision_instant(&self.time)));
         }
     }
 
@@ -62,7 +61,7 @@ impl CameraSession {
         };
         // Простой — это И шаги видео, И сабмиты показа, И видеофото: все они читают выход цепочки.
         let gpu_idle = armed.steps.is_idle() && display_submits_idle(display) && still_idle;
-        let action = stage.advance(tail_pending, gpu_idle, Instant::now(), STEP_DRAIN_TIMEOUT);
+        let action = stage.advance(tail_pending, gpu_idle, decision_instant(&self.time), STEP_DRAIN_TIMEOUT);
         armed.teardown = Some(stage);
         match action {
             TeardownAction::WaitForTail | TeardownAction::WaitForSteps => {}

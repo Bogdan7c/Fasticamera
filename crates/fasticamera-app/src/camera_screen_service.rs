@@ -81,6 +81,9 @@ use crate::viewfinder_control::ControlDelivery;
 mod diagnostics;
 #[path = "camera_screen_service_edges.rs"]
 mod edges;
+#[cfg(not(target_os = "android"))]
+#[path = "camera_screen_service_remote.rs"]
+mod remote;
 #[path = "camera_screen_service_scene.rs"]
 mod scene;
 #[path = "camera_screen_service_settings.rs"]
@@ -294,6 +297,9 @@ pub struct CameraScreenService {
     scene_recording: Option<SceneRecordingWiring>,
     /// Владелец раздачи сцен по сети (один на процесс, переживает переустановку экрана); `None` — раздачи нет.
     scene_sharing: Option<crate::lan_sharing::SceneSharingHandle>,
+    /// Куда класть ручки установленного экрана для прогона сцены на ПК.
+    #[cfg(not(target_os = "android"))]
+    remote: crate::scene_replay::ScreenRemote,
 }
 
 impl CameraScreenService {
@@ -329,6 +335,8 @@ impl CameraScreenService {
             video: video::ScreenVideoLink::new(),
             scene_recording: None,
             scene_sharing: None,
+            #[cfg(not(target_os = "android"))]
+            remote: Default::default(),
         }
     }
 
@@ -449,6 +457,8 @@ impl CameraScreenService {
                     _orientation_sensor: OrientationSensor::start(env.services.motion.as_ref()),
                 });
                 self.status = CameraScreenStatus::Installed;
+                #[cfg(not(target_os = "android"))]
+                self.publish_remote();
                 // Ориентацию экран узнаёт сразу, а не при следующем повороте телефона.
                 if let Some(orientation) = env.orientation {
                     self.route_orientation(orientation);
@@ -492,6 +502,8 @@ impl CameraScreenService {
         self.recovery = RecoveryPlan::default();
         self.remember_input_stats();
         self.installed = None;
+        #[cfg(not(target_os = "android"))]
+        self.remote.withdraw();
         // Сценарий приносит свой рекордер: запись службы сохраняется, чтобы два рекордера не делили кодер.
         self.video.screen_suspended();
         self.capture.completion_slot().detach();
@@ -533,6 +545,8 @@ impl CameraScreenService {
     fn note_dropped_by_renderer(&mut self, now: Instant, gpu: &GpuServices) {
         self.remember_input_stats();
         self.installed = None;
+        #[cfg(not(target_os = "android"))]
+        self.remote.withdraw();
         self.capture.completion_slot().detach();
         self.recovery_counters.renderer_drops += 1;
         // Экран, проживший «здоровый» срок, — новый сбой, а не повтор прежнего.

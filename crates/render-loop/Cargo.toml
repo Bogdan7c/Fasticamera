@@ -46,6 +46,11 @@ serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+# Только ПК: суммы кадров пошагового прогона (`sim-10`) считаются той же CRC32C, что и сцены (своя реализация,
+# аппаратный путь). На телефоне сумм нет.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+raw-series.workspace = true
+
 [features]
 # Швы отказов бэкенда для тестов (пробрасывается в gpu-vulkan). В боевые сборки НЕ включается.
 fault-injection = ["gpu-vulkan/fault-injection"]
