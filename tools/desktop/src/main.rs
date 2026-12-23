@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 use fasticamera_desktop::agent_socket::client::{reply_is_ok, run_control};
 use fasticamera_desktop::cli::{EXIT_USAGE, Invocation, RepoDefaults, USAGE, parse_invocation};
+use fasticamera_desktop::reconcile::command::run_reconcile;
 use fasticamera_desktop::run::{print_summary, run_application};
 use fasticamera_desktop::stepped::commands::{CommandAnswer, run_compare, run_play, run_steps, run_verify};
 
@@ -41,6 +42,7 @@ fn main() -> ExitCode {
         Ok(Invocation::Steps(args)) => answer(run_steps(&args)),
         Ok(Invocation::Verify(args)) => answer(run_verify(&args)),
         Ok(Invocation::Compare(args)) => answer(run_compare(&args)),
+        Ok(Invocation::Reconcile(args)) => answer(run_reconcile(&args)),
         Ok(Invocation::Control(control)) => {
             match run_control(control.socket.as_deref(), &control.data_root, &control.command_line) {
                 Ok(reply) => {

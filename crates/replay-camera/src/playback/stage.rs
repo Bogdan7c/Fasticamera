@@ -1,5 +1,6 @@
 //! Общее для всех сессий одного бэкенда: настройки, журнал, пометки, шкала времени, чтение и освобождение кадров.
 
+use shell_contract::material_start::MaterialStart;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
@@ -73,12 +74,20 @@ pub(crate) struct Stage {
     primary_requested: AtomicBool,
     /// Срок ближайшего ещё не поданного кадра второй камеры, идущей за основной; `NO_FOLLOWER` — ждать некого.
     follower_due_ns: AtomicI64,
+    /// Первый кадр материала основной камеры объявляется здесь, до того как отдан.
+    pub(super) material_start: MaterialStart,
 }
 
 /// Значение `follower_due_ns`, когда второй камере нечего подавать.
 const NO_FOLLOWER: i64 = i64::MAX;
 
 impl Stage {
+    /// Объявлять начало материала этому получателю (рендеру приложения).
+    pub(crate) fn announcing(mut self, material_start: MaterialStart) -> Self {
+        self.material_start = material_start;
+        self
+    }
+
     pub(crate) fn new(
         config: ReplayConfig,
         notices: Notices,
@@ -103,6 +112,7 @@ impl Stage {
             primary_last_ns: AtomicI64::new(0),
             primary_requested: AtomicBool::new(false),
             follower_due_ns: AtomicI64::new(NO_FOLLOWER),
+            material_start: MaterialStart::default(),
         })
     }
 

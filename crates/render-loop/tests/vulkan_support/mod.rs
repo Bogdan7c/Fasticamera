@@ -110,6 +110,7 @@ pub fn held_white(kelvin: f64) -> WhiteLinks {
         },
         transition: WhiteTransition::Immediate,
         request: None,
+        from_answer: None,
     });
     links
 }

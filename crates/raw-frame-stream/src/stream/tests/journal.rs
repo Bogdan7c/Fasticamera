@@ -133,6 +133,15 @@ pub(super) fn lines_of_kind<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a Value
     lines.iter().filter(|line| line["k"] == kind).collect()
 }
 
+/// События файла, кроме намеренных пропусков: кадры стенда рендер не забирает, и каждый следующий замещает прежний
+/// (`frame_skipped`, проверяется в `journal_discards`).
+pub(super) fn events_beyond_skips(lines: &[Value]) -> Vec<&Value> {
+    lines_of_kind(lines, "event")
+        .into_iter()
+        .filter(|line| line["event"] != "frame_skipped")
+        .collect()
+}
+
 /// Результат кадра с экспозицией, ISO и «заявленной длительностью кадра», зависящими от индекса кадра.
 /// Метка экспозиции вернулась (как у штатного повторяющегося запроса): потерянная метка — отдельное событие основы,
 /// его проверяют тесты слоёв (`journal_layers`), а не эти.
@@ -204,7 +213,7 @@ fn every_published_frame_lands_in_the_journal_with_its_own_metadata() {
             "запись несёт метку времени отдачи"
         );
     }
-    assert!(lines_of_kind(&lines, "event").is_empty(), "ровный темп: потерь нет");
+    assert!(events_beyond_skips(&lines).is_empty(), "ровный темп: потерь нет");
 }
 
 #[test]
@@ -254,7 +263,7 @@ fn a_camera_loss_is_journaled_with_exact_counts_and_leaves_the_counters_untouche
     publish_steady_then_gap(&without_journal, 8, lost);
     let lines = journal.finish();
 
-    let losses: Vec<&Value> = lines_of_kind(&lines, "event");
+    let losses = events_beyond_skips(&lines);
     assert_eq!(losses.len(), 1, "одна дыра — одно событие");
     let event = losses[0];
     assert_eq!(event["event"], "frame_lost");
@@ -274,7 +283,7 @@ fn a_camera_loss_is_journaled_with_exact_counts_and_leaves_the_counters_untouche
     // Событие стоит прямо перед записью кадра, раскрывшего дыру.
     let event_position = lines
         .iter()
-        .position(|line| line["k"] == "event")
+        .position(|line| line["event"] == "frame_lost")
         .expect("событие есть");
     assert_eq!(lines[event_position + 1]["k"], "camera_frame");
     assert_eq!(lines[event_position + 1]["sensor_ns"], after_gap);
@@ -313,7 +322,11 @@ fn journal_records_are_handed_over_after_the_hub_lock_is_released() {
     let lines = journal.finish();
 
     let expected_records = lines_of_kind(&lines, "camera_frame").len() + lines_of_kind(&lines, "event").len();
-    assert_eq!(expected_records, 9 + 1, "девять кадров и одно событие потери");
+    assert_eq!(
+        expected_records,
+        9 + 1 + 8,
+        "девять кадров, одно событие потери и восемь замещений (кадры никто не забирает)"
+    );
     assert_eq!(emissions.len(), expected_records, "крючок видел каждую отданную запись");
     assert!(
         emissions.iter().all(|free| *free),

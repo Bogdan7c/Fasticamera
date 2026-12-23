@@ -21,6 +21,8 @@ pub struct DebugSettingsText {
     pub raw_scene_group: String,
     /// Название тумблера записи RAW-сцены.
     pub raw_scene: String,
+    /// Название тумблера кадров-эталонов сцены.
+    pub reference_frames: String,
     /// Пояснение под тумблером: что снимает кнопка записи, цена, зависимость от журнала и момент действия. Тумблер
     /// применяется сразу (`ApplyMoment::Immediately`), а поток камеры пересобирается позже (E100), поэтому про
     /// «когда вступит» говорит этот текст.
@@ -110,9 +112,11 @@ impl Default for DebugSettingsText {
                 .to_owned(),
             raw_scene_group: "Scene".to_owned(),
             raw_scene: "RAW Scene".to_owned(),
+            reference_frames: "Reference Frames".to_owned(),
             raw_scene_footnote: "While on, the record button in Video mode captures a RAW scene instead of a video: \
                                  uncompressed sensor frames with sensors and sound, about 16 s at 60 fps after a \
-                                 short warm-up. The journal is switched on with it. Applies when you close Settings."
+                                 short warm-up. The journal is switched on with it. Applies when you close Settings. Reference \
+                                 Frames also saves one finished video frame per second of the scene, uncompressed."
                 .to_owned(),
             scene_sharing_group: "Scene Sharing".to_owned(),
             scene_sharing: "Share Scenes".to_owned(),

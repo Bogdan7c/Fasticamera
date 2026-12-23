@@ -3,16 +3,67 @@
 //! [`super::super::journal`]; здесь лишь вопросы к владельцам состояния и передача фактов (наблюдение, решений не
 //! меняет).
 
-use frame_journal::record::EventRecord;
+use std::sync::Arc;
+
+use camera_contract::frame_passport::RawFramePassport;
+use frame_journal::record::{EventRecord, FrameKey};
 use gpu_vulkan::swapchain::{PastPresentation, PresentOutcome as GpuPresentOutcome, SwapchainError};
 
 use super::super::continuity::Composed;
+use super::super::frame_role::ViewfinderFrameRole;
+use super::super::journal::pace::skip_reason_of;
 use super::super::journal::screen::{PresentedTick, ShownFrame, TickCause};
 use super::super::pipelines::CameraPipelines;
 use super::{CameraSession, Content, Recorded};
 use crate::backend::PresentOutcome;
 
+/// Ключ кадра журнала по паспорту.
+fn journal_key_of(passport: &RawFramePassport) -> FrameKey {
+    FrameKey {
+        seq: passport.sequence.0,
+        sensor_ns: passport.sensor_timestamp.as_nanos(),
+    }
+}
+
 impl CameraSession {
+    /// Кадр дошёл до подготовки: все собранные к этому моменту ответы видеокарты называются на нём (`answers_taken`).
+    /// Кадр чужого потока (поток сменился без паузы) ничего не получает — ждавшие ответы принадлежали прежнему.
+    pub(super) fn journal_taken_answers(&mut self, passport: &RawFramePassport) {
+        let same_stream = self
+            .active_stream_passport
+            .as_ref()
+            .is_some_and(|previous| Arc::ptr_eq(previous, &passport.stream));
+        if !same_stream {
+            self.answers.forget_waiting();
+            return;
+        }
+        let taken_on = journal_key_of(passport);
+        let journal = self.viewfinder.journal();
+        self.answers.deliver(self.stream_generation, taken_on, |source| {
+            journal.answers_taken(source, taken_on)
+        });
+    }
+
+    /// Кадр замкнул обмен о белой с движком: запись `white_exchange`. Зовётся сразу после решения белой.
+    pub(super) fn journal_white_exchange(&mut self, passport: &RawFramePassport) {
+        let journal = self.viewfinder.journal();
+        if !journal.is_active() {
+            return;
+        }
+        if let Some(exchange) = self.white.exchange_on(journal_key_of(passport)) {
+            journal.white_exchange(exchange);
+        }
+    }
+
+    /// Кадр не пойдёт ни в шаг видео, ни на экран из-за своей роли (серия, вспышка): он называется пропущенным.
+    pub(super) fn journal_skipped_frame(&self, passport: &RawFramePassport, role: ViewfinderFrameRole) {
+        if let Some(reason) = skip_reason_of(role) {
+            self.viewfinder
+                .journal()
+                .frame_skipped(journal_key_of(passport), reason);
+        }
+    }
+
     /// Счётчик повторных импортов буфера камеры ДО вызова импорта (`None` — журнал выключен, читать не нужно).
     ///
     /// Единственное место, где событие рождается из счётчика: кэш импортов принадлежит другому crate-у

@@ -24,6 +24,8 @@ pub struct SceneSpec {
     pub appearance: SyntheticAppearance,
     /// Текст журнала сцены (записанные действия человека); `None` — заглушка без входов.
     pub journal: Option<String>,
+    /// Белое сцены (`config-white.json`); `None` — не записано, порт начинает с запасным светом.
+    pub white: Option<String>,
 }
 
 impl SceneSpec {
@@ -38,6 +40,7 @@ impl SceneSpec {
             acts,
             appearance: SyntheticAppearance::RECOGNIZABLE,
             journal: None,
+            white: None,
         }
     }
 }
@@ -57,16 +60,18 @@ pub fn write_scene_from(directory: &Path, name: &str, spec: SceneSpec) -> Synthe
         i32::try_from(LAYOUT.width).expect("ширина"),
         i32::try_from(LAYOUT.height).expect("высота"),
     );
+    let mut configs = vec![(
+        ConfigPart::LaunchConfig,
+        r#"{"device":{"make":"OnePlus","model":"CPH2447"}}"#.to_owned(),
+    )];
+    configs.extend(spec.white.map(|text| (ConfigPart::White, text)));
     let inputs = SyntheticInputs {
         camera_descriptions: vec![
             ("1", description(tags::LENS_FACING_FRONT, 3.0, size)),
             ("2", description(tags::LENS_FACING_BACK, 5.5, size)),
             ("3", description(tags::LENS_FACING_BACK, 2.2, size)),
         ],
-        configs: vec![(
-            ConfigPart::LaunchConfig,
-            r#"{"device":{"make":"OnePlus","model":"CPH2447"}}"#.to_owned(),
-        )],
+        configs,
         journal: spec.journal,
     };
     write_synthetic_scene_with_inputs(directory, &plan, &inputs).expect("сцена пишется")

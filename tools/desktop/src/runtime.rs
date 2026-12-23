@@ -11,6 +11,7 @@ use desktop_platform::app::display::DesktopSurfaceKind;
 use desktop_platform::app::launch::DesktopLaunchOptions;
 use desktop_platform::stubs::video_recorder::FreeSpace;
 use desktop_platform::vsync::RefreshRate;
+use gpu_vulkan::swapchain::DisplayColorReport;
 
 use crate::agent_socket::client::SOCKET_FILE_NAME;
 use crate::agent_socket::executor::{CommandExecutor, QuitSignal, WindowControl};
@@ -101,6 +102,8 @@ impl ToolRuntime {
                     refresh_rate: settings.refresh_rate,
                     source: None,
                     frame_sums: None,
+                    phone_tempo: None,
+                    color_report: DisplayColorReport::AsSurface,
                     free_space: FreeSpace::OfTheDisk,
                 },
                 scenes_root,

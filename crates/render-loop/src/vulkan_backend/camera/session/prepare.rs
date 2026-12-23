@@ -63,6 +63,7 @@ impl CameraSession {
             // нетронутыми, считаются отдельно (не «пропуск» в «ровно один раз»).
             (ViewfinderPoll::NewFrame(lease), _) if !viewfinder_frame_role(lease.passport()).is_shown() => {
                 let role = viewfinder_frame_role(lease.passport());
+                self.journal_skipped_frame(lease.passport(), role);
                 lease.release_unused();
                 match role {
                     ViewfinderFrameRole::Bracket => self.viewfinder.counters_mut().bracket_frames_skipped += 1,
@@ -112,6 +113,8 @@ impl CameraSession {
     /// Поток камеры ушёл: подсказки, параметры и замеры прежнего потока забываются (следующий кадр — другой поток,
     /// решение 42). Общая часть тика видоискателя и шага видео.
     pub(super) fn forget_inactive_stream(&mut self) {
+        // Кадра этого потока, решения которого могли бы изменить ждущие ответы, больше не будет.
+        self.answers.forget_waiting();
         self.video_path.abort_stabilizer_queue(&mut self.viewfinder);
         // Опрос неактивного потока повторяется на каждом тике: журналу — только переход «был активен → неактивен».
         let stream_was_active = self.active_stream_passport.is_some();
@@ -158,8 +161,11 @@ impl CameraSession {
         now: MonotonicNanos,
     ) -> Prepared {
         let gamut = gamut_for_display(color_space);
+        // ДО решений белой и AE: этот кадр — первый, который уже мог изменить ждущий ответ видеокарты.
+        self.journal_taken_answers(lease.passport());
         // Белая решается до параметров: какая белая идёт в ISP и показывать ли кадр (статистика — расписание AE).
         let plan = self.white.plan_frame(lease.passport());
+        self.journal_white_exchange(lease.passport());
         // Наш AE (если включён): остаточная подтяжка этого кадра и его потребность в статистике. Подтяжка входит
         // в параметры кадра, поэтому решается до них.
         let exposure_plan = self
@@ -184,6 +190,9 @@ impl CameraSession {
                 .prepare_with_output_profile(lease.passport(), plan.white, exposure_gain, gamut, output_profile);
         self.viewfinder.note_params(&decision);
         self.journal_params_decision(&lease, &decision, plan.white, exposure_gain);
+        // Цвет экрана — вход порта (sim-11): под него посчитаны параметры этого кадра.
+        let frame = frame_identity(&lease);
+        self.viewfinder.journal_mut().note_screen_color(frame, color_space);
         // Упоры считаются в кэше при смене входов; на доску уходят, только если изменились.
         self.look_stops.sync(&self.params);
         if let ParamsOutcome::Unavailable(reason) = &decision.outcome {

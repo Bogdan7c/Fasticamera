@@ -38,7 +38,7 @@ use crate::three_a_status::ControlAdjustment;
 use crate::white::{
     RememberedOrigin, ResumeRuleChoice, WhiteCancelCause, WhiteConfig, WhiteFollowPause, WhiteFollowRecord,
     WhiteFollowSpeed, WhiteMemoryLoad, WhiteMemoryStartup, WhiteMemoryState, WhiteRequestOutcome, WhiteRequestResult,
-    WhiteRequestState, WhiteResumeRule, WhiteStatus, WhiteTakeReport,
+    WhiteRequestState, WhiteResumeRule, WhiteStart, WhiteStatus, WhiteTakeReport,
 };
 
 /// Что владелец просит донести наружу (события и память), в порядке появления.
@@ -95,6 +95,15 @@ pub(in crate::engine) enum ManualOutcome {
     AlreadyHeld,
 }
 
+/// Что значит следующий выход приложения на передний план.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextForeground {
+    /// Возобновление: действует правило возобновления.
+    Resumes,
+    /// Первый выход повтора сцены: белая продолжается без вопроса.
+    Continues,
+}
+
 /// Заявка, ожидающая ответа.
 #[derive(Debug, Clone, Copy)]
 struct Pending {
@@ -116,6 +125,8 @@ enum Request {
 pub(super) struct WhiteOwner {
     config: WhiteConfig,
     opening_source: WhiteSourceId,
+    /// Что значит следующий выход на передний план.
+    next_foreground: NextForeground,
     /// Правило, которое выбрал человек (в этом запуске или раньше — из памяти). `None` — выбора нет, действует
     /// умолчание конфига: см. [`Self::resume_rule`].
     chosen_rule: Option<WhiteResumeRule>,
@@ -125,6 +136,9 @@ pub(super) struct WhiteOwner {
     limits: Vec<ControlAdjustment>,
     /// Как переехать к `held`: переход последнего изменения (рендер сравнивает белую, а не номер).
     transition: WhiteTransition,
+    /// Заявка, ответ на которую учтён последним, пока белую с тех пор не меняли иначе
+    /// ([`WhiteDirective::from_answer`]).
+    from_answer: Option<WhiteRequestId>,
     request: Request,
     /// Чем кончилась последняя заявка.
     last_result: Option<WhiteRequestResult>,
@@ -183,11 +197,13 @@ impl WhiteOwner {
         Self {
             config,
             opening_source,
+            next_foreground: NextForeground::Resumes,
             chosen_rule: remembered.resume_rule,
             follow: WhiteFollow::restored(config.follow, remembered.follow, opening_source),
             held,
             limits,
             transition: WhiteTransition::Immediate,
+            from_answer: None,
             request: Request::Idle,
             last_result: None,
             last_take: None,
@@ -197,6 +213,19 @@ impl WhiteOwner {
             memory_startup,
             notices,
         }
+    }
+
+    /// Откуда машина начинает работу (см. [`WhiteStart`]).
+    pub(super) fn starting_as(mut self, start: WhiteStart) -> Self {
+        if let WhiteStart::ContinuesScene(continued) = start {
+            // Запасная белая — это «памяти нет»: продолжать нечего, источник спрашивается как при запуске.
+            if self.held.origin != WhiteOrigin::Fallback {
+                self.next_foreground = NextForeground::Continues;
+                self.transition = continued.transition;
+            }
+            self.follow = self.follow.paced(continued.pacing);
+        }
+        self
     }
 
     // ---- Входы машины ----
@@ -221,6 +250,7 @@ impl WhiteOwner {
                 origin: WhiteOrigin::Manual,
             };
             self.transition = transition;
+            self.from_answer = None;
             self.notices.push(WhiteNotice::Changed(self.held));
         }
         if !clamped.adjustments.is_empty() {
@@ -342,6 +372,9 @@ impl WhiteOwner {
     /// скрыты. Если не спрашивать — заявка не заводится, кадры не скрываются, белая не меняется ни на бит.
     /// Включённое слежение сильнее правила: спрашивает всегда (WB50), кроме замороженного блокировкой (WB55).
     pub(super) fn on_foreground(&mut self) {
+        if std::mem::replace(&mut self.next_foreground, NextForeground::Resumes) == NextForeground::Continues {
+            return;
+        }
         let source = match self.follow.source() {
             Some(_) if self.follow.is_frozen() => return,
             Some(source) => source,
@@ -447,6 +480,7 @@ impl WhiteOwner {
             self.stale_answers += 1;
             return;
         }
+        self.from_answer = Some(answer.request);
         if pending.purpose == RequestPurpose::FollowAsk {
             self.on_follow_answer(pending, answer.outcome);
             return;
@@ -518,6 +552,7 @@ impl WhiteOwner {
                 Request::Waiting(pending) => Some(pending.request),
                 Request::Idle => None,
             },
+            from_answer: self.from_answer,
         }
     }
 

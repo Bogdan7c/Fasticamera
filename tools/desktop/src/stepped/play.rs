@@ -10,17 +10,21 @@ use std::time::{Duration, Instant};
 use desktop_platform::app::launch::BUILD_REVISION;
 use desktop_platform::stepping::{DriverError, StepOutcome, StepTotals};
 use desktop_platform::storage::{DataRoot, DesktopDirectories, StorageError};
+use fasticamera::scene_replay::RunMode;
 use replay_camera::device::{PlanError, VirtualDevicePlan};
 use serde::Serialize;
 use serde_json::json;
+use shell_contract::answer_schedule::PhoneTempoReport;
 
-use super::args::{PlayArgs, RecordedActions, VideoRecord};
+use super::args::{PlayArgs, RecordedActions, ReferenceFrames, VideoRecord};
 use super::human::{HumanError, RepeatedAction, SceneHuman, recorded_actions};
 use super::preparation::{PreparationError, conclude, prepare};
+use super::reference_dump::{ReferenceDump, ReferenceDumpError, ReferenceDumpReport};
 use super::session::{SessionError, SessionSettings, StepSession};
 use super::sums_file::SumCounts;
 use crate::cli::SceneSelection;
 use crate::compare::{FINGERPRINT_FILE_NAME, RunFingerprint};
+use crate::scene_color::declared_color_name;
 use crate::simulator::plan::resolve_scene;
 use crate::simulator::settings::{SettingsError, ToolConfig};
 
@@ -62,6 +66,9 @@ pub enum PlayError {
     /// Суммы кадров записались не все: такой прогон сравнивать нельзя.
     #[error("суммы кадров не записаны: {0}")]
     Sums(String),
+    /// Кадры на метках эталонов телефона не сняты.
+    #[error("кадры эталонов: {0}")]
+    ReferenceFrames(#[from] ReferenceDumpError),
 }
 
 /// Итог прогона.
@@ -79,6 +86,10 @@ pub struct PlaySummary {
     pub speed: PlaySpeed,
     /// Что прошло не штатно при остановке.
     pub stop_problems: Vec<String>,
+    /// Кадры на метках эталонов телефона; `null` — не просили или в сцене эталонов нет.
+    pub reference_frames: Option<ReferenceDumpReport>,
+    /// Что сделал темп «как на телефоне»; `null` — прогон шёл «ровно».
+    pub phone_tempo: Option<PhoneTempoReport>,
 }
 
 /// Счётчики водителя в итоге.
@@ -133,6 +144,8 @@ pub struct PreparedRun {
     preparation: Duration,
     /// Сколько настоящего времени ушло на шаги материала (без пауз между командами агента).
     material: Duration,
+    mode: RunMode,
+    reference_dump: Option<ReferenceDump>,
 }
 
 impl PreparedRun {
@@ -155,8 +168,14 @@ impl PreparedRun {
             screen_profile_path: &args.screen_profile_path,
             stepping: config.stepping,
             read_delay: args.read_delay,
+            tempo: args.tempo,
         })?;
-        write_json(&run_dir.join(FINGERPRINT_FILE_NAME), &fingerprint(args, &plan, &config))?;
+        let mut run_fingerprint = fingerprint(args, &plan, &config);
+        // Цвет экрана входит в отпечаток, только когда задан сценой: у сцен без записи отпечаток прежний.
+        if let Some(name) = declared_color_name(session.color_report()) {
+            run_fingerprint.settings["screen_color"] = json!(name);
+        }
+        write_json(&run_dir.join(FINGERPRINT_FILE_NAME), &run_fingerprint)?;
         let human = SceneHuman::new(session.app().human_actions(), actions);
         prepare(
             &mut session,
@@ -169,6 +188,16 @@ impl PreparedRun {
         session.driver.restart_totals();
         session.driver.set_pace(args.pace);
         session.sums.begin();
+        // До первого кадра материала: иначе эталон на нём уже прошёл бы мимо.
+        let reference_dump = match args.reference_frames {
+            ReferenceFrames::Off => None,
+            ReferenceFrames::LikeScene => ReferenceDump::open(
+                &plan.scene,
+                &run_dir,
+                Arc::clone(&session.feed),
+                session.app().reference_frames(),
+            )?,
+        };
         session.feed.begin_material();
         Ok(Self {
             session,
@@ -177,6 +206,8 @@ impl PreparedRun {
             ticks_after_material: config.stepping.ticks_after_material.get(),
             preparation: started.elapsed(),
             material: Duration::ZERO,
+            mode: args.mode,
+            reference_dump,
         })
     }
 
@@ -206,8 +237,11 @@ impl PreparedRun {
     pub fn finish(mut self) -> Result<PlaySummary, PlayError> {
         self.session.driver.stop_acting();
         conclude(&mut self.session, self.ticks_after_material)?;
+        // Тики после материала уже забрали итоги последних шагов.
+        let reference_frames = self.reference_dump.take().map(ReferenceDump::finish).transpose()?;
         let steps = StepCounts::from(self.session.driver.totals());
         let pictures = self.session.sums.finish().map_err(PlayError::Sums)?;
+        let phone_tempo = phone_tempo_report(&self.session, self.mode);
         let stop_problems = self.session.stop()?;
         #[expect(
             clippy::cast_precision_loss,
@@ -224,6 +258,8 @@ impl PreparedRun {
                 frames_per_second: (!self.material.is_zero()).then(|| frames / self.material.as_secs_f64()),
             },
             stop_problems,
+            reference_frames,
+            phone_tempo,
             run_dir: self.run_dir,
         };
         write_json(&summary.run_dir.join(SUMMARY_FILE_NAME), &summary)?;
@@ -239,6 +275,18 @@ pub fn play(args: &PlayArgs) -> Result<PlaySummary, PlayError> {
     let mut run = PreparedRun::prepare(args)?;
     run.play_until(|_, _| false)?;
     run.finish()
+}
+
+/// Итоги темпа телефона вместе с тем, чего он в этом прогоне не повторил.
+fn phone_tempo_report(session: &StepSession, mode: RunMode) -> Option<PhoneTempoReport> {
+    let mut report = session.feed.phone_tempo_report()?;
+    if mode == RunMode::Photo {
+        report.notes.push(
+            "темп телефона повторяется только для видеопути: в фото-режиме ответы видеокарты учтены без него"
+                .to_owned(),
+        );
+    }
+    Some(report)
 }
 
 fn resolve_plan(args: &PlayArgs, config: &ToolConfig) -> Result<VirtualDevicePlan, PlayError> {
@@ -291,6 +339,7 @@ fn fingerprint(args: &PlayArgs, plan: &VirtualDevicePlan, config: &ToolConfig) -
                 VideoRecord::WholeRun => "whole",
                 VideoRecord::AsInScene => "scene",
             },
+            "tempo": args.tempo.name(),
             "ticks_after_material": config.stepping.ticks_after_material,
             "overrides": overrides,
             "actions": match &args.actions {

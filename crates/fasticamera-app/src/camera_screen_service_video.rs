@@ -183,6 +183,7 @@ fn initial_context(settings: Option<&SettingsWiring>) -> VideoPortContext {
             .store
             .launch_pins()
             .raw_scene_over(snapshot.settings.debug.raw_scene),
+        reference_frames: snapshot.settings.debug.reference_frames,
         ..VideoPortContext::default()
     }
 }

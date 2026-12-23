@@ -6,8 +6,9 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
-use frame_journal::input_reader::JournalInput;
+use frame_journal::input_reader::read_white_transition_at_file_start;
 use raw_series::scene::{
     AudioLines, CameraDescriptionText, ConfigPart, ConfigText, FrameQuery, SceneAudio, SceneCompletion, SceneFrame,
     SceneReadError, SceneReader, SceneSensor, SceneStream, SceneTimeline, SceneWarning, SensorKind, SensorLines,
@@ -19,8 +20,11 @@ use shell_contract::gravity::GravitySample;
 use thiserror::Error;
 
 use crate::brief::SceneBrief;
-use crate::journal_state::{JournalAbsence, JournalInputsState};
+use crate::input_view::gyro_delivery_marks;
+use crate::journal_state::{JournalAbsence, JournalInputsState, JournalProblem};
+use crate::phone_tempo::PhoneTempoInputs;
 use crate::placement::{PlacedInput, SceneFrameIndex, place_inputs};
+use crate::screen_color::SceneScreenColor;
 
 /// Входы нельзя разместить среди кадров.
 #[derive(Debug, Error)]
@@ -91,24 +95,54 @@ impl SceneInputs {
         self.reader.warnings()
     }
 
-    /// Отметки доставки гироскопа: метка сенсора кадра → метка последнего отсчёта, который телефон видел на этом кадре
-    /// (запись-вход `sensor_delivery`, E143). Потребителей на кадре двое (стабилизатор и шумодав) — берётся поздняя
-    /// отметка. Пусто — журнала со входами нет или потребители гироскоп не читали; кадра без отметки в таблице нет.
+    /// Отметки доставки гироскопа: метка сенсора кадра → до какой метки гироскоп доходил у телефона, когда кадр подавали
+    /// стабилизатору (запись-вход `sensor_delivery`, E143).
+    ///
+    /// Действует отметка стабилизатора: он читает кольцо на приёме кадра, до последнего уже пришедшего отсчёта.
+    /// Шумодав читает тот же кадр позже (после заглядывания вперёд) и окном самого кадра: его отметка дальше отметки
+    /// стабилизатора этого кадра, но к его времени отсчёты уже отданы по кадрам вслед за ним. Отдать кадру отметку
+    /// шумодава значило бы показать стабилизатору будущее, которого телефон не видел. По шумодаву отдаётся только
+    /// кадр, на котором стабилизатор не читал.
+    ///
+    /// Пусто — журнала со входами нет или потребители гироскоп не читали; кадра без отметки в таблице нет.
     pub fn gyro_delivery_marks(&self) -> BTreeMap<i64, i64> {
-        let mut marks = BTreeMap::new();
-        let JournalInputsState::Available(inputs) = &self.journal else {
-            return marks;
-        };
-        for line in &inputs.lines {
-            let JournalInput::SensorDelivery(delivery) = &line.input else {
-                continue;
-            };
-            if let Some(until_ns) = delivery.gyro_until_ns {
-                let mark = marks.entry(delivery.sensor_ns).or_insert(until_ns);
-                *mark = until_ns.max(*mark);
-            }
+        match &self.journal {
+            JournalInputsState::Available(inputs) => gyro_delivery_marks(&inputs.lines),
+            _ => BTreeMap::new(),
         }
-        marks
+    }
+
+    /// С каким переходом была опубликована белая, когда начался журнал сцены. В части конфигурации белого перехода нет,
+    /// а повтору он нужен: камера сцены уже шла, и начинать с «скачком» значило бы другое состояние, чем у телефона.
+    ///
+    /// Ноль — «скачком»; `None` — журнала со входами нет или белую он не повторял.
+    pub fn white_transition_at_start(&self) -> Result<Option<Duration>, JournalProblem> {
+        if !matches!(self.journal, JournalInputsState::Available(_)) {
+            return Ok(None);
+        }
+        let Some(file) = self.reader.journal_file().map_err(JournalProblem::Locating)? else {
+            return Ok(None);
+        };
+        read_white_transition_at_file_start(&file.path).map_err(JournalProblem::Reading)
+    }
+
+    /// Что телефон записал о своём темпе (`header.pace_records`): какие кадры вытеснил из очереди и когда учёл ответы
+    /// видеокарты. `None` — журнала со входами нет или сборка этих записей ещё не писала: тогда пустота ничего не значит.
+    pub fn phone_tempo_inputs(&self) -> Option<PhoneTempoInputs> {
+        let JournalInputsState::Available(inputs) = &self.journal else {
+            return None;
+        };
+        PhoneTempoInputs::from_journal(inputs)
+    }
+
+    /// Цвет экрана, в котором телефон считал картинку (`screen_color`).
+    pub fn screen_color(&self) -> SceneScreenColor {
+        match &self.journal {
+            JournalInputsState::Available(inputs) => SceneScreenColor::from_journal(inputs),
+            JournalInputsState::Absent(_)
+            | JournalInputsState::PredatesInputs { .. }
+            | JournalInputsState::Unreadable(_) => SceneScreenColor::NotWritten,
+        }
     }
 
     /// Входы журнала вместе с их местом среди кадров сцены, по возрастанию сквозного номера.

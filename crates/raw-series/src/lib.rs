@@ -44,6 +44,7 @@ pub mod manifest;
 pub mod place;
 pub mod reader;
 mod record_writer;
+pub mod reference;
 pub mod scene;
 mod sealed_json;
 pub mod staged_frame;

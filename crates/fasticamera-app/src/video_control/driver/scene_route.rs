@@ -21,7 +21,7 @@ use camera_screen::{
     VideoFacts, VideoRecorderEvent,
 };
 use raw_series::SeriesOrigin;
-use raw_series_recorder::StopReason;
+use raw_series_recorder::{ReferenceTrackRequest, StopReason};
 
 use super::{AppPresence, PauseDirection, VideoPortContext, VideoRecorderDriver};
 use crate::scene_recording::{SceneCleaner, SceneEnd, SceneRecordingService, SceneStartRequest, SecondCamera};
@@ -122,9 +122,15 @@ impl VideoRecorderDriver {
         } else {
             SecondCamera::Skip
         };
+        let reference_frames = if context.reference_frames.is_on() {
+            ReferenceTrackRequest::Record
+        } else {
+            ReferenceTrackRequest::Off
+        };
         let request = SceneStartRequest {
             origin: SeriesOrigin::Shutter,
             second_camera,
+            reference_frames,
         };
         scene.start(&request).map_err(|refusal| refusal.to_string())
     }

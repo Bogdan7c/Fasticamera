@@ -207,6 +207,11 @@ impl SettingsRuntime {
         self.store.snapshot().settings.video.clone()
     }
 
+    /// Положение тумблера «Reference Frames»: закрепа запуска у него нет, это выбор человека.
+    pub fn reference_frames_switch(&self) -> settings_contract::ReferenceFramesSwitch {
+        self.store.snapshot().settings.debug.reference_frames
+    }
+
     /// Тумблер «RAW Scene» (Настройки → Debug): включён — запись в режиме ВИДЕО снимает сцену.
     ///
     /// Возвращает ДЕЙСТВУЮЩЕЕ значение: закреп запуска (`--raw-scene` приёмки) сильнее выбора человека, как у

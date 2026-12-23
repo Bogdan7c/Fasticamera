@@ -4,7 +4,8 @@
 
     ``video_step``        кадр дошёл до шага видео (любой исход шага: сбой шага — тоже судьба, он назван в ``outcome``);
     ``frame_lost``        потерян со скоростью (по ``seq`` ИЛИ по ``sensor_ns``: часть потерь ключа ``seq`` не несёт);
-    ``frame_discarded``   выброшен видеопутём сознательно (``flight_recorder_discard``).
+    ``frame_discarded``   выброшен видеопутём сознательно (``flight_recorder_discard``);
+    ``frame_skipped``     пропущен намеренно (кадр серии или вспышки, замещён более новым в фото-видоискателе).
 
 Аномалия ``frame_without_fate``: у кадра есть ``camera_frame``, а судьбы нет — он исчез между камерой и шагом видео без единой
 записи (так было на сменах камеры до sim-04d). Подряд идущие номера собираются в один пункт.
@@ -20,9 +21,10 @@
 Хвост журнала, где кадры ещё не дошли до шага (номера больше номера последнего ``video_step``), не аномалия. Нет ни одного
 ``video_step`` — точки отсчёта хвоста нет, и проверка не судит (шаг не доказал, что видеопуть вообще работал).
 
-Чего журнал НЕ показывает: кадры серии с брекетингом и кадр разового запроса со вспышкой видеопуть отпускает без шага
-(``viewfinder_frame_role`` в ``render-loop``), а в ``camera_frame`` происхождения запроса нет. Такой кадр, снятый ВО ВРЕМЯ записи,
-выглядит как кадр без судьбы; сомнение называется в тексте пункта, когда рядом есть действие ``photo_in_recording``.
+Чего журнал СТАРОЙ сборки (без ``pace_records`` в заголовке) не показывает: кадры серии с брекетингом и кадр разового запроса
+со вспышкой видеопуть отпускает без шага (``viewfinder_frame_role`` в ``render-loop``), а в ``camera_frame`` происхождения запроса
+нет. Такой кадр, снятый ВО ВРЕМЯ записи, выглядит как кадр без судьбы; сомнение называется в тексте пункта, когда рядом есть
+действие ``photo_in_recording``. Новые сборки называют такие кадры ``frame_skipped``.
 """
 
 from __future__ import annotations
@@ -30,8 +32,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from flight_recorder_discard import DiscardedFrame, cause_text, discarded_frames, place_text
+from flight_recorder_discard import OVERFLOW_REASON, DiscardedFrame, cause_text, discarded_frames, overflow_place_of, place_text
 from flight_recorder_log import Journal, int_field, str_field
+from flight_recorder_pace import SKIPPED_EVENT
 
 KIND_WITHOUT_FATE = "frame_without_fate"
 FRAME_LOST_EVENT = "frame_lost"
@@ -125,14 +128,16 @@ class FrameFate:
     video_steps: int
     lost_reasons: tuple[str, ...]
     discards: tuple[DiscardedFrame, ...]
+    skip_reasons: tuple[str, ...]
+    overflow_places: tuple[str, ...]
 
     @property
     def exists(self) -> bool:
-        return bool(self.video_steps or self.lost_reasons or self.discards)
+        return bool(self.video_steps or self.lost_reasons or self.discards or self.skip_reasons)
 
 
 class FateIndex:
-    """Шаги видео, потери и выбросы журнала по ``seq`` и по ``sensor_ns`` (одним проходом)."""
+    """Шаги видео, потери, выбросы и пропуски журнала по ``seq`` и по ``sensor_ns`` (одним проходом)."""
 
     def __init__(self, journal: Journal) -> None:
         self._steps_by_seq: dict[int, int] = {}
@@ -140,6 +145,9 @@ class FateIndex:
         self._lost_by_sensor: dict[int, list[str]] = {}
         self._discards_by_seq: dict[int, list[DiscardedFrame]] = {}
         self._discards_by_sensor: dict[int, list[DiscardedFrame]] = {}
+        self._skips_by_seq: dict[int, list[str]] = {}
+        self._places_by_seq: dict[int, list[str]] = {}
+        self._places_by_sensor: dict[int, list[str]] = {}
         for record in journal.records:
             kind = record.get("k")
             if kind == "video_step" and (seq := int_field(record, "seq")) is not None:
@@ -148,6 +156,11 @@ class FateIndex:
                 reason = str_field(record, "reason") or "причина не указана"
                 self._keep(self._lost_by_seq, int_field(record, "seq"), reason)
                 self._keep(self._lost_by_sensor, int_field(record, "sensor_ns"), reason)
+                if (place := overflow_place_of(record)) is not None:
+                    self._keep(self._places_by_seq, int_field(record, "seq"), place)
+                    self._keep(self._places_by_sensor, int_field(record, "sensor_ns"), place)
+            elif kind == "event" and record.get("event") == SKIPPED_EVENT:
+                self._keep(self._skips_by_seq, int_field(record, "seq"), str_field(record, "reason") or "причина не указана")
         for item in discarded_frames(journal):
             self._keep(self._discards_by_seq, item.seq, item)
             self._keep(self._discards_by_sensor, item.sensor_ns, item)
@@ -162,7 +175,9 @@ class FateIndex:
         lost = [*self._lost_by_seq.get(seq, []), *self._lost_by_sensor.get(sensor_ns, [])]
         discards = [*self._discards_by_seq.get(seq, []), *self._discards_by_sensor.get(sensor_ns, [])]
         unique_discards = tuple({id(item): item for item in discards}.values())  # одно событие с обоими ключами — одна запись
-        return FrameFate(self._steps_by_seq.get(seq, 0), tuple(dict.fromkeys(lost)), unique_discards)
+        skips = tuple(dict.fromkeys(self._skips_by_seq.get(seq, [])))
+        places = tuple(dict.fromkeys([*self._places_by_seq.get(seq, []), *self._places_by_sensor.get(sensor_ns, [])]))
+        return FrameFate(self._steps_by_seq.get(seq, 0), tuple(dict.fromkeys(lost)), unique_discards, skips, places)
 
 
 # ---- кадры без судьбы ----
@@ -232,7 +247,7 @@ def _run_text(journal: Journal, run: FatelessRun, photo_times: list[int]) -> str
         title = f"кадр без судьбы: seq {first['seq']}, sensor_ns {first['sensor_ns']}{when}"
     else:
         title = f"кадры без судьбы: seq {first['seq']}..{last['seq']} ({len(run.frames)} шт.), sensor_ns {first['sensor_ns']}..{last['sensor_ns']}{when}"
-    text = f"{title}: camera_frame есть, а video_step, frame_lost и frame_discarded нет — кадр исчез между камерой и шагом видео без записи"
+    text = f"{title}: camera_frame есть, а video_step, frame_lost, frame_discarded и frame_skipped нет — кадр исчез между камерой и шагом видео без записи"
     near_photo = any(first["t"] - PHOTO_NEIGHBOURHOOD_NS <= time <= last["t"] + PHOTO_NEIGHBOURHOOD_NS for time in photo_times)
     if near_photo:
         text += "; рядом фото во время записи: кадры серии и вспышки видеопуть отпускает без шага, а журнал их не помечает — возможно, это они"
@@ -256,7 +271,9 @@ def fate_section_of_frame(journal: Journal, seq: int | None, sensor_ns: int) -> 
     return {
         "video_steps": fate.video_steps,
         "lost": list(fate.lost_reasons),
+        "lost_places": list(fate.overflow_places),
         "discarded": [{"place": item.place, "cause": item.cause} for item in fate.discards],
+        "skipped": list(fate.skip_reasons),
         "step_required": required,
         "has_fate": fate.exists,
     }
@@ -269,12 +286,17 @@ def render_fate_lines(section: dict | None) -> list[str]:
     parts = []
     if section["video_steps"]:
         parts.append(f"шаг видео есть ({section['video_steps']})")
-    parts.extend(f"потерян со скоростью (frame_lost: {reason})" for reason in section["lost"])
+    places = ", ".join(place_text(place) for place in section["lost_places"])
+    parts.extend(
+        f"потерян со скоростью (frame_lost: {reason}" + (f"; место: {places}" if reason == OVERFLOW_REASON and places else "") + ")"
+        for reason in section["lost"]
+    )
     parts.extend(
         f"выброшен видеопутём сознательно, не потеря скорости (frame_discarded: {place_text(item['place'])}; {cause_text(item['cause'])})"
         for item in section["discarded"]
     )
+    parts.extend(f"пропущен намеренно (frame_skipped: {reason})" for reason in section["skipped"])
     if parts:
         return ["  судьба кадра: " + "; ".join(parts)]
     verdict = "кадр в окне, где шаг обязан быть: это аномалия frame_without_fate" if section["step_required"] else "кадр вне окна обязательных шагов (или хвост журнала): не аномалия"
-    return [f"  судьба кадра: в журнале нет ни video_step, ни frame_lost, ни frame_discarded; {verdict}"]
+    return [f"  судьба кадра: в журнале нет ни video_step, ни frame_lost, ни frame_discarded, ни frame_skipped; {verdict}"]

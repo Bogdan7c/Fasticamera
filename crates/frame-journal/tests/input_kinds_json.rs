@@ -18,7 +18,8 @@ const UPDATE_COMMAND: &str = "cargo test -p frame-journal --test input_kinds_jso
 /// Пояснение в начале файла: кто его пишет и кто читает.
 const FILE_NOTE: &str = "Перечень видов-входов журнала (k, подвид). Не править руками: файл порождает тест \
     crates/frame-journal/tests/input_kinds_json.rs из InputKind::ALL; читает scripts/flight_recorder_input_kinds.py. \
-    Подвид sub - значение поля action у k=action и поля event у k=event; у прочих видов null.";
+    Подвид sub - значение поля action у k=action и поля event у k=event; у прочих видов null. Поле reason есть только \
+    там, где входом является часть событий подвида: тогда строка - вход, лишь когда её поле reason совпало.";
 
 /// Путь к файлу перечня внутри репозитория: от каталога crate-а на два уровня вверх.
 fn kinds_file_path() -> PathBuf {
@@ -29,11 +30,20 @@ fn kinds_file_path() -> PathBuf {
         .join("flight_recorder_input_kinds.json")
 }
 
-/// Одна строка перечня: `{"k": "...", "sub": "..."|null}` — форма, которую читает Python.
+/// Одна строка перечня: `{"k": "...", "sub": "..."|null}`, а у вида, чьё имя называет причину, ещё и `"reason"` (и
+/// `"without"` — поле, с которым строка уже не вход) — форма, которую читает Python.
 fn kind_entry_text(name: InputWireName) -> String {
-    // Ключи в порядке `k`, `sub` (для читаемости файла), значения экранирует serde_json; `None` пишется как `null`.
+    // Ключи в порядке `k`, `sub`, `reason`, `without` (для читаемости файла), значения экранирует serde_json; `None`
+    // у `sub` пишется как `null`, остальные два пишутся только там, где они есть.
+    let optional = |key: &str, value: Option<&str>| {
+        value.map_or_else(String::new, |value| {
+            format!(", \"{key}\": {}", serde_json::to_string(value).unwrap())
+        })
+    };
+    let reason = optional("reason", name.reason);
+    let without = optional("without", name.without);
     format!(
-        "{{\"k\": {}, \"sub\": {}}}",
+        "{{\"k\": {}, \"sub\": {}{reason}{without}}}",
         serde_json::to_string(name.kind).unwrap(),
         serde_json::to_string(&name.subkind).unwrap()
     )
@@ -91,6 +101,10 @@ fn the_generated_file_is_valid_json_with_every_kind_exactly_once() {
                     && match name.subkind {
                         Some(subkind) => entry["sub"] == subkind,
                         None => entry["sub"].is_null(),
+                    }
+                    && match name.reason {
+                        Some(reason) => entry["reason"] == reason,
+                        None => entry["reason"].is_null(),
                     }
             })
             .count();

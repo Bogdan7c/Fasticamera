@@ -22,7 +22,7 @@ use std::time::Duration;
 use camera_contract::control::CaptureIntent;
 use camera_core::backend::DeviceGeneration;
 use camera_core::backend_secondary::SecondarySupport;
-use camera_source::{MaterialSegment, OrderOutcome, TakeControlError, UpcomingFrame};
+use camera_source::{MaterialSegment, OrderOutcome, PhoneTempoError, TakeControlError, UpcomingFrame};
 use playback_support::{
     Scene, auto_controls, camera, config, every_frame_stream, lines, plain, recorded, scene, scene_with, stream,
 };
@@ -34,7 +34,7 @@ use replay_camera::open_scene_source;
 use shell_contract::audio_capture::AudioCaptureSpec;
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::turns;
-use stepped_support::{Driver, Run, Step};
+use stepped_support::{Driver, Run, Step, Tempo};
 
 /// Диск, заметно более медленный, чем темп кадров.
 const SLOW_DISK: Duration = Duration::from_millis(25);
@@ -115,18 +115,18 @@ fn reseal(value: &mut serde_json::Value, name: &str, bytes: &[u8]) {
     }
 }
 
-/// Кладёт в сцену журнал схемы 3 с отметками доставки гироскопа `(метка кадра, потребитель, до какой метки)` и
-/// перепечатывает манифест, как это делает приложение, закрывая сцену.
-fn write_gyro_marks(scene: &Scene, marks: &[(i64, &str, i64)]) {
+/// Кладёт в сцену журнал с этим заголовком и строками и перепечатывает манифест, как это делает приложение, закрывая
+/// сцену.
+fn write_journal(scene: &Scene, header: &str, lines: &[serde_json::Value]) {
     let manifest_path = scene.directory().join("series.json");
     let manifest = std::fs::read_to_string(&manifest_path).expect("манифест");
     let mut manifest: serde_json::Value = serde_json::from_str(&manifest).expect("манифест — JSON");
-    let mut journal = String::from("{\"k\":\"header\",\"schema\":3}\n");
-    for (number, (sensor_ns, consumer, until_ns)) in marks.iter().enumerate() {
-        let line = serde_json::json!({
-            "t": number, "n": number, "k": "sensor_delivery", "consumer": consumer, "seq": number,
-            "sensor_ns": sensor_ns, "gyro_until_ns": until_ns, "window": "complete",
-        });
+    let mut journal = format!("{header}\n");
+    for (number, line) in lines.iter().enumerate() {
+        let mut line = line.clone();
+        let fields = line.as_object_mut().expect("объект");
+        fields.insert("t".to_owned(), number.into());
+        fields.insert("n".to_owned(), number.into());
         journal.push_str(&format!("{line}\n"));
     }
     let name = manifest["journal"]["file"]["name"]
@@ -143,6 +143,20 @@ fn write_gyro_marks(scene: &Scene, marks: &[(i64, &str, i64)]) {
     let sealed = &body[1..];
     let text = format!("{{\"text_crc32c\":\"{:08x}\",{sealed}", crc32c(sealed.as_bytes()));
     std::fs::write(manifest_path, text).expect("манифест пишется");
+}
+
+/// Отметки доставки гироскопа `(метка кадра, потребитель, до какой метки)`.
+fn delivery_lines(marks: &[(i64, &str, i64)]) -> Vec<serde_json::Value> {
+    marks
+        .iter()
+        .enumerate()
+        .map(|(number, (sensor_ns, consumer, until_ns))| {
+            serde_json::json!({
+                "k": "sensor_delivery", "consumer": consumer, "seq": number,
+                "sensor_ns": sensor_ns, "gyro_until_ns": until_ns, "window": "complete",
+            })
+        })
+        .collect()
 }
 
 #[test]
@@ -171,14 +185,16 @@ fn the_gyro_is_delivered_exactly_up_to_the_mark_of_the_phone() {
         .iter()
         .enumerate()
         .flat_map(|(index, &sensor_ns)| {
-            // Два потребителя на кадре: действует поздняя отметка.
-            [
-                (sensor_ns, "stabilizer", mark(index)),
-                (sensor_ns, "denoise", mark(index) - 4 * MS),
-            ]
+            // Два потребителя на кадре, как на телефоне: шумодав обрабатывает кадр позже стабилизатора и видит дальше,
+            // но отсчёты кадра отдаются по стабилизатору. У последнего кадра стабилизатор не читал: тогда по шумодаву.
+            let stabilizer = (index + 1 < written.len()).then(|| (sensor_ns, "stabilizer", mark(index)));
+            let denoise_later = if stabilizer.is_some() { 12 * MS } else { 0 };
+            stabilizer
+                .into_iter()
+                .chain([(sensor_ns, "denoise", mark(index) + denoise_later)])
         })
         .collect();
-    write_gyro_marks(&scene, &marks);
+    write_journal(&scene, r#"{"k":"header","schema":3}"#, &delivery_lines(&marks));
 
     let driver = Driver::start(&scene, "with-marks", &Run::default());
     driver.start_camera("2");
@@ -531,4 +547,86 @@ fn control_is_taken_only_before_the_application_and_only_inside_the_material() {
         feed.take_control(MaterialSegment::Whole),
         Err(TakeControlError::AlreadyRunning)
     );
+}
+
+#[test]
+fn a_frame_the_phone_dropped_reaches_no_viewfinder_and_moves_no_gyro() {
+    const DROPPED: usize = 5;
+    let scene = scene("stepped-phone-drop", plain(12));
+    let frame_times: Vec<i64> = recorded(&scene.truth, SceneStream::Main)
+        .iter()
+        .map(|frame| frame.header.frame.sensor_timestamp.as_nanos())
+        .collect();
+    // Телефон отметил гироскоп у всех кадров, кроме вытесненного: его он не обрабатывал.
+    let marks: Vec<(i64, &str, i64)> = frame_times
+        .iter()
+        .enumerate()
+        .filter(|&(index, _)| index != DROPPED)
+        .map(|(_, &sensor_ns)| (sensor_ns, "stabilizer", sensor_ns))
+        .collect();
+    let mut lines = delivery_lines(&marks);
+    lines.push(serde_json::json!({
+        "k": "event", "event": "frame_lost", "reason": "queue_overflow",
+        "seq": DROPPED, "sensor_ns": frame_times[DROPPED],
+    }));
+    write_journal(&scene, r#"{"k":"header","schema":3,"pace_records":1}"#, &lines);
+
+    let run = |label: &str, tempo: Tempo| {
+        let driver = Driver::start(
+            &scene,
+            label,
+            &Run {
+                tempo,
+                ..Run::default()
+            },
+        );
+        driver.start_camera("2");
+        let steps = driver.play();
+        let report = driver.feed.phone_tempo_report();
+        driver.finish();
+        (steps, report)
+    };
+    let (even, even_report) = run("even", Tempo::Even);
+    let (phone, phone_report) = run("phone", Tempo::Phone);
+
+    assert_eq!(even_report, None);
+    assert_eq!(phone_report.map(|report| report.frames_dropped), Some(1));
+    for (index, (even, phone)) in even.iter().zip(&phone).enumerate() {
+        assert!(matches!(phone.outcome, OrderOutcome::Delivered { .. }), "{index}");
+        assert_eq!(even.frames.len(), 1, "кадр {index}");
+        if index == DROPPED {
+            assert_eq!(phone.frames, [], "вытесненный кадр приложению не выдаётся");
+            assert_eq!(phone.gyro, [], "вытесненный кадр датчики не продвигает");
+            assert_ne!(even.gyro, [], "а без темпа телефона продвинул бы");
+        } else {
+            assert_eq!(phone.frames, even.frames, "кадр {index} тот же");
+        }
+    }
+    // Отсчёты не потеряны: следующий кадр отдаёт всё до своей отметки.
+    let seen = |steps: &[Step]| -> Vec<i64> {
+        steps[..=DROPPED + 1]
+            .iter()
+            .flat_map(|step| step.gyro.iter().map(|sample| sample.0))
+            .collect()
+    };
+    assert_eq!(seen(&phone), seen(&even));
+}
+
+#[test]
+fn a_scene_without_pace_records_refuses_the_phone_tempo() {
+    let scene = scene("stepped-no-pace", plain(4));
+    write_journal(&scene, r#"{"k":"header","schema":3}"#, &[]);
+    let source = open_scene_source(
+        &VirtualDevicePlan::single(scene.directory()),
+        config(&scene.root.0.join("replay.jsonl")),
+    )
+    .expect("сцена открывается");
+    let feed = source.stepped_feed().expect("по шагам");
+    assert_eq!(
+        feed.follow_phone_tempo().map(|_| ()),
+        Err(PhoneTempoError::ControlNotTaken)
+    );
+    feed.take_control(MaterialSegment::Whole).expect("управление отдано");
+    assert_eq!(feed.follow_phone_tempo().map(|_| ()), Err(PhoneTempoError::NotRecorded));
+    assert_eq!(feed.phone_tempo_report(), None);
 }

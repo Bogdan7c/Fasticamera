@@ -18,7 +18,7 @@ use camera_contract::white_reading::{WhiteReading, WhiteReadingBoard};
 use camera_contract::zoom::LensIntentChannel;
 use camera_core::backend::BackendFactory;
 use camera_core::flash_status::FlashStillObserver;
-use camera_core::white::WhiteWiring;
+use camera_core::white::{WhiteStart, WhiteWiring};
 use camera_core::{AppPresence, CameraRuntime, LensWiring, ThreeAWiring};
 use frame_journal::JournalSink;
 use look_contract::LookWhiteStopsBoard;
@@ -68,6 +68,8 @@ pub struct CameraLinks {
     /// Открытая память белой (файл в папке приложения): движок забирает её один раз при сборке. Пустая — без
     /// сохранения (тесты, стенды, режим `none`).
     pub white_memory: WhiteMemoryHandoff,
+    /// Чем начинается белая: запуском приложения или продолжением записанной сцены (называет платформа камеры).
+    pub white_start: WhiteStart,
     /// Предложения и указания нашего AE (08a); с вендорским AE не используются.
     pub auto_exposure: AutoExposureLink,
     /// Поднялся ли рендер, который будет мерить сцену для нашего AE (решает, какой AE получит камера).
@@ -172,6 +174,7 @@ fn three_a_wiring(config: &CameraConfig, links: &CameraLinks, effective: Exposur
         remembered_follow: memory.follow,
         memory: memory.memory,
         opening_source: WhiteSourceId::PHONE,
+        start: links.white_start,
     };
     // Итоги снимков со вспышкой идут и событием движка, и наблюдателю: в проде события никто не разбирает.
     wiring

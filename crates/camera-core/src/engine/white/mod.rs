@@ -12,6 +12,13 @@
 //!
 //! Белая живёт **вне** `Desired`: `Close`, `ApplyControls`, `SwitchTo` её не трогают (WB25, WB27).
 
+/// Номер версии алгоритма белой (кто держит белую, слежение за источником, мёртвая зона, сроки). Пишется в сцену;
+/// сверка при несовпадении отказывает.
+///
+/// Когда растить: правка, после которой на тех же показаниях источника и командах рендеру уходят другие указания —
+/// здесь или в применении белой на потоке рендера (`render-loop`, переходы и холодный старт).
+pub const ALGORITHM_VERSION: u32 = 1;
+
 mod follow;
 mod hooks;
 mod human_intent;
@@ -87,7 +94,8 @@ impl WhiteEngine {
                     follow: wiring.remembered_follow,
                 },
                 first_request,
-            ),
+            )
+            .starting_as(wiring.start),
             directives: wiring.directives,
             last_published: None,
             answers: wiring.answers,

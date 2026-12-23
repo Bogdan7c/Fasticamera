@@ -166,6 +166,16 @@ pub enum SyntheticMatrix {
     Binned(PixelSize),
 }
 
+/// Как от кадра к кадру меняется ответ камеры о белой (только со `SyntheticCalibration::Daylight`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyntheticWhite {
+    /// Коэффициенты чуть дышат: значение «живое», но свет один (мёртвая зона слежения его не видит).
+    #[default]
+    Breathing,
+    /// Свет заметно меняется от кадра к кадру: по значению, взятому приложением, видно, с какого кадра оно взято.
+    Walking,
+}
+
 /// Всё, чем сцена проверки отличается от эталонной.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SyntheticAppearance {
@@ -173,6 +183,7 @@ pub struct SyntheticAppearance {
     pub calibration: SyntheticCalibration,
     pub picture: SyntheticPicture,
     pub motion: SyntheticMotion,
+    pub white: SyntheticWhite,
 }
 
 impl SyntheticAppearance {
@@ -182,6 +193,7 @@ impl SyntheticAppearance {
         calibration: SyntheticCalibration::Daylight,
         picture: SyntheticPicture::Numbered(SyntheticTint::ByCamera),
         motion: SyntheticMotion::HandSway,
+        white: SyntheticWhite::Breathing,
     };
 
     /// Размер матрицы для паспорта потока с кадрами `layout`.
@@ -221,11 +233,16 @@ impl SyntheticAppearance {
         if let FrameCaptureMeta::Paired(details) = capture
             && let Some(gains) = &mut details.color.color_gains
         {
-            gains.0[0] *= 1.0 + WHITE_BREATH_STEP * (sequence.0 % WHITE_BREATH_PERIOD) as f32;
+            let (step, period) = match self.white {
+                SyntheticWhite::Breathing => (WHITE_BREATH_STEP, WHITE_BREATH_PERIOD),
+                SyntheticWhite::Walking => (WHITE_WALK_STEP, WHITE_WALK_PERIOD),
+            };
+            gains.0[0] *= 1.0 + step * (sequence.0 % period) as f32;
         }
     }
 
-    pub(super) fn color_calibration(&self) -> Vec<ColorCalibrationSet> {
+    /// Калибровка цвета паспортов сцены с этим обликом: проверке она нужна, чтобы самой посчитать белую кадра.
+    pub fn color_calibration(&self) -> Vec<ColorCalibrationSet> {
         match self.calibration {
             SyntheticCalibration::Absent => Vec::new(),
             SyntheticCalibration::Daylight => vec![ColorCalibrationSet {
@@ -241,6 +258,9 @@ impl SyntheticAppearance {
 /// Дыхание коэффициента красного: шаг и число разных значений по кругу (вместе — 0,15 %, глазу не видно).
 const WHITE_BREATH_STEP: f32 = 0.0005;
 const WHITE_BREATH_PERIOD: u64 = 4;
+/// То же у меняющегося света: соседние кадры расходятся намного дальше мёртвой зоны слежения.
+const WHITE_WALK_STEP: f32 = 0.04;
+const WHITE_WALK_PERIOD: u64 = 11;
 
 fn matrix(numerators: [i32; 9], denominator: i32) -> Matrix3x3 {
     Matrix3x3(numerators.map(|numerator| Rational { numerator, denominator }))

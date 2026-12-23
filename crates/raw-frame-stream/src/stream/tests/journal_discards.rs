@@ -45,6 +45,21 @@ fn discards_of(lines: &[Value]) -> Vec<Discard> {
         .collect()
 }
 
+/// Все события `frame_skipped` файла в порядке строк: номер, метка сенсора, причина.
+fn skips_of(lines: &[Value]) -> Vec<(u64, i64, String)> {
+    lines_of_kind(lines, "event")
+        .into_iter()
+        .filter(|line| line["event"] == "frame_skipped")
+        .map(|line| {
+            (
+                line["seq"].as_u64().expect("seq"),
+                line["sensor_ns"].as_i64().expect("sensor_ns"),
+                line["reason"].as_str().expect("reason").to_owned(),
+            )
+        })
+        .collect()
+}
+
 /// Метки сенсора записей `camera_frame` в порядке строк.
 fn camera_frame_stamps(lines: &[Value]) -> Vec<i64> {
     lines_of_kind(lines, "camera_frame")
@@ -249,6 +264,40 @@ fn photo_viewfinder_names_its_single_unshown_frame_at_stream_end_but_not_the_rou
         "замещённые кадры тихие, последний непоказанный назван один раз"
     );
     assert_eq!(discards_of(&lines)[0].cause, "stream_ended");
+    // Замещённые названы намеренным пропуском с полным ключом, каждый один раз.
+    assert_eq!(
+        skips_of(&lines),
+        [(0, 1_000, "superseded".to_owned()), (1, 2_000, "superseded".to_owned())]
+    );
+}
+
+#[test]
+fn a_jitter_buffer_overflow_names_the_dropped_frame_as_a_skip() {
+    let directory = TempDirectory::new();
+    let journal = RecordingJournal::start(&directory);
+    let rig = Rig::new(jitter_buffer_config());
+    rig.stream.attach_journal(journal.sink());
+    // Ни одного опроса: буфер растёт до своей глубины и дальше отпускает старейший.
+    for index in 1..=8 {
+        arrive(&rig, index * 1_000);
+    }
+    let overflow = rig.stream.counters().dropped_jitter_overflow;
+    assert!(overflow > 0, "стенд обязан переполнить буфер");
+
+    let lines = journal.finish();
+
+    let expected: Vec<(u64, i64, String)> = (0..overflow)
+        .map(|seq| {
+            let stamp = i64::try_from(seq + 1).expect("метка") * 1_000;
+            (seq, stamp, "jitter_overflow".to_owned())
+        })
+        .collect();
+    assert_eq!(
+        skips_of(&lines),
+        expected,
+        "каждый выброшенный назван, оставшиеся — нет"
+    );
+    assert_eq!(discards_of(&lines), [], "это пропуск, а не выброс");
 }
 
 /// Кадр A без результата ждёт пару; кадр B публикуется и забирается рендером; результат A приходит после этого, и A
@@ -288,7 +337,7 @@ fn a_frame_published_after_a_newer_one_was_taken_is_named_published_late_in_ever
 }
 
 #[test]
-fn a_late_publication_in_the_photo_viewfinders_is_routine_and_stays_silent() {
+fn a_late_publication_in_the_photo_viewfinders_is_a_skip_and_not_a_discard() {
     for (name, rig) in [
         ("LatestWins", Rig::new(latest_wins_config())),
         ("JitterBuffer", Rig::new(jitter_buffer_config())),
@@ -316,7 +365,12 @@ fn a_late_publication_in_the_photo_viewfinders_is_routine_and_stays_silent() {
             rig.stream.counters().dropped_superseded >= 1,
             "{name}: опоздавший кадр отпущен как вытесненный"
         );
-        assert_eq!(discards_of(&lines), [], "{name}: в фото-видоискателе событий нет");
+        assert_eq!(discards_of(&lines), [], "{name}: в фото-видоискателе выбросов нет");
+        assert!(
+            skips_of(&lines).contains(&(0, 1_000, "superseded".to_owned())),
+            "{name}: опоздавший кадр назван пропуском: {:?}",
+            skips_of(&lines)
+        );
     }
 }
 

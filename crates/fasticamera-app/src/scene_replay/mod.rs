@@ -17,6 +17,8 @@ mod action;
 mod camera_apply;
 mod decode;
 mod director;
+#[cfg(test)]
+mod look_tests;
 mod port;
 mod schedule;
 mod screen_remote;

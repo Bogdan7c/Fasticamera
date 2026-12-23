@@ -520,6 +520,10 @@ impl Feeder {
             return Delivery::NotTaken;
         }
         let number = director.number_for(position.index);
+        // Объявление — раньше кадра: иначе рендер принял бы его, ещё не зная, что материал начался.
+        if self.role == StreamRole::Primary && position.index == 0 && position.take == Take::Advance {
+            self.stage.material_start.announce(pc_ns);
+        }
         let outcome = self.producer.offer_frame(
             epoch,
             OfferedFrame {

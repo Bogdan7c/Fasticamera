@@ -50,11 +50,18 @@ pub(super) fn debug_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
         ),
         group(
             &text.raw_scene_group,
-            vec![switch_row(
-                &text.raw_scene,
-                inputs.settings.debug.raw_scene.is_on(),
-                ToggleTarget::DebugRawScene,
-            )],
+            vec![
+                switch_row(
+                    &text.raw_scene,
+                    inputs.settings.debug.raw_scene.is_on(),
+                    ToggleTarget::DebugRawScene,
+                ),
+                switch_row(
+                    &text.reference_frames,
+                    inputs.settings.debug.reference_frames.is_on(),
+                    ToggleTarget::DebugReferenceFrames,
+                ),
+            ],
             Some(text.raw_scene_footnote.clone()),
         ),
         // Раздача сцен — состояние экрана: здесь группа «выключено», живую подставляет `current_page`.

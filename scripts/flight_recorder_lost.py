@@ -14,12 +14,15 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import Counter
 from dataclasses import dataclass, field
 
 from flight_recorder_config import Thresholds
-from flight_recorder_discard import discard_summary
+from flight_recorder_discard import discard_summary, overflow_place_of
+from flight_recorder_frame_fate import required_windows
 from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_lost_clock import ClockActivities
+from flight_recorder_pace import skipped_counts
 from flight_recorder_speed import SpeedIndex
 from flight_recorder_speed_frames import (
     FrameSpeed,
@@ -45,6 +48,7 @@ class LostFrame:
     frame_number: int | None = None
     pts_ns: int | None = None
     lost_frames: int | None = None
+    overflow_place: str | None = None  # где вытеснило переполнение; только у queue_overflow
     is_camera_gap: bool = False  # потеря пачкой на камере: кадров нет в журнале, ключей нет
 
     @property
@@ -63,7 +67,7 @@ class LostFrame:
 
     def to_json(self) -> dict:
         return {"t": self.t, "reasons": self.reasons, "seq": self.seq, "sensor_ns": self.sensor_ns, "frame_number": self.frame_number,
-                "pts_ns": self.pts_ns, "lost_frames": self.lost_frames, "name": self.name()}
+                "overflow_place": self.overflow_place, "pts_ns": self.pts_ns, "lost_frames": self.lost_frames, "name": self.name()}
 
 
 def _sensor_ns_of_loss(record: dict, timeline: Timeline) -> int | None:
@@ -92,6 +96,8 @@ def collect_lost_frames(journal: Journal, timeline: Timeline) -> list[LostFrame]
         reason = str_field(record, "reason") or "причина не указана"
         entry.reasons.append(f"frame_lost:{reason}" if is_event else f"encoder_submit dropped:{str_field(record, 'drop_reason') or 'причина не указана'}")
         entry.seq = entry.seq if entry.seq is not None else int_field(record, "seq")
+        if is_event:
+            entry.overflow_place = entry.overflow_place or overflow_place_of(record)
         entry.frame_number = entry.frame_number if entry.frame_number is not None else int_field(record, "frame_number")
         entry.pts_ns = entry.pts_ns if entry.pts_ns is not None else int_field(record, "pts_ns")
         entry.lost_frames = entry.lost_frames if entry.lost_frames is not None else int_field(record, "lost_frames")
@@ -101,6 +107,28 @@ def collect_lost_frames(journal: Journal, timeline: Timeline) -> list[LostFrame]
         if entry.seq is None and frame is not None:
             entry.seq = frame.seq
     return sorted(lost, key=lambda entry: entry.t)
+
+
+def split_by_recording(journal: Journal, lost: list[LostFrame]) -> tuple[list[LostFrame], list[LostFrame]]:
+    """Делит потери на потери файла и случившиеся вне записи видео (до старта, после стопа, на паузе).
+
+    Окно неизвестно (записи в журнале нет) или это журнал сцены — судить не по чему, все потери остаются потерями.
+    """
+    windows = required_windows(journal)
+    if journal.is_scene or not windows.is_known:
+        return lost, []
+    inside: list[LostFrame] = []
+    outside: list[LostFrame] = []
+    for entry in lost:
+        moment = entry.sensor_ns if entry.sensor_ns is not None else entry.t  # у потери камеры ключа нет, ``t`` на той же оси
+        (inside if windows.contains(entry.seq or 0, moment) else outside).append(entry)
+    return inside, outside
+
+
+def _outside_section(outside: list[LostFrame]) -> dict:
+    """Раздел отчёта о потерях вне записи: всего, по причинам и сами кадры."""
+    reasons = Counter(reason for entry in outside for reason in entry.reasons)
+    return {"total": len(outside), "by_reason": dict(sorted(reasons.items())), "items": [entry.to_json() for entry in outside]}
 
 
 @dataclass
@@ -254,7 +282,7 @@ def build_lost_report(journal: Journal, timeline: Timeline, thresholds: Threshol
     """Отчёт ``lost`` словарём (из него делается и текст, и ``--json``)."""
     analyzer = LostAnalyzer(journal, timeline, thresholds)
     side = thresholds.lost_window_frames if frames_each_side is None else frames_each_side
-    lost_frames = collect_lost_frames(journal, timeline)
+    lost_frames, outside = split_by_recording(journal, collect_lost_frames(journal, timeline))
     index = analyzer.index
     notes, warnings = [], list(journal.warnings)
     if not index.layer_enabled:
@@ -273,7 +301,9 @@ def build_lost_report(journal: Journal, timeline: Timeline, thresholds: Threshol
         "period_ns": analyzer.period_ns,
         "window_frames_each_side": side,
         "lost_total": len(lost_frames),
+        "outside_recording": _outside_section(outside),  # не потери файла: файл в это время не писался
         "frame_discarded": discard_summary(journal),  # выброшены сознательно: отдельно от потерь, виновник по часам не ищется
+        "frame_skipped": skipped_counts(journal),  # намеренные пропуски (sim-11): не потери
         "items": analyzer.analyze(lost_frames, side),
         "notes": notes,
         "warnings": warnings,

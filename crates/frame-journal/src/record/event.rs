@@ -10,6 +10,7 @@ use super::input::{InputClass, InputKind};
 use super::label::StaticLabel;
 use super::lan_share::LanSharePhase;
 use super::loss_detail::{FrameKey, LostRecordsDetail};
+use super::pace::FrameSkipReason;
 use super::processing::{ProcessingParamsEffect, ProcessingParamsFailure};
 use super::scene::{
     MemoryOwner, SceneEndReason, SceneFrameNotRecordedReason, SceneJournalId, SceneJournalStream,
@@ -27,6 +28,23 @@ pub enum FrameLostReason {
     EncoderError,
     RenderNotLive,
     NonMonotonic,
+}
+
+impl FrameLostReason {
+    /// Вход ли потеря по этой причине в этом месте (sim-11). Переполнение очереди камеры (`place` нет) — время железа:
+    /// порт на ПК не отстаёт так же, поэтому пропускает ровно эти кадры по записи. Переполнение в названном месте кадр
+    /// уже прошёл на вход системы, а остальные потери — последствия решений и сбоев самого телефона.
+    pub(crate) fn input_class(self, place: Option<FrameDiscardPlace>) -> InputClass {
+        match self {
+            Self::QueueOverflow if place.is_none() => InputClass::Input(InputKind::QueueOverflow),
+            Self::QueueOverflow
+            | Self::CameraLost
+            | Self::EncoderBusy
+            | Self::EncoderError
+            | Self::RenderNotLive
+            | Self::NonMonotonic => InputClass::NotInput,
+        }
+    }
 }
 
 /// Уровень нагрева по шкале Android (`thermal_changed`); имена совпадают со шкалой `ThermalStatus` проекта.
@@ -83,6 +101,11 @@ pub enum EventRecord {
         /// Номер кадра Camera2 (`frame_number`), на котором владелец заметил потерю, если он известен.
         #[serde(skip_serializing_if = "Option::is_none")]
         frame_number: Option<i64>,
+        /// Где переполнение вытеснило кадр (`queue_overflow`), если это НЕ очередь камеры: сегодня — окно «взгляда
+        /// вперёд» стабилизатора. Поля нет — очередь камеры. Из потерь вход только она: такой кадр система не видела
+        /// совсем, а кадр из окна стабилизатор уже принял, и порт вытеснит его сам.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        place: Option<FrameDiscardPlace>,
     },
     /// Кадр выброшен сознательно, без шага видео (sim-04d): сменилась камера, закрылся путь, кадр опоздал. Не потеря
     /// скорости — та остаётся `frame_lost`. [`EventRecord::frame_discarded`].
@@ -91,6 +114,13 @@ pub enum EventRecord {
         sensor_ns: i64,
         place: FrameDiscardPlace,
         cause: FrameDiscardCause,
+    },
+    /// Кадр пропущен намеренно (sim-11): кадр серии или со вспышкой, замещённый более новым. Не потеря — отдельное
+    /// событие, а не слово в `frame_lost`, чтобы счёт потерь не менялся.
+    FrameSkipped {
+        seq: u64,
+        sensor_ns: i64,
+        reason: FrameSkipReason,
     },
     /// Состояние раздачи сцен по Wi-Fi (sim-05): фаза, открытые соединения и отданные байты. Раздача грузит процессор,
     /// сеть и накопитель во время видео и RAW-сцены, поэтому журнал называет её. [`EventRecord::lan_share`].
@@ -278,6 +308,7 @@ impl EventRecord {
     pub fn name(&self) -> &'static str {
         match self {
             Self::FrameLost { .. } => "frame_lost",
+            Self::FrameSkipped { .. } => "frame_skipped",
             Self::FrameDiscarded { .. } => "frame_discarded",
             Self::LanShare { .. } => "lan_share",
             Self::StopTailTimeout { .. } => "stop_tail_timeout",
@@ -324,7 +355,8 @@ impl EventRecord {
     pub fn input_class(&self) -> InputClass {
         match self {
             Self::ThermalChanged { .. } => InputClass::Input(InputKind::ThermalChanged),
-            Self::FrameLost { .. } => InputClass::NotInput,
+            Self::FrameLost { reason, place, .. } => reason.input_class(*place),
+            Self::FrameSkipped { .. } => InputClass::NotInput,
             Self::FrameDiscarded { .. } => InputClass::NotInput,
             Self::LanShare { .. } => InputClass::NotInput,
             Self::StopTailTimeout { .. } => InputClass::NotInput,
@@ -385,6 +417,7 @@ impl EventRecord {
                 sensor_ns: *sensor_ns,
             }),
             Self::FrameDiscarded { seq, sensor_ns, .. }
+            | Self::FrameSkipped { seq, sensor_ns, .. }
             | Self::DenoiseReset { seq, sensor_ns, .. }
             | Self::DenoiseGpuReset { seq, sensor_ns, .. }
             | Self::ProcessingParamsFailed { seq, sensor_ns, .. }

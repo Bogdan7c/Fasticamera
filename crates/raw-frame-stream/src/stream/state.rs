@@ -70,6 +70,10 @@ pub(super) struct HubState {
     pub(super) buffered_results: VecDeque<BufferedResult>,
     /// Ячейка видоискателя с действующей политикой (`LatestWins` или буфер с запасом).
     pub(super) viewfinder: ViewfinderCell,
+    /// Кадр с этой меткой при публикации уйдёт из ячейки видоискателя переполнением: так его потерял телефон
+    /// (пошаговый прогон на ПК, E51). Метки кадров не повторяются, поэтому несбывшееся ожидание безвредно.
+    #[cfg(not(target_os = "android"))]
+    pub(super) phone_overflow: Option<SensorTimestamp>,
     /// По возрастанию `sequence` (старейший спереди).
     pub(super) ring: VecDeque<RawFrameLease>,
     pub(super) ring_capacity: usize,
@@ -112,6 +116,8 @@ impl HubState {
             buffered_results: VecDeque::new(),
             ring: VecDeque::new(),
             ring_capacity: 0,
+            #[cfg(not(target_os = "android"))]
+            phone_overflow: None,
             lossless: LosslessQueues::default(),
             camera_loss_watch: CameraLossWatch::default(),
             cpu_read_wanted: CpuReadWanted::default(),

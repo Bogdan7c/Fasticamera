@@ -36,6 +36,13 @@ pub(crate) fn scene_limit(config_limit_bytes: u64, free_bytes: u64, reserve_byte
     config_limit_bytes.min(free_bytes.saturating_sub(reserve_bytes))
 }
 
+/// Свободное место, остающееся после всей сцены и запаса, — единственное, что могут занять кадры-эталоны.
+pub(crate) fn spare_after_scene(free_bytes: u64, reserve_bytes: u64, scene_limit_bytes: u64) -> u64 {
+    free_bytes
+        .saturating_sub(reserve_bytes)
+        .saturating_sub(scene_limit_bytes)
+}
+
 /// Сколько байт нужно, чтобы сцена вместила разгон и минимальную полезную часть.
 pub(crate) fn minimum_scene_bytes(bytes_per_second: u64, warm_up: Duration, min_useful: Duration) -> u64 {
     let total_nanos = (warm_up + min_useful).as_nanos();
@@ -81,6 +88,15 @@ mod tests {
     use super::*;
 
     const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn only_space_left_after_the_whole_scene_and_reserve_is_spare() {
+        // Места много: сцена берёт свой предел, остальное сверх запаса свободно.
+        assert_eq!(spare_after_scene(100_000, 1_000, 18_000), 81_000);
+        // Тесно: сцене отдано всё сверх запаса — эталонам ничего.
+        assert_eq!(spare_after_scene(10_000, 1_000, 9_000), 0);
+        assert_eq!(spare_after_scene(500, 1_000, 0), 0);
+    }
 
     #[test]
     fn scene_limit_is_the_smaller_of_config_and_free_space_minus_reserve() {

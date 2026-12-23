@@ -186,8 +186,29 @@ impl RunDirector {
     /// # Errors
     /// [`RunJournalError`].
     pub fn begin_run_journal(&self, path: &Path, layers: LayerSet) -> Result<RunOpenOutcome, RunJournalError> {
+        let coverage = match (*self.chosen()).ok_or(RunJournalError::ModeNotChosen)? {
+            RunMode::Photo => RunCoverage::FromNow,
+            RunMode::Video => RunCoverage::FromVideoStart,
+        };
+        self.open_journal(path, layers, coverage)
+    }
+
+    /// То же, но файл открывается сразу в любом режиме: прогон, где запись видео включают действия сцены (или не
+    /// включают вовсе), всё равно пишет журнал с начала сцены — как телефон пишет журнал сцены.
+    ///
+    /// # Errors
+    /// [`RunJournalError`].
+    pub fn begin_scene_journal(&self, path: &Path, layers: LayerSet) -> Result<RunOpenOutcome, RunJournalError> {
+        self.open_journal(path, layers, RunCoverage::SceneFromNow)
+    }
+
+    fn open_journal(
+        &self,
+        path: &Path,
+        layers: LayerSet,
+        coverage: RunCoverage,
+    ) -> Result<RunOpenOutcome, RunJournalError> {
         let path = RunJournalPath::from_file_path(path)?;
-        let mode = (*self.chosen()).ok_or(RunJournalError::ModeNotChosen)?;
         let recording = self
             .port
             .screen()
@@ -199,10 +220,6 @@ impl RunDirector {
         ) {
             return Err(RunJournalError::RecordingAlreadyRunning);
         }
-        let coverage = match mode {
-            RunMode::Photo => RunCoverage::FromNow,
-            RunMode::Video => RunCoverage::FromVideoStart,
-        };
         Ok(self.port.parts().recorder.open_run_journal(&path, layers, coverage)?)
     }
 

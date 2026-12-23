@@ -117,6 +117,10 @@ impl SteppedFeed for FakeFeed {
     fn hold_before_material(&self) {}
 
     fn begin_material(&self) {}
+
+    fn scene_time_of(&self, _sensor_ns: i64) -> Option<i64> {
+        None
+    }
 }
 
 struct Rig {

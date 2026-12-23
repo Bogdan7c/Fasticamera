@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 
 use common::inputs::{anchored_action_example, input_example};
 use frame_journal::record::{
-    ActionRecord, BaseRecord, CameraFacing, EventRecord, FlickerProtectionMode, InputCause, InputClass, InputKind,
-    LensIntentGesture, StaticLabel, TorchModeRecord, WhiteResumeRuleRecord,
+    ActionRecord, AlignmentFate, AnswerFateRecord, BaseRecord, CameraFacing, EventRecord, FlickerProtectionMode,
+    FrameKey, FrameLostReason, FrameSkipReason, GpuTimeFate, InputCause, InputClass, InputKind, InputWireName,
+    LensIntentGesture, LossPlaceField, MeteringFate, ShadowsFate, StaticLabel, TorchModeRecord, WhiteResumeRuleRecord,
 };
 use serde_json::Value;
 
@@ -20,27 +21,31 @@ fn position_of(kind: InputKind) -> usize {
         InputKind::BatteryCurrent => 2,
         InputKind::ThermalChanged => 3,
         InputKind::SensorDelivery => 4,
-        InputKind::RecordStart => 5,
-        InputKind::RecordPause => 6,
-        InputKind::RecordResume => 7,
-        InputKind::RecordStop => 8,
-        InputKind::PhotoInRecording => 9,
-        InputKind::MeteringPoint => 10,
-        InputKind::MeteringPointReset => 11,
-        InputKind::ExposureBias => 12,
-        InputKind::ManualExposure => 13,
-        InputKind::WhiteTake => 14,
-        InputKind::WhiteFollow => 15,
-        InputKind::WhiteFollowPause => 16,
-        InputKind::WhiteManual => 17,
-        InputKind::WhiteHeld => 18,
-        InputKind::WhiteAdjust => 19,
-        InputKind::Torch => 20,
-        InputKind::LensIntent => 21,
-        InputKind::ExposureTrackingPause => 22,
-        InputKind::SettingsChange => 23,
-        InputKind::SettingsState => 24,
-        InputKind::LookRecipe => 25,
+        InputKind::AnswersTaken => 5,
+        InputKind::WhiteExchange => 6,
+        InputKind::QueueOverflow => 7,
+        InputKind::RecordStart => 8,
+        InputKind::RecordPause => 9,
+        InputKind::RecordResume => 10,
+        InputKind::RecordStop => 11,
+        InputKind::PhotoInRecording => 12,
+        InputKind::MeteringPoint => 13,
+        InputKind::MeteringPointReset => 14,
+        InputKind::ExposureBias => 15,
+        InputKind::ManualExposure => 16,
+        InputKind::WhiteTake => 17,
+        InputKind::WhiteFollow => 18,
+        InputKind::WhiteFollowPause => 19,
+        InputKind::WhiteManual => 20,
+        InputKind::WhiteHeld => 21,
+        InputKind::WhiteAdjust => 22,
+        InputKind::Torch => 23,
+        InputKind::LensIntent => 24,
+        InputKind::ExposureTrackingPause => 25,
+        InputKind::SettingsChange => 26,
+        InputKind::SettingsState => 27,
+        InputKind::LookRecipe => 28,
+        InputKind::ScreenColor => 29,
     }
 }
 
@@ -53,28 +58,45 @@ fn every_input_kind_is_listed_exactly_once() {
         "ALL перечисляет каждый вид один раз и в порядке объявления"
     );
     // Номера идут без пропусков до последнего варианта: вид, добавленный в `position_of`, но не в `ALL`, ломает счёт.
-    assert_eq!(position_of(InputKind::LookRecipe) + 1, InputKind::ALL.len());
+    assert_eq!(position_of(InputKind::ScreenColor) + 1, InputKind::ALL.len());
 }
 
 #[test]
 fn wire_names_are_unique_and_found_back_by_from_wire() {
+    let found = |kind, subkind, reason| InputKind::from_wire(kind, subkind, reason, LossPlaceField::Absent);
     let mut seen = BTreeSet::new();
     for kind in InputKind::ALL {
         let name = kind.wire_name();
         assert!(seen.insert(name), "имя {name:?} занято двумя видами");
-        assert_eq!(InputKind::from_wire(name.kind, name.subkind), Some(kind));
+        assert_eq!(found(name.kind, name.subkind, name.reason), Some(kind));
     }
-    assert_eq!(InputKind::from_wire("video_step", None), None, "не вход");
+    assert_eq!(found("video_step", None, None), None, "не вход");
+    assert_eq!(found("answer_fate", None, None), None, "судьба ответа — решение");
+    assert_eq!(found("action", Some("zoom"), None), None, "применённый зум — решение");
+    assert_eq!(found("event", Some("frame_lost"), None), None);
     assert_eq!(
-        InputKind::from_wire("action", Some("zoom")),
+        found("event", Some("frame_lost"), Some("encoder_busy")),
         None,
-        "применённый зум — решение"
+        "из потерь вход только переполнение очереди"
     );
-    assert_eq!(InputKind::from_wire("event", Some("frame_lost")), None);
+    assert_eq!(
+        found("event", Some("frame_lost"), Some("queue_overflow")),
+        Some(InputKind::QueueOverflow)
+    );
+    assert_eq!(
+        InputKind::from_wire(
+            "event",
+            Some("frame_lost"),
+            Some("queue_overflow"),
+            LossPlaceField::Present
+        ),
+        None,
+        "переполнение в названном месте — не очередь камеры"
+    );
 }
 
-/// Что реально пишется в строку: `(k, подвид)`.
-fn written_name(record: &BaseRecord) -> (String, Option<String>) {
+/// Что реально пишется в строку: `(k, подвид)` и причина, если она входит в имя вида.
+fn written_name(record: &BaseRecord, expected: InputWireName) -> (String, Option<String>) {
     let value: Value = serde_json::to_value(record).unwrap();
     let kind = value["k"].as_str().unwrap().to_owned();
     let subkind = match kind.as_str() {
@@ -82,6 +104,9 @@ fn written_name(record: &BaseRecord) -> (String, Option<String>) {
         "event" => value["event"].as_str().map(str::to_owned),
         _ => None,
     };
+    if let Some(reason) = expected.reason {
+        assert_eq!(value["reason"], reason, "причина входит в имя вида: {value}");
+    }
     (kind, subkind)
 }
 
@@ -92,7 +117,7 @@ fn every_input_example_is_classified_as_its_own_kind_and_written_under_its_wire_
         assert_eq!(record.input_class(), InputClass::Input(kind), "{kind:?}");
         let name = kind.wire_name();
         assert_eq!(
-            written_name(&record),
+            written_name(&record, name),
             (name.kind.to_owned(), name.subkind.map(str::to_owned)),
             "{kind:?}: имя в строке не совпало с `wire_name`"
         );
@@ -109,7 +134,7 @@ fn an_action_with_a_frame_anchor_is_the_same_input_under_the_same_name() {
             assert_eq!(record.input_class(), InputClass::Input(kind), "{kind:?}");
             let name = kind.wire_name();
             assert_eq!(
-                written_name(&record),
+                written_name(&record, name),
                 (name.kind.to_owned(), name.subkind.map(str::to_owned)),
                 "{kind:?}"
             );
@@ -140,6 +165,27 @@ fn decisions_and_settings_consequences_are_not_inputs() {
             rule: WhiteResumeRuleRecord::KeepLast,
         }),
         BaseRecord::Event(EventRecord::EncoderLost),
+        BaseRecord::Event(EventRecord::FrameSkipped {
+            seq: 1,
+            sensor_ns: 2,
+            reason: FrameSkipReason::Superseded,
+        }),
+        BaseRecord::Event(EventRecord::FrameLost {
+            reason: FrameLostReason::RenderNotLive,
+            seq: Some(1),
+            sensor_ns: Some(2),
+            pts_ns: None,
+            lost_frames: None,
+            frame_number: None,
+            place: None,
+        }),
+        BaseRecord::AnswerFate(AnswerFateRecord {
+            source: FrameKey { seq: 1, sensor_ns: 2 },
+            metering: MeteringFate::Submitted,
+            alignment: AlignmentFate::Accepted,
+            shadows: ShadowsFate::Accepted,
+            gpu_time: GpuTimeFate::Accepted,
+        }),
         BaseRecord::Event(EventRecord::StreamDegraded { reason: None }),
         BaseRecord::Event(EventRecord::AutoStop {
             reason: StaticLabel::new("thermal"),

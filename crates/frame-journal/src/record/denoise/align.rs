@@ -139,6 +139,11 @@ pub struct DenoiseAlignRecord {
     pub soft_rebase: bool,
     /// Кадр повышен до ключевого.
     pub promoted_keyframe: bool,
+    /// F-отношение, по которому решатель в последнем раунде выбрал между аффинной моделью и гомографией (порог — в
+    /// `header.settings.denoise_model_f_threshold`); `null` — не считалось. Это разбор решения, а не вход.
+    pub model_f_ratio: Option<f32>,
+    /// Невзвешенная сумма квадратов остатков гомографии по согласным плиткам, px²; `null` вместе с `model_f_ratio`.
+    pub model_rss_perspective: Option<f32>,
     /// Матрица 3×3 перевода кадра в опорный (по строкам).
     pub frame_to_anchor: [[f32; 3]; 3],
     /// Сетка плиток `[колонки, строки]`.

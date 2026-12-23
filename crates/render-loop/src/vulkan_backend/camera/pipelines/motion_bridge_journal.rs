@@ -6,6 +6,7 @@
 //! проход шумодава (причина отсутствия опоры) и сессия (вердикт решателя слота).
 
 use ash::vk;
+use frame_journal::record::AlignmentFate;
 use motion_vulkan::{
     InlineAlignDiagnostics, InlineAlignRequest, InlineAlignSlotReport, InlineAlignmentSession, InlineTileResults,
     MotionVulkanError,
@@ -48,6 +49,8 @@ pub(super) struct BridgeJournalFacts {
     gyro_delivery: Option<GyroDeliveryFacts>,
     /// Вердикт решателя по слоту (`None` — решатель в слоте не работал), ждёт, пока сессия заберёт его после fence.
     verdicts: Vec<Option<InlineAlignDiagnostics>>,
+    /// Что мост сделал с вердиктом слота (`answer_fate`).
+    fates: Vec<AlignmentFate>,
     /// Просит ли журнал копию плиток на записи совмещения СЛЕДУЮЩЕГО кадра (ставит проход шумодава на каждом кадре).
     tile_copy: TileCopyRequest,
     /// Последнее решение журнала о плитках (взвод или очередной кадр): по нему буферы копии готовятся вне записи команд.
@@ -120,6 +123,7 @@ impl BridgeJournalFacts {
             stand_in: None,
             gyro_delivery: None,
             verdicts: vec![None; frame_slots],
+            fates: vec![AlignmentFate::Absent; frame_slots],
             tile_copy: TileCopyRequest::Off,
             armed_tile_copy: TileCopyRequest::Off,
             tile_buffers_failed: false,
@@ -193,6 +197,9 @@ impl BridgeJournalFacts {
     pub(super) fn clear_verdict(&mut self, slot: usize) {
         if let Some(entry) = self.verdicts.get_mut(slot) {
             *entry = None;
+        }
+        if let Some(entry) = self.fates.get_mut(slot) {
+            *entry = AlignmentFate::Absent;
         }
         if let Some(entry) = self.tiles.get_mut(slot) {
             *entry = None;
@@ -357,6 +364,20 @@ impl BridgeJournalFacts {
         }
     }
 
+    /// Что мост сделал с вердиктом только что собранного слота.
+    pub(super) fn store_fate(&mut self, slot: usize, fate: AlignmentFate) {
+        if let Some(entry) = self.fates.get_mut(slot) {
+            *entry = fate;
+        }
+    }
+
+    /// Судьба вердикта слота (отдаётся один раз; `Absent` — отвечать было нечему).
+    pub(super) fn take_fate(&mut self, slot: usize) -> AlignmentFate {
+        self.fates.get_mut(slot).map_or(AlignmentFate::Absent, |entry| {
+            std::mem::replace(entry, AlignmentFate::Absent)
+        })
+    }
+
     /// Вердикт слота (отдаётся один раз).
     pub(super) fn take_verdict(&mut self, slot: usize) -> Option<InlineAlignDiagnostics> {
         self.verdicts.get_mut(slot).and_then(Option::take)
@@ -399,6 +420,11 @@ impl super::MotionBridge {
         self.journal
             .take_verdict(slot)
             .map(|verdict| AlignOutcome { verdict, tiles })
+    }
+
+    /// Что стало с вердиктом слота, собранного последним `collect_slot` (отдаётся один раз).
+    pub(in crate::vulkan_backend::camera) fn take_align_fate(&mut self, slot: usize) -> AlignmentFate {
+        self.journal.take_fate(slot)
     }
 
     /// Журнал: что журнал просит у копии плиток на кадре, который записывается сейчас. Слой, включённый после взвода

@@ -14,7 +14,7 @@
 use std::collections::VecDeque;
 
 use camera_contract::frame_passport::{FrameSequence, RawFramePassport};
-use frame_journal::record::FrameDiscardCause;
+use frame_journal::record::{FrameDiscardCause, FrameSkipReason};
 
 use super::deferred::Deferred;
 use crate::counters::StreamAccounting;
@@ -68,6 +68,8 @@ const MAX_UNREAD_OVERFLOW_RECORDS: usize = 1024;
 /// Кадр, вытесненный из очереди `EveryFrame` переполнением: до файла он не дошёл.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OverflowedFrame {
+    /// Номер кадра (`FrameSequence`): вместе с меткой сенсора это полный ключ потери в журнале.
+    pub sequence: u64,
     /// Метка сенсора кадра: по ней рендер относит потерю к записи (внутри границ или нет).
     pub sensor_timestamp_ns: i64,
     /// Сколько кадров камера не донесла перед этим кадром (потеря камеры, а не очереди). Запись «перед этим кадром
@@ -177,13 +179,17 @@ impl ViewfinderCell {
         if older_than_shown || older_than_newest_in_latest_wins {
             // Опоздавшая публикация: показ назад во времени запрещён, кадр «вытеснен» более новым.
             StreamAccounting::bump(&accounting.dropped_superseded);
-            if older_than_shown && self.pacing == ViewfinderPacing::EveryFrame {
-                // Видеопуть ждёт каждый кадр, и этот ему уже не пригодится: называем его. Фото-видоискатель
-                // (`LatestWins`, буфер с запасом) замещает старое новым как обычную работу, там событий нет.
-                // `camera_frame` кадра записан этим же вызовом хаба раньше, поэтому название идёт после него.
+            // `camera_frame` кадра записан этим же вызовом хаба раньше, поэтому название идёт после него.
+            if self.pacing == ViewfinderPacing::EveryFrame {
+                // Видеопуть ждёт каждый кадр, и этот ему уже не пригодится: называем его выброшенным.
                 deferred
                     .journal_mut()
                     .note_viewfinder_frame_discarded(incoming.passport(), FrameDiscardCause::PublishedLate);
+            } else {
+                // Фото-видоискатель замещает старое новым как обычную работу: это намеренный пропуск, а не выброс.
+                deferred
+                    .journal_mut()
+                    .note_viewfinder_frame_skipped(incoming.passport(), FrameSkipReason::Superseded);
             }
             deferred.release_unused_later(incoming);
             self.publish_gauge(accounting);
@@ -306,6 +312,9 @@ impl ViewfinderCell {
         while self.queue.len() > 1 {
             let Some(oldest) = self.queue.pop_front() else { break };
             StreamAccounting::bump(&accounting.dropped_superseded);
+            deferred
+                .journal_mut()
+                .note_viewfinder_frame_skipped(oldest.passport(), FrameSkipReason::Superseded);
             deferred.release_unused_later(oldest);
         }
     }
@@ -316,27 +325,52 @@ impl ViewfinderCell {
         let capacity = self.capacity();
         while self.queue.len() > capacity {
             let Some(oldest) = self.queue.pop_front() else { break };
-            StreamAccounting::bump(&accounting.dropped_jitter_overflow);
-            if self.pacing == ViewfinderPacing::EveryFrame {
-                // Выброшенный кадр не дошёл до файла сам, и вместе с ним пропала запись «перед этим кадром камера
-                // потеряла N»: рендер читает потери только у кадров, которые обработал. Запись о вытеснении несёт
-                // оба числа, чтобы дыра в файле не осталась необъяснённой и не слилась в один счётчик.
-                if self.overflowed_unread.len() >= MAX_UNREAD_OVERFLOW_RECORDS {
-                    self.overflowed_unread.pop_front();
-                }
-                self.overflowed_unread.push_back(OverflowedFrame {
-                    sensor_timestamp_ns: oldest.passport().sensor_timestamp.as_nanos(),
-                    camera_lost_before: oldest.camera_loss_before().lost_frames(),
-                });
-            }
-            // Только отладка (14c): момент каждого выброса сверяется по логу с работой снимка и т. п.
-            tracing::debug!(
-                target: "fasticamera::raw_stream",
-                queued = self.queue.len(),
-                "кадр видоискателя выброшен джиттер-буфером"
-            );
-            deferred.release_unused_later(oldest);
+            self.overflow_out(oldest, accounting, deferred);
         }
+    }
+
+    /// Пошаговый прогон на ПК (E51): этот самый кадр телефон вытеснил из очереди. В неё он не становится (иначе
+    /// вытеснил бы другой кадр), а сразу уходит переполнением: тот же учёт, что при настоящем, и уведомление рендера.
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn accept_as_overflowed(
+        &mut self,
+        incoming: RawFrameLease,
+        accounting: &StreamAccounting,
+        deferred: &mut Deferred,
+    ) {
+        self.arrival_unannounced = true;
+        self.overflow_out(incoming, accounting, deferred);
+        self.publish_gauge(accounting);
+    }
+
+    /// Кадр уходит из ячейки переполнением: счётчик, название потери и возврат буфера камере.
+    fn overflow_out(&mut self, frame: RawFrameLease, accounting: &StreamAccounting, deferred: &mut Deferred) {
+        StreamAccounting::bump(&accounting.dropped_jitter_overflow);
+        if self.pacing == ViewfinderPacing::EveryFrame {
+            // Выброшенный кадр не дошёл до файла сам, и вместе с ним пропала запись «перед этим кадром камера
+            // потеряла N»: рендер читает потери только у кадров, которые обработал. Запись о вытеснении несёт
+            // оба числа, чтобы дыра в файле не осталась необъяснённой и не слилась в один счётчик.
+            if self.overflowed_unread.len() >= MAX_UNREAD_OVERFLOW_RECORDS {
+                self.overflowed_unread.pop_front();
+            }
+            self.overflowed_unread.push_back(OverflowedFrame {
+                sequence: frame.passport().sequence.0,
+                sensor_timestamp_ns: frame.passport().sensor_timestamp.as_nanos(),
+                camera_lost_before: frame.camera_loss_before().lost_frames(),
+            });
+        } else {
+            // У буфера видоискателя потеря файла невозможна; рендер этот кадр не увидит, поэтому называет поток.
+            deferred
+                .journal_mut()
+                .note_viewfinder_frame_skipped(frame.passport(), FrameSkipReason::JitterOverflow);
+        }
+        // Только отладка (14c): момент каждого выброса сверяется по логу с работой снимка и т. п.
+        tracing::debug!(
+            target: "fasticamera::raw_stream",
+            queued = self.queue.len(),
+            "кадр видоискателя выброшен джиттер-буфером"
+        );
+        deferred.release_unused_later(frame);
     }
 
     fn publish_gauge(&self, accounting: &StreamAccounting) {

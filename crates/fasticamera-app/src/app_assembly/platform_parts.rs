@@ -29,6 +29,7 @@ use camera_android::CpuAccessProbe;
 use camera_contract::lens_shading::LensShadingCalibrations;
 use camera_contract::raw_metadata::CameraDescriptionSource;
 use camera_core::backend::BackendFactory;
+use camera_core::white::WhiteStart;
 use gpu_vulkan::error::GpuInitError;
 use gpu_vulkan::validation::ValidationMode;
 use raw_frame_stream::{RawFrameProducer, ViewfinderFrames};
@@ -175,6 +176,9 @@ pub struct CameraPlatformParts {
     pub cpu_access_probe: CpuAccessProbe,
     pub dual_camera: DualCameraSupport,
     pub scene: SceneCameraSupport,
+    /// Открыта камера вместе с приложением или шла до него (повтор записанной сцены): от этого зависит, открывать
+    /// белую или продолжать.
+    pub white_start: WhiteStart,
 }
 
 /// Есть ли вторая одновременная камера (Dual-Cam).

@@ -16,6 +16,9 @@
 //!   (сброс очереди при конце потока, смене камеры и обмене с тёплой, опоздавшая публикация видеопути). Кадр уже
 //!   записан как `camera_frame`, поэтому событие стоит после его записи. Что именно называется, а что нет, — в
 //!   [`super::discard`].
+//! * `frame_skipped` — намеренный пропуск фото-видоискателя (sim-11): кадр замещён более новым (`LatestWins`,
+//!   опоздавшая публикация) или выброшен переполненным буфером с запасом. Это обычная работа, а не потеря, но без
+//!   названия порт не узнал бы, какие кадры телефон не показывал.
 //! * Записи слоёв `exposure_frame`, `white_hint`, `focus_frame` (сессия 05, [`layers`]) — рядом с `camera_frame`,
 //!   только для кадров с результатом и только для включённых слоёв.
 //! * Событие основы `exposure_stamp_lost{seq, sensor_ns, origin}` — если у опубликованного кадра с результатом метка
@@ -42,8 +45,8 @@ use std::sync::OnceLock;
 use camera_contract::exposure_stamp::FrameExposureStamp;
 use camera_contract::frame_passport::{FrameCaptureDetails, FrameCaptureMeta, MissingCaptureMeta, RawFramePassport};
 use frame_journal::record::{
-    BaseRecord, CameraFrameRecord, EventRecord, FrameDiscardCause, FrameDiscardPlace, FrameLostReason, MetaState,
-    StaticLabel,
+    BaseRecord, CameraFrameRecord, EventRecord, FrameDiscardCause, FrameDiscardPlace, FrameLostReason, FrameSkipReason,
+    MetaState, StaticLabel,
 };
 use frame_journal::{JournalSink, LayerSet};
 
@@ -53,7 +56,7 @@ use crate::counters::CameraLossBeforeFrame;
 
 /// Сколько записей основы одного вызова хаба держим без кучи: потеря + кадр + потерянная метка на одну публикацию
 /// и ещё одна публикация (например, кадр, дождавшийся таймаута пары, и текущий кадр в одном вызове). Событие
-/// `frame_discarded` опоздавшего кадра добавляется к его публикации; сброс очереди при смене потока может назвать
+/// `frame_discarded` или `frame_skipped` опоздавшего и замещённого кадра добавляется к его публикации; сброс очереди при смене потока может назвать
 /// кадров больше — тогда лишнее уходит в кучу, но только при включённом журнале и на смене потока, не на кадре.
 const INLINE_RECORDS: usize = 6;
 
@@ -181,6 +184,19 @@ impl DeferredJournal {
         )));
     }
 
+    /// Кадр намеренно не попадёт на экран (замещён более новым, не поместился в буфер): название под замком хаба,
+    /// запись — после него. Журнал выключен — ничего не собирается.
+    pub(super) fn note_viewfinder_frame_skipped(&mut self, passport: &RawFramePassport, reason: FrameSkipReason) {
+        if !matches!(self.collection, JournalCollection::Enabled { .. }) {
+            return;
+        }
+        self.base.push(BaseRecord::Event(EventRecord::FrameSkipped {
+            seq: passport.sequence.0,
+            sensor_ns: passport.sensor_timestamp.as_nanos(),
+            reason,
+        }));
+    }
+
     /// Сколько записей основы ждёт отдачи (для теста: выключенный журнал не копит ничего).
     #[cfg(test)]
     pub(super) fn pending_base_records(&self) -> usize {
@@ -267,6 +283,7 @@ fn camera_lost_record(lost_frames: u64, frame_number: Option<i64>) -> BaseRecord
         // Число потерянных кадров не помещается в u32 только при сбое счёта: насыщаем, а не обрезаем.
         lost_frames: Some(u32::try_from(lost_frames).unwrap_or(u32::MAX)),
         frame_number,
+        place: None,
     })
 }
 

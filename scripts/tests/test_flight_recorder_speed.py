@@ -242,6 +242,25 @@ class LostCommandTests(SpeedTestCase):
         _, text = self.run_text(builder, "lost")
         self.assertIn("НЕОДНОЗНАЧНО", text)
 
+    def test_losses_outside_the_recording_are_not_losses_of_the_file(self) -> None:
+        builder = SpeedJournalBuilder()
+        builder.drop_frame(2, "queue_overflow")  # до старта записи
+        builder.drop_frame(12)  # внутри записи
+        builder.drop_frame(25, "render_not_live")  # после стопа
+        for name, index in (("record_start", 5), ("record_stop", 20)):
+            builder.records.append({"k": "action", "t": builder.sensor_ns(index), "action": name, "boundary_ns": builder.sensor_ns(index)})
+        code, report = self.run_json(builder, "lost")
+        self.assertEqual(code, 0)
+        self.assertEqual(report["lost_total"], 1)
+        self.assertEqual([item["lost"]["sensor_ns"] for item in report["items"]], [builder.sensor_ns(12)])
+        outside = report["outside_recording"]
+        self.assertEqual(outside["total"], 2)
+        self.assertEqual(outside["by_reason"], {"frame_lost:queue_overflow": 1, "frame_lost:render_not_live": 1})
+        self.assertEqual([lost["sensor_ns"] for lost in outside["items"]], [builder.sensor_ns(2), builder.sensor_ns(25)])
+        _, text = self.run_text(builder, "lost")
+        self.assertIn("Потерянных кадров: 1", text)
+        self.assertIn("Вне записи видео (в файле их и не должно быть): 2", text)
+
     def test_no_losses_is_a_clean_answer(self) -> None:
         code, report = self.run_json(SpeedJournalBuilder(), "lost")
         self.assertEqual((code, report["lost_total"], report["items"]), (0, 0, []))

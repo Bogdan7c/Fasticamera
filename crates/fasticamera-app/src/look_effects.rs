@@ -561,7 +561,8 @@ impl CommitKind {
             | LookIntent::SetWheelRing { .. }
             | LookIntent::SetPrimary { .. }
             | LookIntent::SetToneBase(_)
-            | LookIntent::ResetControl(_) => Self::Edit,
+            | LookIntent::ResetControl(_)
+            | LookIntent::ShowForThisRun(_) => Self::Edit,
             LookIntent::RenamePreset { .. } => Self::None,
         }
     }

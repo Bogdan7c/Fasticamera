@@ -29,6 +29,7 @@ pub use crate::white_follow::{
     WhiteFollowState, WhiteFollowStatus, WhiteKeeping,
 };
 pub use crate::white_resume::{ResumeRuleChoice, WhiteResumeRule};
+pub use crate::white_start::{ContinuedWhite, WhiteFollowPacing, WhiteStart};
 pub use crate::white_take::{WhiteTakeReport, WhiteTakeState};
 
 /// Настройки белого (секция `three_a.white` конфига движка). Все числа — данные, обоснование рядом.
@@ -276,6 +277,8 @@ pub struct WhiteWiring {
     pub memory: Box<dyn WhiteMemory>,
     /// Источник, которого спрашивают при каждом возобновлении приложения (WB22). Сегодня — «телефон».
     pub opening_source: WhiteSourceId,
+    /// Начинается ли белая вместе с приложением или продолжается с записанной сцены.
+    pub start: WhiteStart,
 }
 
 impl Default for WhiteWiring {
@@ -289,6 +292,7 @@ impl Default for WhiteWiring {
             remembered_follow: WhiteFollowRecord::default(),
             memory: Box::new(NoWhiteMemory),
             opening_source: WhiteSourceId::PHONE,
+            start: WhiteStart::AppLaunch,
         }
     }
 }
@@ -301,6 +305,7 @@ impl std::fmt::Debug for WhiteWiring {
             .field("remembered_resume_rule", &self.remembered_resume_rule)
             .field("remembered_follow", &self.remembered_follow)
             .field("opening_source", &self.opening_source)
+            .field("start", &self.start)
             .finish_non_exhaustive()
     }
 }

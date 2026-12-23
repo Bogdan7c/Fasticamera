@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use camera_core::white::WhiteStart;
+
 use crate::app_assembly::{
     CameraPlatform, CameraPlatformParts, CameraPlatformRequest, DualCameraSupport, SceneCameraPorts, SceneCameraSupport,
 };
@@ -29,6 +31,7 @@ impl CameraPlatform for AndroidCameraPlatform {
             factory: parts.factory,
             diagnostics: parts.diagnostics,
             cpu_access_probe: parts.cpu_access_probe,
+            white_start: WhiteStart::AppLaunch,
             // Телефон пишет фронтальную камеру Dual-Cam во вторичный поток.
             dual_camera: DualCameraSupport::Wired,
             scene: SceneCameraSupport::Available(SceneCameraPorts {

@@ -63,6 +63,16 @@ pub struct CameraFrameInput {
     pub missing_reason: Option<String>,
 }
 
+/// Кадр, вытесненный переполнением очереди (`frame_lost{queue_overflow}`). Ключи необязательны: записи, сделанные до
+/// набора «время железа», несли не все.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct QueueOverflowInput {
+    #[serde(default)]
+    pub seq: Option<u64>,
+    #[serde(default)]
+    pub sensor_ns: Option<i64>,
+}
+
 /// Смена уровня нагрева (событие `thermal_changed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct ThermalChangedInput {

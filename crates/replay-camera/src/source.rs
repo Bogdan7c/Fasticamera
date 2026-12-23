@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use camera_core::backend::{BackendFactory, BackendFailure, CameraBackend};
 use camera_source::{
     CameraSource, NoticeBoard, NoticeKind, PlaybackTransport, SourceDescription, SourceDevice, SourceEventListener,
-    SourceFrames, SourceServices, SourceSettings, SteppedFeed,
+    SourceFrames, SourceServices, SourceSettings, SteppedFeed, StreamHistory,
 };
 use scene_inputs::SceneStream;
+use shell_contract::material_start::MaterialStart;
 use shell_contract::time_source::SharedTimeSource;
 
 use crate::backend::ReplayCameraBackend;
@@ -56,6 +57,8 @@ struct ReplaySceneSource {
     transport: Arc<SceneTransport>,
     services: Arc<ReplayServices>,
     backend_taken: Arc<AtomicBool>,
+    /// Первый кадр материала: проигрыватель объявляет, рендер забирает.
+    material_start: MaterialStart,
 }
 
 impl ReplaySceneSource {
@@ -127,11 +130,23 @@ impl ReplaySceneSource {
             transport,
             services: Arc::new(services),
             backend_taken: Arc::new(AtomicBool::new(false)),
+            material_start: MaterialStart::default(),
         })
     }
 }
 
 impl CameraSource for ReplaySceneSource {
+    fn material_start(&self) -> Option<MaterialStart> {
+        Some(self.material_start.clone())
+    }
+
+    fn stream_history(&self) -> StreamHistory {
+        // Запись начата на идущей камере: автоматика телефона к первому кадру сцены давно устоялась.
+        StreamHistory::AlreadyRunning {
+            white_transition: self.device.primary().white_transition(),
+        }
+    }
+
     fn time(&self) -> SharedTimeSource {
         Arc::clone(&self.time) as SharedTimeSource
     }
@@ -164,6 +179,7 @@ impl CameraSource for ReplaySceneSource {
         let time = Arc::clone(&self.time);
         let timeline = self.timeline.clone();
         let transport = Arc::clone(&self.transport);
+        let material_start = self.material_start.clone();
         Box::new(move |events| {
             let failure = |detail: String| BackendFailure {
                 operation: "replay_backend",
@@ -181,6 +197,7 @@ impl CameraSource for ReplaySceneSource {
                 memory,
             } = frames;
             let stage = Stage::new(config, notices, time, timeline, transport, memory, events)
+                .map(|stage| stage.announcing(material_start))
                 .map_err(|error| failure(format!("потоки проигрывателя не запустились: {error}")))?;
             let backend: Box<dyn CameraBackend> =
                 Box::new(ReplayCameraBackend::new(device, Arc::new(stage), primary, secondary));
@@ -206,6 +223,8 @@ impl CameraSource for ReplaySceneSource {
             time: Arc::clone(&self.time),
             transport: Arc::clone(&self.transport),
             services: Arc::clone(&self.services),
+            timeline: self.timeline.clone(),
+            notices: self.notices.clone(),
             backend_taken: Arc::clone(&self.backend_taken),
             clock_lead_in: self.config.clock_lead_in,
         }))

@@ -29,8 +29,8 @@ use super::step_ring::{StepRing, StepRingRetirement};
 use super::switches::VideoPathSwitches;
 use super::teardown::{StepQuiesce, TeardownStage};
 use crate::viewfinder::{
-    ActiveWarpGridSlot, AwbFrameIdentity, VideoArmSpec, VideoHorizonFacts, VideoProbeCommandOutcome, VideoStillRequest,
-    VideoViewAssistMode,
+    ActiveWarpGridSlot, AwbFrameIdentity, VideoArmSpec, VideoHorizonFacts, VideoProbeColorMode,
+    VideoProbeCommandOutcome, VideoStillRequest, VideoViewAssistMode,
 };
 use crate::vulkan_backend::camera::gpu_done_wake::GpuDoneWake;
 use crate::vulkan_backend::camera::pipelines::CameraPipelines;
@@ -293,12 +293,15 @@ impl VideoPathController {
         &self,
         display_gamut: DisplayGamut,
     ) -> OutputProfile {
-        let active_mode = self
-            .armed
+        output_profile_for_video_mode(self.chain_color_mode(), display_gamut)
+    }
+
+    /// Цветовой режим кадра, который пишет взведённая цепочка; `None` — цепочки нет.
+    pub(in crate::vulkan_backend::camera) fn chain_color_mode(&self) -> Option<VideoProbeColorMode> {
+        self.armed
             .as_ref()
             .filter(|armed| armed.chain_spec.is_some())
-            .map(|armed| armed.spec.color_mode);
-        output_profile_for_video_mode(active_mode, display_gamut)
+            .map(|armed| armed.spec.color_mode)
     }
 
     /// Режим `View Assist`, действующий в любой фазе.

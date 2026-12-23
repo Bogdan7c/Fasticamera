@@ -99,6 +99,29 @@ impl DisplayColorSpace {
     }
 }
 
+/// Каким пространством цель называет свои кадры приложению.
+///
+/// Формат картинок swapchain это не меняет: меняется только то, в каком цвете приложение СЧИТАЕТ. Нужно повтору сцены
+/// без окна: байты никто не показывает, а цвет обязан быть тем, в котором считал телефон (sim-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplayColorReport {
+    /// Тем, что на самом деле выбрано у поверхности.
+    #[default]
+    AsSurface,
+    /// Заданным, чем бы ни была поверхность.
+    Declared(DisplayColorSpace),
+}
+
+impl DisplayColorReport {
+    /// Пространство, которое называется приложению при настоящем `surface`.
+    pub const fn reported(self, surface: DisplayColorSpace) -> DisplayColorSpace {
+        match self {
+            Self::AsSurface => surface,
+            Self::Declared(declared) => declared,
+        }
+    }
+}
+
 /// Параметры создания [`crate::swapchain::DisplayTarget`].
 #[derive(Debug, Clone)]
 pub struct DisplayTargetConfig {
@@ -121,6 +144,8 @@ pub struct DisplayTargetConfig {
     /// Желаемый размер (в обычной ориентации, как сообщил `surfaceChanged`). Используется, только если
     /// surface не диктует размер сама (`currentExtent` не определён — так у headless-стенда ПК).
     pub requested_size: Option<SurfaceSize>,
+    /// Каким пространством называть кадры приложению (обычно — как у поверхности).
+    pub color_report: DisplayColorReport,
 }
 
 impl DisplayTargetConfig {
@@ -143,6 +168,7 @@ impl Default for DisplayTargetConfig {
             color_depth: ColorDepthPreference::PreferTenBit,
             display_color: DisplayColorPreference::PreferDisplayP3,
             requested_size: None,
+            color_report: DisplayColorReport::AsSurface,
         }
     }
 }

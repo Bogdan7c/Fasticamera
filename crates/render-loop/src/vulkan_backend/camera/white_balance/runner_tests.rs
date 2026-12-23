@@ -103,6 +103,7 @@ fn the_phone_source_answers_the_hide_request_the_owner_closes_it_and_the_picture
         white,
         transition: WhiteTransition::Over(std::time::Duration::from_millis(300)),
         request: None,
+        from_answer: None,
     });
     let next = runner.plan_frame(&frame_at(&stream, 100, phone_hints(2800.0)));
     assert!(shown(&next), "заявка закрылась — показ");

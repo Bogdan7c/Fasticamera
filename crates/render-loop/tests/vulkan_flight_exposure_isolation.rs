@@ -118,6 +118,7 @@ fn directive(kelvin: f64, transition: WhiteTransition) -> WhiteDirective {
         },
         transition,
         request: None,
+        from_answer: None,
     }
 }
 

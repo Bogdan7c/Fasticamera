@@ -43,6 +43,9 @@ gpu-vulkan = { path = "../../crates/gpu-vulkan" }
 replay-camera = { path = "../../crates/replay-camera" }
 camera-source = { path = "../../crates/camera-source" }
 scene-inputs = { path = "../../crates/scene-inputs" }
+# Кадры-эталоны телефона (FR124): метки из сцены и кадры прогона тем же форматом.
+raw-series = { path = "../../crates/raw-series" }
+camera-motion = { path = "../../crates/camera-motion" }
 camera-contract = { path = "../../crates/camera-contract" }
 # Конфиг инструмента и настройки панели.
 serde = { version = "1", features = ["derive"] }
@@ -67,6 +70,9 @@ png = "0.18.1"
 # Синтетические сцены настоящего формата и описания камер для проверок камеры симулятора.
 raw-series = { path = "../../crates/raw-series", features = ["synthetic-scene"] }
 camera-android = { path = "../../crates/camera-android" }
+# Белая кадра синтетической сцены, посчитанная проверкой тем же счётом, что у источника «телефон».
+isp-model = { path = "../../crates/isp-model" }
+scene-estimation = { path = "../../crates/scene-estimation" }
 raw-frame-stream = { path = "../../crates/raw-frame-stream" }
 video-contract = { path = "../../crates/video-contract" }
 video-stabilization = { path = "../../crates/video-stabilization" }

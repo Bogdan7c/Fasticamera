@@ -7,17 +7,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use camera_source::EndOfMaterial;
-use camera_source::stepping::{MaterialSegment, SteppedFeed, TakeControlError};
+use camera_source::stepping::{MaterialSegment, PhoneTempoError, SteppedFeed, TakeControlError};
 use desktop_platform::app::display::{DesktopSurfaceKind, HeadlessWindow};
 use desktop_platform::app::launch::{DesktopApp, DesktopLaunchError, DesktopLaunchOptions, launch_desktop_app_in};
 use desktop_platform::stepping::{DriverError, StepDriver, StepPace};
 use desktop_platform::storage::DataRoot;
+use gpu_vulkan::swapchain::DisplayColorReport;
 use replay_camera::device::VirtualDevicePlan;
 use replay_camera::{ReplayConfig, SourceError, open_scene_source};
 
+use super::args::PhoneTempo;
 use super::config::SteppingConfig;
 use super::sums_file::SumsFile;
 use crate::host::{replay_config, stop_app};
+use crate::scene_color::declare_scene_color;
 
 /// Папка данных приложения внутри папки прогона. Она всегда новая: запомненное прошлыми запусками (настройки, белое,
 /// пресеты) изменило бы прогон, а данные владельца пошаговый прогон не трогает вовсе.
@@ -43,6 +46,9 @@ pub enum SessionError {
     /// Отрезок не подходит сцене.
     #[error("сцену не взять под управление: {0}")]
     TakeControl(#[from] TakeControlError),
+    /// Темп телефона повторить нечем.
+    #[error("темп «как на телефоне» не включён: {0}")]
+    PhoneTempo(#[from] PhoneTempoError),
     /// Приложение не собралось.
     #[error("приложение не собрано: {0}")]
     Launch(#[from] DesktopLaunchError),
@@ -73,6 +79,8 @@ pub struct SessionSettings<'args> {
     pub stepping: SteppingConfig,
     /// Задержка чтения кадров (помеха).
     pub read_delay: std::time::Duration,
+    /// Что разыгрывать из темпа телефона.
+    pub tempo: PhoneTempo,
 }
 
 /// Запущенное приложение, которое ведёт водитель.
@@ -84,6 +92,7 @@ pub struct StepSession {
     /// Суммы кадров прогона.
     pub sums: Arc<SumsFile>,
     app: DesktopApp,
+    color_report: DisplayColorReport,
 }
 
 impl StepSession {
@@ -106,6 +115,11 @@ impl StepSession {
         let source = open_scene_source(settings.plan, config)?;
         let feed = source.stepped_feed().ok_or(SessionError::NotStepped)?;
         feed.take_control(settings.segment)?;
+        // До запуска приложения: расписание входит в конфиг его видеокарты.
+        let phone_tempo = match settings.tempo {
+            PhoneTempo::Even => None,
+            PhoneTempo::Phone => Some(feed.follow_phone_tempo()?),
+        };
         feed.hold_before_material();
 
         let mut driver = StepDriver::new(
@@ -115,7 +129,7 @@ impl StepSession {
             // Подготовку сдерживать незачем: темп прогона ставится, когда начинается материал.
             StepPace::Unlimited,
         );
-        let options = DesktopLaunchOptions {
+        let mut options = DesktopLaunchOptions {
             data_root: DataRoot::Explicit(run_dir.join(DATA_DIR)),
             config_path: settings.config_path.to_owned(),
             screen_profile_path: settings.screen_profile_path.to_owned(),
@@ -123,8 +137,13 @@ impl StepSession {
             refresh_rate: settings.stepping.refresh_rate(),
             source: Some(source),
             frame_sums: Some(Arc::clone(&sums) as _),
+            phone_tempo,
+            color_report: DisplayColorReport::AsSurface,
             free_space: settings.stepping.free_space(),
         };
+        // Считать в цвете экрана телефона: без окна байты никто не показывает, а сверке цвет обязан совпасть.
+        declare_scene_color(&mut options, &settings.plan.scene);
+        let color_report = options.color_report;
         let app_run_dir = run_dir.to_owned();
         let app = driver.run_job("launch", move || launch_desktop_app_in(&options, app_run_dir))??;
         driver.attach_ticks(app.step_ticks())?;
@@ -140,7 +159,13 @@ impl StepSession {
             feed,
             sums,
             app,
+            color_report,
         })
+    }
+
+    /// Каким цветом экрана считает приложение этого сеанса.
+    pub fn color_report(&self) -> DisplayColorReport {
+        self.color_report
     }
 
     /// Приложение: управление, журнал заглушек, отчёты приёмника записи.

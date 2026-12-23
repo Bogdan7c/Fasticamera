@@ -155,6 +155,7 @@ fn an_over_transition_passes_through_in_between_frames_and_ends_bit_exactly_on_t
         white: setting_of(2800.0),
         transition: WhiteTransition::Over(std::time::Duration::from_millis(300)),
         request: None,
+        from_answer: None,
     });
     let moving = rig.drive(6..50, &quiet, &mut |_| {});
     rig.finish(&journal);

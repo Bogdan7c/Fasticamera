@@ -7,6 +7,7 @@
 //! * [`run`], [`headless`], [`window`] — запуск в выбранном режиме; [`runtime`], [`host`] — общая часть режимов;
 //! * [`agent_socket`] — сокет агента: протокол, исполнитель, сервер, клиент;
 //! * [`stepped`] — пошаговые прогоны сцены: `play`, `verify`, `compare`; [`compare`] — сравнитель;
+//! * [`reconcile`] — сверка прогона порта с журналом телефона;
 //! * [`simulator`] — камера симулятора: сцены, план устройства, настройки панели;
 //! * [`png_io`] — PNG снимков; [`logging`] — логи процесса; [`test_dirs`] — помощники проверок.
 
@@ -18,8 +19,10 @@ pub mod host;
 pub mod log_bridge;
 pub mod logging;
 pub mod png_io;
+pub mod reconcile;
 pub mod run;
 pub mod runtime;
+pub mod scene_color;
 pub mod simulator;
 pub mod stepped;
 pub mod test_dirs;

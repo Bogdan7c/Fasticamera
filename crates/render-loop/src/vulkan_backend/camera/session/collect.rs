@@ -2,11 +2,15 @@
 //!
 //! Вынесено из `session.rs` без изменения поведения (его размер упёрся в предел модуля при подключении AE);
 //! статистика слота теперь уходит каждому потребителю по решению [`StatisticsDecision`] кадра.
+//!
+//! Здесь же пишется `answer_fate` («время железа»): одна запись на слот о том, что стало с каждым его ответом.
 
 use std::time::Duration;
 
+use frame_journal::record::{AnswerFateRecord, MeteringFate, ShadowsFate};
 use gpu_vulkan::gpu_timing::TimestampCollect;
 
+use super::answer_fate::{StatisticsFates, gpu_time_fate_of, metering_fate_of};
 use super::{CameraPipelines, CameraSession, LOG_TARGET, SlotFrame};
 use crate::backend::FrameGpuTiming;
 use crate::vulkan_backend::camera::ui_state::UiOverlayState;
@@ -35,6 +39,9 @@ impl CameraSession {
             .note_display_roll(display_roll.last_applied(), display_roll.skipped_dual_cam());
         self.bench.collect_slot(slot, self.viewfinder.headroom_mut());
         let slot_frame = self.slot_frames.get_mut(slot).and_then(Option::take);
+        // Кадр, чьи ответы отданы этим сбором: он встаёт в очередь на название получателя (`answers_taken`).
+        let answered = self.answers.note_collected(slot);
+        let mut statistics_fates = StatisticsFates::ABSENT;
         match collected.isp {
             Ok(report) => {
                 self.viewfinder.note_isp_dispatch_time(&report.isp_gpu_time);
@@ -42,23 +49,30 @@ impl CameraSession {
                     match slot_frame {
                         Some(slot_frame) => {
                             // Сначала потребители (по ссылке), затем публикация: статистика уходит и ленте.
-                            self.route_statistics(slot, &slot_frame, &statistics);
-                            if !slot_frame.light.feeds_viewfinder_smoothing() {
+                            statistics_fates.metering = self.route_statistics(slot, &slot_frame, &statistics);
+                            statistics_fates.shadows = if !slot_frame.light.feeds_viewfinder_smoothing() {
                                 // Светодиод не питает сглаживание (см. `led_lit_frames_withheld_from_smoothing`).
+                                ShadowsFate::WithheldLedLight
                             } else if self.scene.is_before_scene(slot_frame.identity.sequence) {
                                 // Кадр снят до границы сцены, а итог пришёл после сброса: память сцены его не видит.
                                 self.viewfinder.counters_mut().scene_statistics_before_reset_withheld += 1;
+                                ShadowsFate::WithheldBeforeScene
                             } else {
                                 pipelines.note_denoise_awb_statistics(&statistics, slot_frame.luminance);
-                            }
+                                ShadowsFate::Accepted
+                            };
                             self.awb_feed.publish(slot_frame.identity, statistics);
                             self.viewfinder.counters_mut().statistics_published += 1;
                         }
-                        None => self.viewfinder.counters_mut().statistics_discarded += 1,
+                        None => {
+                            statistics_fates = StatisticsFates::DISCARDED;
+                            self.viewfinder.counters_mut().statistics_discarded += 1;
+                        }
                     }
                 }
             }
             Err(error) => {
+                statistics_fates = StatisticsFates::COLLECT_FAILED;
                 self.viewfinder.counters_mut().gpu_timing_failures += 1;
                 tracing::warn!(target: LOG_TARGET, %error, slot, "итоги слота ISP не собраны");
             }
@@ -81,7 +95,16 @@ impl CameraSession {
         // Журнал: слот собран — шаг, ждавший времени GPU, получает его запись (или освобождает слот без неё).
         self.viewfinder.journal_mut().note_step_gpu(slot, collected.step_gpu);
         self.journal_tail_summary_of_slot(pipelines, slot);
-        self.journal_denoise_align_of_slot(pipelines, slot);
+        let alignment = self.journal_denoise_align_of_slot(pipelines, slot);
+        if let Some(source) = answered {
+            self.viewfinder.journal().answer_fate(AnswerFateRecord {
+                source,
+                metering: statistics_fates.metering,
+                alignment,
+                shadows: statistics_fates.shadows,
+                gpu_time: gpu_time_fate_of(collected.step_gpu.as_ref(), &collected.frame),
+            });
+        }
         let slot_frame_index = self.slot_frame_indices.get(slot).copied().flatten();
         match collected.frame {
             Ok(frame_time) => {
@@ -116,12 +139,14 @@ impl CameraSession {
     /// Кадр, освещённый светодиодом (14d), питает видоискатель НЕ ТАК: AE меряет его для расчёта вспышки, но
     /// внутри runner не отдаёт контроллеру. Белая видоискателя статистикой не питается вовсе (её ведёт владелец
     /// белого), а белая кадра со вспышкой — постоянный цвет светодиода из плана движка.
+    ///
+    /// Возвращает судьбу статистики у замера экспозиции.
     fn route_statistics(
         &mut self,
         slot: usize,
         slot_frame: &SlotFrame,
         statistics: &isp_model::statistics::AwbStatistics,
-    ) {
+    ) -> MeteringFate {
         let light = slot_frame.light;
         if !light.feeds_viewfinder_smoothing() {
             self.viewfinder.counters_mut().led_lit_frames_withheld_from_smoothing += 1;
@@ -141,14 +166,16 @@ impl CameraSession {
         {
             // Исходы замеров уходят журналу из тех же веток, что растят счётчики AE (E21).
             let mut observer = self.viewfinder.journal().metering_observer();
-            exposure.ingest_statistics_observed(
+            let intake = exposure.ingest_statistics_observed(
                 frame.stream,
                 slot_frame.identity,
                 &frame.facts,
                 statistics,
                 &mut observer,
             );
+            return metering_fate_of(intake);
         }
+        MeteringFate::NotRequested
     }
 
     /// Запоминает номер кадра потока, чьи команды записаны в слот.

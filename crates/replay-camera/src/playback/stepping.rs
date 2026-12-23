@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use camera_contract::ids::CameraId;
@@ -24,6 +24,7 @@ use super::director::Position;
 use super::playlist::{Playlist, Shot};
 use crate::journal::StreamRole;
 use crate::material::SceneMaterial;
+use crate::phone_tempo::{PhoneQueue, PhoneSchedule};
 use crate::services::SensorTarget;
 use crate::timeline::SceneName;
 
@@ -111,6 +112,16 @@ impl SegmentPlan {
         self.first_ns
     }
 
+    /// Метка последнего кадра отрезка.
+    pub(crate) fn last_ns(&self) -> i64 {
+        self.last_ns
+    }
+
+    /// Поток сцены, по которому задан отрезок (его играет основная камера).
+    pub(crate) fn stream(&self) -> SceneStream {
+        self.stream
+    }
+
     /// Какие кадры списка `playlist` входят в отрезок; `None` — список отрезком не ограничен (другая запись).
     ///
     /// Основная камера той же записи ограничивается номерами. Вторая камера, снятая одновременно с ней, — временем с
@@ -154,6 +165,8 @@ pub(crate) struct DueFrame {
     pub(crate) scene: SceneName,
     /// На сколько метка прогона кадра больше метки сцены: по нему отметка датчиков переводится на часы прогона.
     pub(crate) shift_ns: i64,
+    /// Что с кадром делает темп прогона: вытесненный по записи телефона кадр датчики не продвигает.
+    pub(crate) queue: PhoneQueue,
 }
 
 /// Что поток подачи говорит водителю.
@@ -181,6 +194,8 @@ struct State {
     lanes_opened: u64,
     order: Option<(LaneId, Position)>,
     outcome: OrderOutcome,
+    /// Темп «как на телефоне»; `None` — «ровно».
+    phone: Option<Arc<PhoneSchedule>>,
 }
 
 impl State {
@@ -221,6 +236,16 @@ impl Stepping {
 
     pub(crate) fn plan(&self) -> Option<SegmentPlan> {
         self.lock().plan.clone()
+    }
+
+    /// Включает темп «как на телефоне» по этому расписанию.
+    pub(crate) fn follow_phone(&self, schedule: Arc<PhoneSchedule>) {
+        self.lock().phone = Some(schedule);
+    }
+
+    /// Расписание темпа телефона; `None` — прогон идёт «ровно».
+    pub(crate) fn phone(&self) -> Option<Arc<PhoneSchedule>> {
+        self.lock().phone.clone()
     }
 
     pub(crate) fn set_preparing(&self, preparing: bool) {
@@ -316,6 +341,9 @@ impl Stepping {
         match state.next_due() {
             None => SensorTarget::Now,
             Some((_, _, due)) if due.role != StreamRole::Primary => SensorTarget::Unchanged,
+            // Кадр, который телефон не обработал, отметки доставки не имеет: «до сейчас» отдало бы приложению
+            // гироскоп раньше, чем его видел телефон.
+            Some((_, _, due)) if due.queue == PhoneQueue::Overflowed => SensorTarget::Unchanged,
             // Стоп-кадр подготовки — неподвижный телефон: его отсчёты идут по часам.
             Some((_, _, due)) if due.position.take == super::director::Take::Repeat => SensorTarget::Now,
             Some((_, _, due)) => SensorTarget::FrameMark {

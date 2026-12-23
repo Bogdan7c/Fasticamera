@@ -7,6 +7,7 @@ use camera_contract::ids::CameraId;
 use scene_inputs::SceneStream;
 
 use crate::material::{MaterialGap, MaterialItem, SceneMaterial};
+use crate::phone_tempo::PhoneQueue;
 
 /// Кадр списка.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub struct Shot {
     pub recorded_frame_number: Option<i64>,
     /// Дыры перед этим кадром.
     pub gaps_before: Vec<MaterialGap>,
+    /// Что телефон сделал с кадром в своей очереди (применяется только в темпе «как на телефоне»).
+    pub phone_queue: PhoneQueue,
 }
 
 /// Кадры потока и камера каждого отрезка.
@@ -51,6 +54,11 @@ impl Playlist {
             first_useful_ns: material.first_useful_frame_ns(),
             ..Self::default()
         };
+        // Потери очереди телефон записывает только у основной камеры.
+        let overflowed = match stream {
+            SceneStream::Main => material.phone_tempo().map(|tempo| &tempo.overflowed),
+            SceneStream::Secondary => None,
+        };
         let mut gaps = Vec::new();
         for (run, scene_run) in material.runs(stream).iter().enumerate() {
             playlist.run_cameras.push(scene_run.camera.clone());
@@ -66,6 +74,10 @@ impl Playlist {
                         scene_ns: frame.scene_ns,
                         recorded_frame_number: frame.capture.map(|capture| capture.frame_number.0),
                         gaps_before: std::mem::take(&mut gaps),
+                        phone_queue: match overflowed {
+                            Some(marks) if marks.contains(&frame.scene_ns) => PhoneQueue::Overflowed,
+                            Some(_) | None => PhoneQueue::Kept,
+                        },
                     }),
                 }
             }

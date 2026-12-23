@@ -124,6 +124,8 @@ pub fn assemble_wiring(
         platform,
         catalog: SceneCatalog::new(directory),
         stream_port: Some(Arc::clone(control) as Arc<dyn RawSceneStreamPort>),
+        // Обмен с рендером даёт общая сборка (`SceneRecordingWiring::with_reference_capture`).
+        reference_capture: None,
         closings: SceneClosingLog::default(),
     })
 }

@@ -51,6 +51,7 @@ mod ownership;
 mod passport;
 mod pipelines;
 mod placement;
+mod reference_capture;
 mod scene_boundary;
 mod session;
 mod settings;

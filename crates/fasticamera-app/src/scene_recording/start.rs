@@ -19,12 +19,15 @@ use frame_journal::BeginOutcome;
 use frame_journal::record::SceneJournalId;
 use raw_series::SeriesOrigin;
 use raw_series::scene::SceneStream;
-use raw_series_recorder::{AudioSender, GateError, PreparedScene, SceneParts, StopReason, StreamInput, prepare};
+use raw_series_recorder::{
+    AudioSender, GateError, PreparedScene, ReferenceTrackRequest, SceneParts, StopReason, StreamInput, prepare,
+};
 use render_loop::viewfinder::SceneRequestId;
 use shell_contract::turns::Wait;
 
 use super::naming::scene_name_at;
 use super::ports::{AudioStartOutcome, StreamAvailability};
+use super::reference_frames::ReferenceGuard;
 use super::refusal::StartRefusal;
 use super::render_link::BoundaryAnswer;
 use super::resources::SceneResources;
@@ -50,6 +53,8 @@ pub struct SceneStartRequest {
     /// Кто запустил: нажатие затвора или сценарий с именем.
     pub origin: SeriesOrigin,
     pub second_camera: SecondCamera,
+    /// Снимать ли кадры-эталоны (тумблер «Reference Frames» на момент нажатия).
+    pub reference_frames: ReferenceTrackRequest,
 }
 
 impl SceneStartRequest {
@@ -117,6 +122,7 @@ pub(super) fn begin_scene(
         active,
         taken_streams: Vec::new(),
         copy: None,
+        reference: None,
         audio: None,
         journal_file: None,
     };
@@ -158,6 +164,8 @@ impl StartAttempt<'_> {
         self.prepared = Some(prepared);
         self.resources.copy = Some(CopyGuard::switch_on(self.deps.platform.full_result_copy.clone()));
         self.start_audio();
+        // До границы: рендер должен знать о заявке, когда узнает кадр начала сцены.
+        self.start_reference_frames();
         self.place_boundary(requests)
     }
 
@@ -219,7 +227,25 @@ impl StartAttempt<'_> {
             sensors,
             config_snapshots,
             journal: self.deps.journal.sink(),
+            reference_frames: request.reference_frames,
         })
+    }
+
+    /// Эталоны снимает поток рендера, пишет дорожка рекордера. Нет дорожки (тумблер выключен или файлы не
+    /// открылись) или рендера эталонов — ничего не открывается.
+    fn start_reference_frames(&mut self) {
+        let Some(input) = self.prepared_ref().reference_input() else {
+            return;
+        };
+        let Some(exchange) = self.deps.reference_capture else {
+            tracing::warn!(target: LOG_TARGET, "эталоны включены, но снимать их в этой сборке нечем");
+            return;
+        };
+        self.resources.reference = Some(ReferenceGuard::open(
+            Arc::clone(exchange),
+            self.deps.config.recorder.reference_frames,
+            input,
+        ));
     }
 
     /// Сырой звук: недоступный микрофон — пометка в самой сцене, а не тишина без пояснения.

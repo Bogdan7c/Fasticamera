@@ -11,6 +11,33 @@ use serde::Deserialize;
 /// в ячейку. Придержанные у границы кадры лежат копиями в ячейках, а не арендами камеры (см. `gate`).
 const LEASES_HELD_WHILE_STAGING: usize = 1;
 
+/// Кадры-эталоны сцены (FR124): готовое видео без сжатия раз в период. Пишутся, только когда включён тумблер
+/// «Reference Frames»; эти числа — сколько и как.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ReferenceFramesConfig {
+    /// Период эталонов от начала сцены, мс.
+    pub period_ms: u32,
+    /// Приёмных буферов видеокарты; каждый — картинка целиком (1080p — 8 МБ, 4K — 33 МБ). Выделяются при старте.
+    pub buffers: NonZeroUsize,
+    /// Предел объёма эталонов внутри предела сцены, байты: столько самое большее они отнимают у кадров сенсора.
+    pub limit_bytes: u64,
+    /// Сколько кадров сенсора может ждать писателя, чтобы эталон ещё писался; больше — эталон пропущен.
+    pub max_writer_backlog_frames: usize,
+}
+
+impl Default for ReferenceFramesConfig {
+    fn default() -> Self {
+        Self {
+            period_ms: 1_000,
+            buffers: nonzero(3),
+            // 19 эталонов 4K по 33 МБ ≈ 630 МБ; с запасом на более длинную сцену на 30 к/с.
+            limit_bytes: 1_500_000_000,
+            max_writer_backlog_frames: 3,
+        }
+    }
+}
+
 /// Параметры рекордера сцены.
 ///
 /// Умолчания подобраны под замеры `sim-01`/`sim-04` (E96): RAW10 4096×3072 ≈ 15,7 МБ на кадр, 60 к/с.
@@ -67,6 +94,8 @@ pub struct SceneRecorderConfig {
     /// Сколько порт чтения буфера ждёт acquire-fence кадра. Рекордер fence сам не ждёт: число читает
     /// приложение и передаёт своей реализации порта.
     pub fence_timeout_ms: u32,
+    /// Кадры-эталоны (период, буферы, предел). Период и буферы читает приложение и передаёт потоку рендера.
+    pub reference_frames: ReferenceFramesConfig,
 }
 
 impl Default for SceneRecorderConfig {
@@ -89,6 +118,7 @@ impl Default for SceneRecorderConfig {
             sensor_lead_ms: 200,
             audio_queue_blocks: nonzero(256),
             fence_timeout_ms: 500,
+            reference_frames: ReferenceFramesConfig::default(),
         }
     }
 }
@@ -124,6 +154,8 @@ impl SceneRecorderConfig {
             ("scene_limit_bytes", self.scene_limit_bytes),
             ("segment_limit_bytes", self.segment_limit_bytes),
             ("sensor_poll_ms", u64::from(self.sensor_poll_ms)),
+            ("reference_frames.period_ms", u64::from(self.reference_frames.period_ms)),
+            ("reference_frames.limit_bytes", self.reference_frames.limit_bytes),
         ];
         for (field, value) in must_be_positive {
             if value == 0 {

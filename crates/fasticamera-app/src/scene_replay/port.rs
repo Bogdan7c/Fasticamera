@@ -169,16 +169,14 @@ impl HumanActionPort {
             Ok(screen) => screen,
             Err(outcome) => return outcome,
         };
-        // Сначала библиотека «только на этот запуск» (пресеты владельца не переписываются), потом намерение экрану:
-        // он донесёт разницу рендеру и напишет `look_recipe`.
-        if let Err(error) = self.parts.look.show_for_this_run(recipe.clone()) {
+        // Библиотека здесь не меняется: вид применяет исполнитель намерений на потоке экрана, там же и тем же ходом
+        // он пишет `look_recipe`. Правка отсюда оставляла бы зазор, в котором повтор «начала файла» записал бы уже
+        // новый вид как исходный, а записи действия не было бы вовсе. Отказ библиотеки называется сразу.
+        if let Err(error) = self.parts.look.check_for_this_run(recipe) {
             return ActionOutcome::refused(format!("вид не принят: {error}"));
         }
         self.mark(InputKind::LookRecipe, origin);
-        inject(
-            &screen,
-            ScreenAction::Look(LookIntent::SetLook(recipe.settings.clone())),
-        )
+        inject(&screen, ScreenAction::Look(LookIntent::ShowForThisRun(recipe.clone())))
     }
 
     /// Экран и его служба видео; `Err` — готовый отказ.

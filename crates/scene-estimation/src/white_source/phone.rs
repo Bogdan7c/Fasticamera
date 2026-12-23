@@ -159,11 +159,21 @@ enum Freshness {
     Measured,
 }
 
+/// Ждать ли, пока значение потока устоится.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settling {
+    /// Поток только начат.
+    FromStart,
+    /// Камера шла и до него: автоматика давно устоялась.
+    AlreadySettled,
+}
+
 /// Что накоплено по текущему потоку.
 #[derive(Debug)]
 struct StreamState {
     profile: Option<DngColorProfile>,
     freshness: Freshness,
+    settling: Settling,
     /// Годных кадров потока.
     frames: u32,
     /// Последние свежие значения (не больше `stable_frames`).
@@ -177,6 +187,7 @@ impl StreamState {
         Self {
             profile,
             freshness: Freshness::NoHintYet,
+            settling: Settling::FromStart,
             frames: 0,
             recent: VecDeque::new(),
             last: None,
@@ -260,7 +271,7 @@ impl PhoneWhiteSource {
                 .iter()
                 .all(|value| close_enough(*value, *last, self.config.stable_relative_tolerance))
         });
-        if window_full && steady {
+        if stream.settling == Settling::AlreadySettled || (window_full && steady) {
             return Some(WhiteConfidence::FULL);
         }
         (stream.frames >= self.config.settle_by_frame)
@@ -352,6 +363,13 @@ impl WhiteSource for PhoneWhiteSource {
         self.stream = Some(StreamState::new(facts.profile.cloned()));
         self.pending = None;
         self.ready = None;
+    }
+
+    fn continue_stream(&mut self) {
+        if let Some(stream) = self.stream.as_mut() {
+            stream.freshness = Freshness::Measured;
+            stream.settling = Settling::AlreadySettled;
+        }
     }
 
     fn observe(&mut self, frame: &WhiteFrame<'_>) {

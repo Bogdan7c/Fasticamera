@@ -195,6 +195,22 @@ fn a_drifting_value_is_given_at_the_deadline_with_lower_confidence() {
 }
 
 #[test]
+fn a_continued_stream_answers_from_its_first_frame() {
+    let mut bench = Bench::started();
+    bench.source.continue_stream();
+    bench.source.request(WhiteRequestId(1)).expect("заявка принята");
+    let (frame, reply) = bench.show(hints_for(4200.0)).expect("ответ на первом же кадре");
+    assert_eq!(frame, 0);
+    assert_eq!(confidence_of(&reply), 1.0, "значение идущей камеры давно устоялось");
+    assert!((kelvin_of(&reply) - 4200.0).abs() < 25.0);
+
+    // Поток после этого — снова новый: свежесть опять надо увидеть.
+    bench.source.begin_stream(&facts(Some(&profile())));
+    bench.source.request(WhiteRequestId(2)).expect("заявка принята");
+    assert_eq!(bench.show(hints_for(4200.0)), None);
+}
+
+#[test]
 fn dead_automation_and_missing_hints_mean_there_is_no_source() {
     for silent in [hints(1.0, 1.0), CaptureColorHints::default()] {
         let mut bench = Bench::started();

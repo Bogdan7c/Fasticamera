@@ -3,13 +3,15 @@
 Вход — то, что пришло в приложение снаружи: человек, железо, окружение, время доставки датчиков. Решения алгоритмов входами
 не считаются. Перечень порождает и сверяет с ``InputKind::ALL`` Rust-тест ``crates/frame-journal/tests/input_kinds_json.rs``;
 здесь второго списка нет — файл читается как есть. Вид входа назван парой ``(k, подвид)``: подвид — значение поля ``action``
-у ``k = "action"`` и поля ``event`` у ``k = "event"``, у прочих видов подвида нет.
+у ``k = "action"`` и поля ``event`` у ``k = "event"``, у прочих видов подвида нет. Если входом является лишь часть событий
+подвида, в имени есть ещё причина — поле ``reason`` записи (``frame_lost`` с ``queue_overflow``) и поле, которого в записи
+входа быть не должно (``without``: ``place`` у потери не в очереди камеры).
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
@@ -25,15 +27,18 @@ class InputKindsError(ValueError):
 
 @dataclass(frozen=True, order=True)
 class InputKindName:
-    """Имя вида входа: поле ``k`` и подвид (``None`` — подвида нет)."""
+    """Имя вида входа: поле ``k``, подвид (``None`` — подвида нет) и причина, если она входит в имя."""
 
     kind: str
     subkind: str | None = None
+    reason: str | None = None
+    # Поле, с которым та же строка уже не вход. На тождество вида не влияет: это условие опознания, а не имя.
+    without: str | None = field(default=None, compare=False)
 
     @property
     def text(self) -> str:
-        """Читаемое имя: ``action/record_start`` или ``camera_frame``."""
-        return self.kind if self.subkind is None else f"{self.kind}/{self.subkind}"
+        """Читаемое имя: ``action/record_start``, ``camera_frame`` или ``event/frame_lost/queue_overflow``."""
+        return "/".join(part for part in (self.kind, self.subkind, self.reason) if part is not None)
 
 
 @cache
@@ -57,9 +62,11 @@ def load_input_kinds(path: Path = KINDS_PATH) -> frozenset[InputKindName]:
     for entry in entries:
         kind = entry.get("k") if isinstance(entry, dict) else None
         subkind = entry.get("sub") if isinstance(entry, dict) else None
-        if not isinstance(kind, str) or not (subkind is None or isinstance(subkind, str)):
+        reason = entry.get("reason") if isinstance(entry, dict) else None
+        without = entry.get("without") if isinstance(entry, dict) else None
+        if not isinstance(kind, str) or not all(part is None or isinstance(part, str) for part in (subkind, reason, without)):
             raise InputKindsError(f"в перечне входов {path} неверная строка: {entry!r}")
-        names.add(InputKindName(kind, subkind))
+        names.add(InputKindName(kind, subkind, reason, without))
     return frozenset(names)
 
 
@@ -76,5 +83,12 @@ def input_kind_of(record: dict, known: frozenset[InputKindName] | None = None) -
     subkind = record.get(subkind_field) if subkind_field is not None else None
     if subkind_field is not None and not isinstance(subkind, str):
         return None
-    name = InputKindName(kind, subkind)
-    return name if name in (input_kinds() if known is None else known) else None
+    kinds = input_kinds() if known is None else known
+    reason = record.get("reason")
+    wanted = {InputKindName(kind, subkind)}
+    if isinstance(reason, str):
+        wanted.add(InputKindName(kind, subkind, reason))
+    name = next((candidate for candidate in kinds if candidate in wanted), None)
+    if name is None or (name.without is not None and name.without in record):
+        return None
+    return name

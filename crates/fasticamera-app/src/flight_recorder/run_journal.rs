@@ -11,6 +11,9 @@ use super::{FlightRecorderLink, LinkState};
 pub(crate) enum RunCoverage {
     /// Файл открывается сразу (фото-режим: записи видео не будет).
     FromNow,
+    /// Файл открывается сразу и в режиме видео: прогон «как в сцене» пишет журнал с начала сцены, как телефон,
+    /// даже если запись видео в ней не включали.
+    SceneFromNow,
     /// Путь обещается записи видео: файл откроет она.
     FromVideoStart,
 }
@@ -38,12 +41,17 @@ impl FlightRecorderLink {
         let desired = JournalDesired::enabled(layers);
         Ok(match coverage {
             RunCoverage::FromVideoStart => running.service.reserve_run_journal(path, desired),
-            RunCoverage::FromNow => {
+            RunCoverage::FromNow | RunCoverage::SceneFromNow => {
+                let mode = if coverage == RunCoverage::SceneFromNow {
+                    "scene"
+                } else {
+                    "photo"
+                };
                 let environment = running.environment.capture();
                 let start = RunJournalStart {
                     app: running.identity.app.clone(),
                     device: running.identity.device.clone(),
-                    settings: SettingsSnapshot::new().with_text("mode", "photo"),
+                    settings: SettingsSnapshot::new().with_text("mode", mode),
                     thermal_at_start: environment.thermal_at_start,
                     power_at_start: environment.power_at_start,
                     performance_hint: environment.performance_hint,

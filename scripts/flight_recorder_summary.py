@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from flight_recorder_log import Journal, int_field, str_field
+from flight_recorder_pace import pace_section, render_pace_lines
 from flight_recorder_scene_switch import render_scene_with_streams_lines, scene_summary_with_streams
 from flight_recorder_battery_current import battery_current_summary, render_battery_current_lines
 from flight_recorder_config import Thresholds
@@ -192,6 +193,7 @@ def build_summary(
         "three_a": three_a_summary(journal, thresholds, three_a_report, compare=compare_three_a),
         "events": _name_counts(journal, "event", "event"),
         "frame_discarded": discard_summary(journal),
+        "pace": pace_section(journal),  # «время железа» (sim-11): опоздание и судьба ответов, пропуски; у старых сборок None
         "lan_share": lan_share_summary(journal),  # раздача сцен по Wi-Fi (sim-05); без событий — None
         "battery_current": battery_current_summary(journal),  # ток и напряжение батареи (доприёмка sim-04); без отсчётов — None
         "actions": _name_counts(journal, "action", "action"),
@@ -296,6 +298,7 @@ def render_summary_text(summary: dict) -> str:
         f"сводки шейдеров по стадиям: {_format_counts(summary['shader_summaries'])}",
         f"События: {_format_counts(summary['events'])}",
         *render_discard_lines(summary["frame_discarded"]),
+        *render_pace_lines(summary["pace"]),
         *render_lan_share_lines(summary["lan_share"]),
         *render_battery_current_lines(summary["battery_current"]),
         f"Действия: {_format_counts(summary['actions'])}",

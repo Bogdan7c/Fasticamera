@@ -174,6 +174,30 @@ fn assert_journal_matches_old_counters(file: &JournalFile, diagnostics: &Viewfin
         align_count(|record| record["promoted_keyframe"] == true),
         denoise.keyframe_promotions
     );
+    // Разбор выбора модели согласован с самой моделью; где F-тест не проводился (перенос, отказ, согласных мало для
+    // гомографии), оба поля есть и равны null. Числа самого теста сверяет `motion-vulkan` на известных плитках.
+    let threshold = motion_vulkan::inline_model_f_threshold();
+    let min_perspective_inliers = u64::from(camera_motion::MotionConfig::default().image.min_perspective_inliers);
+    for record in &aligns {
+        let fields = record.as_object().expect("запись — объект");
+        assert!(
+            fields.contains_key("model_f_ratio") && fields.contains_key("model_rss_perspective"),
+            "{record}"
+        );
+        let ratio = record["model_f_ratio"].as_f64();
+        assert_eq!(
+            ratio.is_some(),
+            record["model_rss_perspective"].as_f64().is_some(),
+            "{record}"
+        );
+        let too_few = record["inlier_tiles"].as_u64().expect("счётчик") < min_perspective_inliers;
+        match (record["model"].as_str(), ratio) {
+            (Some("perspective"), Some(ratio)) => assert!(ratio >= threshold, "{record}"),
+            (Some("affine"), Some(ratio)) => assert!(ratio < threshold && !too_few, "{record}"),
+            (Some("affine" | "perspective"), None) => {}
+            (_, ratio) => assert_eq!(ratio, None, "{record}"),
+        }
+    }
     assert_eq!(
         align_count(|record| record["status"] == "applied_image_fit" && record["model"] == "translation"),
         denoise.translation_fallbacks

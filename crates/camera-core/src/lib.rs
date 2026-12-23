@@ -57,6 +57,7 @@ pub mod three_a_wiring;
 pub mod white;
 mod white_follow;
 mod white_resume;
+mod white_start;
 mod white_take;
 pub mod zoom;
 

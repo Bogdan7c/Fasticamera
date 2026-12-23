@@ -42,6 +42,8 @@ CAUSE_WORDS = {
     "timestamp_not_newer": "метка сенсора не новее уже принятой",
 }
 UNKNOWN_WORD = "?"
+# Причина потери, у которой есть место, и место, которое подразумевается без поля: очередь камеры в потоке кадров.
+OVERFLOW_REASON, CAMERA_QUEUE_PLACE = "queue_overflow", "viewfinder_queue"
 
 
 class _Sink(Protocol):
@@ -59,6 +61,15 @@ class DiscardedFrame:
     sensor_ns: int | None
     place: str
     cause: str
+
+
+def overflow_place_of(record: dict) -> str | None:
+    """Где переполнение вытеснило кадр (``frame_lost`` с ``queue_overflow``); поля ``place`` нет — очередь камеры.
+    У потерь по другим причинам места нет (``None``)."""
+    if record.get("reason") != OVERFLOW_REASON:
+        return None
+    place = record.get("place")
+    return CAMERA_QUEUE_PLACE if place is None else str(place)
 
 
 def discarded_frames(journal: Journal) -> list[DiscardedFrame]:

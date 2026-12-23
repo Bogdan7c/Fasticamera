@@ -93,6 +93,8 @@ fn container_name_of(muxer: FileMuxer) -> &'static str {
 /// Снимок настроек записи на старте: то, что влияет на разбор файла. Без путей и адресов носителя.
 fn settings_snapshot_of(profile: &ResolvedVideoProfile, params: &RecordingStartParams) -> SettingsSnapshot {
     SettingsSnapshot::new()
+        // Порог, с которым сверяют `denoise_align.model_f_ratio` (параметр совмещения, а не настройка владельца).
+        .with_real("denoise_model_f_threshold", motion_vulkan::inline_model_f_threshold())
         .with_number("capture_fps", i64::from(profile.capture_fps.as_u32()))
         .with_number("orientation_hint_degrees", i64::from(params.orientation_hint_degrees))
         .with_number("bitrate_kbps", i64::from(profile.bitrate_kbps.as_bps() / 1000))

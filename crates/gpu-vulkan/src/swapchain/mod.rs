@@ -36,7 +36,8 @@ pub mod screen_capture;
 mod state;
 
 pub use self::config::{
-    ColorDepthPreference, DisplayColorPreference, DisplayColorSpace, DisplayTargetConfig, FramesInFlight,
+    ColorDepthPreference, DisplayColorPreference, DisplayColorReport, DisplayColorSpace, DisplayTargetConfig,
+    FramesInFlight,
 };
 pub use self::display_timing::PastPresentation;
 #[cfg(any(test, feature = "fault-injection"))]

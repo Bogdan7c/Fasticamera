@@ -18,10 +18,14 @@ use fasticamera::app_assembly::{DisplayPlatform, GpuDiagnosticsParts};
 use fasticamera::gpu_services::UnavailableDiagnostics;
 use fasticamera::saturation_bench::services::UnavailableSaturationGpu;
 use gpu_vulkan::error::GpuInitError;
+use gpu_vulkan::swapchain::DisplayColorReport;
 use gpu_vulkan::validation::ValidationMode;
 use raw_frame_stream::ViewfinderFrames;
 use render_loop::viewfinder::WhiteLinks;
+use render_loop::viewfinder::white_replay::WhiteReplay;
 use render_loop::vulkan_backend::{ScreenSnapshotPort, SharedFrameSumSink, VulkanBackendConfig, VulkanDisplayBackend};
+use shell_contract::answer_schedule::SharedAnswerSchedule;
+use shell_contract::material_start::MaterialStart;
 use shell_contract::surface::PlatformWindow;
 
 use super::camera::absent_camera_importer_factory;
@@ -74,6 +78,14 @@ pub struct DesktopDisplayPlatform {
     frames: DesktopFrameImport,
     /// Кому отдавать суммы кадров экрана и записи; `None` — их не считают.
     frame_sums: Option<SharedFrameSumSink>,
+    /// Темп «как на телефоне» пошагового прогона; `None` — ответы видеокарты учитываются, как только готовы.
+    answer_schedule: Option<SharedAnswerSchedule>,
+    /// Повтор записанной сцены глазами белой; `None` — камера открыта вместе с приложением.
+    white_replay: Option<WhiteReplay>,
+    /// Начало материала записанной сцены; `None` — кадры идут не из записи.
+    material_start: Option<MaterialStart>,
+    /// Каким пространством рендер называет кадры экрана приложению.
+    color_report: DisplayColorReport,
 }
 
 impl DesktopDisplayPlatform {
@@ -90,6 +102,10 @@ impl DesktopDisplayPlatform {
             gpu,
             frames,
             frame_sums: None,
+            answer_schedule: None,
+            white_replay: None,
+            material_start: None,
+            color_report: DisplayColorReport::AsSurface,
         }
     }
 
@@ -97,6 +113,34 @@ impl DesktopDisplayPlatform {
     #[must_use]
     pub fn with_frame_sums(mut self, sink: Option<SharedFrameSumSink>) -> Self {
         self.frame_sums = sink;
+        self
+    }
+
+    /// Учитывать ответы видеокарты по расписанию `schedule` (прогон с темпом телефона).
+    #[must_use]
+    pub fn with_answer_schedule(mut self, schedule: Option<SharedAnswerSchedule>) -> Self {
+        self.answer_schedule = schedule;
+        self
+    }
+
+    /// Источник играет записанную сцену: белую продолжать (см. [`WhiteReplay`]).
+    #[must_use]
+    pub fn with_white_replay(mut self, replay: Option<WhiteReplay>) -> Self {
+        self.white_replay = replay;
+        self
+    }
+
+    /// Источник играет запись: память алгоритмов начинается заново на первом кадре материала (см. [`MaterialStart`]).
+    #[must_use]
+    pub fn with_material_start(mut self, start: Option<MaterialStart>) -> Self {
+        self.material_start = start;
+        self
+    }
+
+    /// Считать картинку экрана в названном пространстве (повтор сцены без окна).
+    #[must_use]
+    pub fn with_color_report(mut self, color_report: DisplayColorReport) -> Self {
+        self.color_report = color_report;
         self
     }
 }
@@ -114,6 +158,19 @@ impl DisplayPlatform for DesktopDisplayPlatform {
         };
         let config = match &self.frame_sums {
             Some(sink) => config.with_frame_sums(Arc::clone(sink)),
+            None => config,
+        };
+        let config = match &self.answer_schedule {
+            Some(schedule) => config.with_answer_schedule(Arc::clone(schedule)),
+            None => config,
+        }
+        .with_color_report(self.color_report);
+        let config = match &self.white_replay {
+            Some(replay) => config.with_white_replay(replay.clone()),
+            None => config,
+        };
+        let config = match &self.material_start {
+            Some(start) => config.with_material_start(start.clone()),
             None => config,
         };
         let opened = match self.surface_kind {

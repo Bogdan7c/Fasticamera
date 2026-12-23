@@ -11,6 +11,7 @@ use look_contract::LookRecipe;
 use raw_frame_stream::RawFrameStream;
 use render_loop::config::RenderLoopConfig;
 use render_loop::pipeline_cache_store::SharedPipelineCacheStore;
+use render_loop::reference_frames::SharedReferenceExchange;
 use render_loop::thread::{RenderLoopParts, VsyncFrameClock};
 use render_loop::viewfinder::AutoExposureLinks;
 use render_loop::vulkan_backend::{ViewfinderDenoiseRuntime, VulkanBackendConfig};
@@ -40,6 +41,8 @@ pub(super) struct RenderStart<'start> {
     pub denoise_runtime: ViewfinderDenoiseRuntime,
     pub initial_look: LookRecipe,
     pub pipeline_cache: SharedPipelineCacheStore,
+    /// Обмен о кадрах-эталонах сцены (FR124); пока закрыт, рендер его только замечает.
+    pub reference_frames: SharedReferenceExchange,
     pub journal: JournalSink,
     /// Часы приложения: по ним поток рендера отмеряет сроки и метит кадры.
     pub time: SharedTimeSource,
@@ -72,13 +75,15 @@ fn try_start_render(start: RenderStart<'_>) -> Result<RenderRuntime, String> {
         denoise_runtime,
         initial_look,
         pipeline_cache,
+        reference_frames,
         journal,
         time,
     } = start;
     let RenderLinks { white, auto_exposure } = links;
     let backend_config = VulkanBackendConfig::from_render_config(render_config, validation.clone())
         .map_err(|error| format!("настройки бэкенда рендера: {error}"))?
-        .with_pipeline_cache_store(pipeline_cache);
+        .with_pipeline_cache_store(pipeline_cache)
+        .with_reference_frames(reference_frames);
     // Режим показа камеры всегда: видоискатель отдаёт кадры, пока камера не стримит — рисуется чёрное.
     // Поверхность и импорт кадров — платформы; всё, что ниже, одно на все платформы.
     let backend = display

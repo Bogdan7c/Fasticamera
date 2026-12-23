@@ -6,7 +6,7 @@
 ``flight_recorder_input_kinds.json``. Порядок файла журнала — по времени постановки в очередь разных полос, а порядок входов
 восстанавливается по ``n`` (E134). Каждая строка отчёта называет:
   * ``n``, время журнала, вид (``k`` или ``k/подвид``);
-  * кадр: у ``camera_frame`` и ``sensor_delivery`` — их собственный; у действий — поле ``after`` (кадр, который владелец последним
+  * кадр: у ``camera_frame``, ``sensor_delivery`` и ``screen_color`` — их собственный; у действий — поле ``after`` (кадр, который владелец последним
     обработал в момент приёма, E135); у входов без кадра (настройки, вид) — последний ``camera_frame`` с меньшим ``n``
     («после camera_frame seq X»), и пометка, что кадр взят по ``n``;
   * причину: ``journal_file_start`` — состояние в силе, повторённое в начале файла журнала (E136); без причины — обычная команда;
@@ -27,13 +27,15 @@ from pathlib import Path
 from flight_recorder_input_kinds import InputKindName, input_kind_of, input_kinds
 from flight_recorder_inputs_scene import SceneFrameIndex, read_scene_frame_index
 from flight_recorder_log import Journal, int_field
+from flight_recorder_pace import FRAME_FIELD_OF_KIND
 
 # Источник кадра входа (поле ``frame.source``): откуда инструмент знает, к какому кадру вход относится.
 SOURCE_OWN = "own"  # сама запись — кадр (``camera_frame``, ``sensor_delivery``)
 SOURCE_AFTER = "after"  # поле ``after`` у записи: назвал владелец
 SOURCE_BY_ORDINAL = "by_n"  # поля нет: последний ``camera_frame`` с меньшим ``n``
 SOURCE_BEFORE_FIRST_FRAME = "before_first_frame"  # по ``n`` кадров ещё не было
-KINDS_WITH_OWN_FRAME = frozenset({"camera_frame", "sensor_delivery"})
+KINDS_WITH_OWN_FRAME = frozenset({"camera_frame", "sensor_delivery", "screen_color"})
+# У «времени железа» свой кадр назван полем записи (:data:`FRAME_FIELD_OF_KIND`): с него вход и действует.
 
 # Поля строки, которые в «коротком содержимом» не повторяются: они уже в отдельных колонках отчёта.
 SERVICE_FIELDS = frozenset({"k", "t", "n", "after", "cause", "action", "event"})
@@ -49,7 +51,7 @@ class InputsUsageError(ValueError):
 
 def kind_matches(name: InputKindName, wanted: str) -> bool:
     """Подходит ли вид под ``--kind``: полное имя (``action/torch``), ``k`` целиком (``action``) или подвид (``torch``)."""
-    return wanted in (name.text, name.kind, name.subkind)
+    return wanted in (name.text, name.kind, name.subkind, name.reason)
 
 
 def validate_kind_filter(wanted: str | None) -> None:
@@ -151,7 +153,11 @@ def _scene_place(frame: dict, scene: SceneFrameIndex | None) -> dict | None:
 
 def _frame_of_input(ordinal: int, name: InputKindName, record: dict, camera_frames: list[tuple[int, dict]], scene: SceneFrameIndex | None) -> dict:
     """Кадр входа: ``{seq, sensor_ns, frame_number, source}``. Что неизвестно — ``None``; источник говорит, откуда ответ."""
-    if name.kind in KINDS_WITH_OWN_FRAME:
+    own_field = FRAME_FIELD_OF_KIND.get(name.kind)
+    if own_field is not None and isinstance(own := record.get(own_field), dict):
+        return _frame(SOURCE_OWN, int_field(own, "seq"), int_field(own, "sensor_ns"), None, scene)
+    # Событие, входящее в перечень по причине (потеря из очереди), само называет потерянный кадр.
+    if name.kind in KINDS_WITH_OWN_FRAME or (name.reason is not None and int_field(record, "sensor_ns") is not None):
         return _frame(SOURCE_OWN, int_field(record, "seq"), int_field(record, "sensor_ns"), None, scene)
     anchor = record.get("after")
     if isinstance(anchor, dict) and int_field(anchor, "sensor_ns") is not None:

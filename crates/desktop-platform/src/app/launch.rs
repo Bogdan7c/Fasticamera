@@ -12,12 +12,19 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use camera_source::{CameraSource, Notice, NoticeBoard, PlaybackTransport, SourceServices};
+use camera_core::white::{ContinuedWhite, WhiteFollowPacing, WhiteStart};
+use camera_source::{
+    CameraSource, Notice, NoticeBoard, NoticeKey, NoticeKind, PlaybackTransport, SourceServices, StreamHistory,
+};
 use fasticamera::app_assembly::{AppLaunch, PerformanceHintSupport, PlatformParts, assemble_app};
 use fasticamera::app_directory::AppDirectory;
 use fasticamera::flight_recorder::{FlightRecorder, RecorderIdentity, SimulatorRun};
 use fasticamera::scene_replay::{HumanActionPort, RunDirector};
+use gpu_vulkan::swapchain::DisplayColorReport;
+use render_loop::reference_frames::SharedReferenceExchange;
+use render_loop::viewfinder::white_replay::WhiteReplay;
 use render_loop::vulkan_backend::SharedFrameSumSink;
+use shell_contract::answer_schedule::PhoneTempoPorts;
 use shell_contract::event_queue::{ShellQueueConfig, shell_event_channel};
 use shell_contract::time_source::SystemTimeSource;
 use shell_contract::turns;
@@ -65,6 +72,12 @@ pub struct DesktopLaunchOptions {
     pub source: Option<Arc<dyn CameraSource>>,
     /// Кому отдавать суммы кадров экрана и записи; `None` — не считать (копия каждого кадра стоит времени).
     pub frame_sums: Option<SharedFrameSumSink>,
+    /// Темп «как на телефоне» пошагового прогона (E51): расписания, выданные источником; `None` — прогон идёт «ровно».
+    pub phone_tempo: Option<PhoneTempoPorts>,
+    /// В каком цветовом пространстве приложение считает картинку экрана: как сказала поверхность или как у телефона,
+    /// снявшего сцену (sim-11). В окне заданное не применяется — монитор показал бы P3 как sRGB, — а остаётся
+    /// пометкой прогона.
+    pub color_report: DisplayColorReport,
     /// Сколько места под запись видит приложение.
     pub free_space: FreeSpace,
 }
@@ -79,6 +92,8 @@ impl std::fmt::Debug for DesktopLaunchOptions {
             .field("surface", &self.surface)
             .field("refresh_rate", &self.refresh_rate)
             .field("source", &self.source.as_ref().map(|source| source.describe()))
+            .field("phone_tempo", &self.phone_tempo)
+            .field("color_report", &self.color_report)
             .finish()
     }
 }
@@ -152,6 +167,8 @@ pub struct DesktopApp {
     step_ticks: StepTicks,
     human_actions: HumanActionPort,
     run_director: RunDirector,
+    /// Обмен с рендером о кадрах-эталонах (FR124): прогон называет им кадры сцены тем же кодом, что телефон.
+    reference_frames: SharedReferenceExchange,
     /// Владелец жизни «чёрного ящика»: без него журнал перестанет писать.
     _flight_recorder: FlightRecorder,
 }
@@ -190,6 +207,11 @@ impl DesktopApp {
     /// Вход, которым повторяются записанные действия человека.
     pub fn human_actions(&self) -> HumanActionPort {
         self.human_actions.clone()
+    }
+
+    /// Обмен о кадрах-эталонах: чем прогон называет кадры, готовую картинку которых надо снять.
+    pub fn reference_frames(&self) -> SharedReferenceExchange {
+        Arc::clone(&self.reference_frames)
     }
 
     /// Режим, запись и журнал прогона.
@@ -269,6 +291,11 @@ pub fn launch_desktop_app_in(
         record_notice(&journal, "notice", notice);
         notices.raise(notice.clone());
     }
+    let (color_report, color_notice) = surface_color_report(options.surface, options.color_report);
+    if let Some(notice) = color_notice {
+        record_notice(&journal, "notice", &notice);
+        notices.raise(notice);
+    }
     let config = load_desktop_config(&options.config_path, &directories.journals_dir, &profile.overrides)?;
     let screen = PhoneScreenProfile::load(&options.screen_profile_path)?;
     let app_directory = app_directory(&directories.app_dir)?;
@@ -309,10 +336,15 @@ pub fn launch_desktop_app_in(
     ));
     let recordings = video_recorder.recording_log();
     let gpu = GpuContextSlot::default();
-    let (camera_feed, frame_import) = camera_of(source.clone(), &gpu);
+    let (white_start, white_replay) = white_of(source.as_deref(), options.phone_tempo.as_ref());
+    let (camera_feed, frame_import) = camera_of(source.clone(), &gpu, white_start);
     let snapshots = SnapshotPortSlot::default();
     let display = DesktopDisplayPlatform::new(options.surface, snapshots.clone(), gpu.clone(), frame_import)
-        .with_frame_sums(options.frame_sums.clone());
+        .with_frame_sums(options.frame_sums.clone())
+        .with_answer_schedule(options.phone_tempo.as_ref().map(|ports| Arc::clone(&ports.answers)))
+        .with_white_replay(white_replay)
+        .with_material_start(source.as_deref().and_then(CameraSource::material_start))
+        .with_color_report(color_report);
     let scenario_record = Arc::new(ScenarioRecord::default());
     let thermal = services.thermal.clone();
     let parts = PlatformParts {
@@ -366,6 +398,7 @@ pub fn launch_desktop_app_in(
         vsync: vsync.feed(),
     }));
     let (human_actions, run_director) = (app.human_actions(), app.run_director());
+    let reference_frames = app.reference_frames();
     let app: SharedApp = Arc::new(Mutex::new(Some(app)));
     Ok(DesktopApp {
         control,
@@ -382,6 +415,7 @@ pub fn launch_desktop_app_in(
         step_ticks: vsync.step_ticks(),
         human_actions,
         run_director,
+        reference_frames,
         _flight_recorder: flight_recorder,
     })
 }
@@ -422,15 +456,47 @@ fn source_profile(
     )?)
 }
 
+/// Чем начинается белая у камеры этого источника и что об этом знать рендеру. Уже шедшая камера (запись) белую не
+/// открывает, а продолжает; в темпе телефона движок ещё и спрашивает сразу, а когда вопрос увидеть, решает рендер.
+fn white_of(
+    source: Option<&dyn CameraSource>,
+    phone_tempo: Option<&PhoneTempoPorts>,
+) -> (WhiteStart, Option<WhiteReplay>) {
+    match source.map(CameraSource::stream_history) {
+        None | Some(StreamHistory::JustOpened) => (WhiteStart::AppLaunch, None),
+        Some(StreamHistory::AlreadyRunning { white_transition }) => {
+            let pacing = if phone_tempo.is_some() {
+                WhiteFollowPacing::AsSoonAsAnswered
+            } else {
+                WhiteFollowPacing::ByInterval
+            };
+            let schedule = phone_tempo.map(|ports| Arc::clone(&ports.white));
+            let continued = ContinuedWhite {
+                pacing,
+                transition: white_transition,
+            };
+            (WhiteStart::ContinuesScene(continued), Some(WhiteReplay { schedule }))
+        }
+    }
+}
+
 /// Камера и чтение её кадров: от источника или «камеры нет».
-fn camera_of(source: Option<Arc<dyn CameraSource>>, gpu: &GpuContextSlot) -> (DesktopCameraFeed, DesktopFrameImport) {
+fn camera_of(
+    source: Option<Arc<dyn CameraSource>>,
+    gpu: &GpuContextSlot,
+    white_start: WhiteStart,
+) -> (DesktopCameraFeed, DesktopFrameImport) {
     let Some(source) = source else {
         return (DesktopCameraFeed::Absent, DesktopFrameImport::NoCamera);
     };
     let registry = FrameRegistry::default();
     let memory = Arc::new(GpuFrameMemory::new(gpu.clone(), registry.clone()));
     (
-        DesktopCameraFeed::Source { source, memory },
+        DesktopCameraFeed::Source {
+            source,
+            memory,
+            white_start,
+        },
         DesktopFrameImport::Frames(registry),
     )
 }
@@ -450,6 +516,27 @@ fn video_recorder(
     match services.audio {
         Some(_) => recorder.with_microphone(),
         None => recorder,
+    }
+}
+
+/// Что называть приложению цветом экрана на поверхности `surface` и пометка, если заданное не применено.
+fn surface_color_report(
+    surface: DesktopSurfaceKind,
+    wanted: DisplayColorReport,
+) -> (DisplayColorReport, Option<Notice>) {
+    match (surface, wanted) {
+        (DesktopSurfaceKind::WaylandWindow, DisplayColorReport::Declared(declared)) => (
+            DisplayColorReport::AsSurface,
+            Some(Notice {
+                key: NoticeKey::new("screen_color"),
+                kind: NoticeKind::Mismatch,
+                text: format!(
+                    "сцена считалась в цвете экрана {declared:?}; в окне приложение считает в цвете окна — с телефоном \
+                     цвет не сравнивать"
+                ),
+            }),
+        ),
+        (DesktopSurfaceKind::WaylandWindow | DesktopSurfaceKind::Headless, wanted) => (wanted, None),
     }
 }
 
@@ -480,4 +567,23 @@ fn app_directory(path: &Path) -> Result<AppDirectory, DesktopLaunchError> {
         path: path.display().to_string(),
         reason: error.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_keeps_its_own_color_and_says_so_while_a_headless_run_takes_the_scene_color() {
+        let p3 = DisplayColorReport::Declared(gpu_vulkan::swapchain::DisplayColorSpace::DisplayP3);
+        assert_eq!(surface_color_report(DesktopSurfaceKind::Headless, p3), (p3, None));
+        let (report, notice) = surface_color_report(DesktopSurfaceKind::WaylandWindow, p3);
+        assert_eq!(report, DisplayColorReport::AsSurface);
+        assert!(notice.is_some_and(|notice| notice.text.contains("DisplayP3")));
+        assert_eq!(
+            surface_color_report(DesktopSurfaceKind::WaylandWindow, DisplayColorReport::AsSurface),
+            (DisplayColorReport::AsSurface, None),
+            "без записи цвета и пометки нет"
+        );
+    }
 }

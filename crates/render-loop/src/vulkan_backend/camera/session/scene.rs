@@ -13,6 +13,8 @@
 
 use camera_contract::frame_passport::RawFramePassport;
 use frame_journal::record::{EventRecord, MemoryOwner, SceneJournalStream, SceneMemoryResetCause};
+#[cfg(not(target_os = "android"))]
+use shell_contract::material_start::MaterialStart;
 
 use super::CameraSession;
 use crate::viewfinder::{
@@ -36,6 +38,12 @@ impl CameraSession {
             };
         }
         self.scene.arm(request, from_sequence)
+    }
+
+    /// Сессия играет записанную сцену: память алгоритмов начинается заново на первом кадре материала, как на телефоне.
+    #[cfg(not(target_os = "android"))]
+    pub(in crate::vulkan_backend) fn follow_material_start(&mut self, start: MaterialStart) {
+        self.scene.follow_material_start(start);
     }
 
     /// Команда `SceneFinished`: сцена кончилась, сырые отсчёты гироскопа снова пишет журнал.
@@ -91,6 +99,8 @@ impl CameraSession {
         if self.scene.on_frame_processed(stamp).is_none() {
             return;
         }
+        // Сроки кадров-эталонов считаются от этого же кадра.
+        self.reference.note_scene_start(stamp.sensor_timestamp_ns);
         // Шумодав: история, бухгалтерия, опора совмещения и политика (исполнится при подготовке этого же кадра).
         pipelines.note_denoise_scene_start();
         self.scene.record_reset(SceneMemoryOwner::DenoiseHistory, stamp);

@@ -18,11 +18,13 @@ mod label;
 mod lan_share;
 mod line;
 mod loss_detail;
+mod pace;
 mod power;
 mod processing;
 mod processing_lane;
 mod scene;
 mod screen;
+mod screen_color;
 mod speed;
 mod stabilization;
 mod three_a;
@@ -53,17 +55,20 @@ pub use frame::{CameraFrameRecord, MetaState, VideoStepGpuRecord, VideoStepOutco
 pub use input::{
     AnchoredAction, CameraFrameInput, ExposureBiasInput, ExposureTrackingPauseInput, FrameAnchor, InputAction,
     InputCause, InputClass, InputContext, InputKind, InputWireName, InvalidJsonPayload, LensIntentInput,
-    LookRecipeInput, LookRecipeRecord, ManualExposureInput, MeteringPointInput, NoFields, RawJsonPayload,
-    RecordBoundary, SensorConsumer, SensorDeliveryRecord, SensorWindow, SettingChangeEntry, SettingChangeInput,
-    SettingsChangeInput, SettingsChangeRecord, SettingsStateInput, SettingsStateRecord, ThermalChangedInput,
-    TorchInput, WhiteAdjustInput, WhiteFollowInput, WhiteFollowPauseInput, WhiteHeldInput, WhiteManualInput,
-    WhiteTakeInput,
+    LookRecipeInput, LookRecipeRecord, LossPlaceField, ManualExposureInput, MeteringPointInput, NoFields,
+    QueueOverflowInput, RawJsonPayload, RecordBoundary, SensorConsumer, SensorDeliveryRecord, SensorWindow,
+    SettingChangeEntry, SettingChangeInput, SettingsChangeInput, SettingsChangeRecord, SettingsStateInput,
+    SettingsStateRecord, ThermalChangedInput, TorchInput, WhiteAdjustInput, WhiteFollowInput, WhiteFollowPauseInput,
+    WhiteHeldInput, WhiteManualInput, WhiteTakeInput,
 };
 pub use label::StaticLabel;
 pub use lan_share::{LanShareParseError, LanSharePhase, LanShareState};
 pub(crate) use line::append_json_line;
 pub use loss_detail::{FrameKey, LostRecordsDetail};
-
+pub use pace::{
+    AlignmentFate, AnswerFateRecord, AnswersTakenRecord, FrameSkipReason, GpuTimeFate, MeteringFate,
+    PACE_RECORDS_VERSION, ShadowsFate, WhiteExchangeRecord,
+};
 pub use power::{ChargingState, PowerSampleRecord, PowerSource};
 pub use processing::{
     LookFingerprint, ParamChange, ParamChangeSet, ProcessingParamsCause, ProcessingParamsEffect,
@@ -78,6 +83,7 @@ pub use scene::{
     SceneJournalId, SceneJournalStream, SceneMemoryResetCause, SceneStreamChange, SceneStreamChangeCause,
 };
 pub use screen::{ScreenPresentedRecord, ScreenTickOutcome, ScreenTickRecord};
+pub use screen_color::{ScreenColorInput, ScreenColorRecord, ScreenColorSpace};
 pub use speed::{
     EncoderOutputRecord, EncoderPresentOutcome, EncoderPresentRecord, EncoderWriteMode, HintReportOutcome,
     HintTargetUpdate, MuxerWriteRecord, PerformanceHintRecord, SpeedEncoderRecord, VideoStepCpuRecord,
@@ -142,6 +148,14 @@ pub enum BaseRecord {
     LookRecipe(Box<LookRecipeRecord>),
     /// Доставка датчиков потребителю на кадре (схема 3, E143).
     SensorDelivery(SensorDeliveryRecord),
+    /// Ответы видеокарты слота дошли до решений на названном кадре (sim-11, вход).
+    AnswersTaken(AnswersTakenRecord),
+    /// Обмен «вопрос о белой — ответ — указание» между движком и рендером (sim-11, вход).
+    WhiteExchange(WhiteExchangeRecord),
+    /// Что стало с ответами видеокарты слота (sim-11, не вход).
+    AnswerFate(AnswerFateRecord),
+    /// Цветовое пространство экрана, в котором считается картинка (sim-11, вход).
+    ScreenColor(ScreenColorRecord),
 }
 
 impl BaseRecord {
@@ -152,6 +166,7 @@ impl BaseRecord {
             Self::AnchoredAction(anchored) => !anchored.cause.is_command(),
             Self::SettingsState(state) => !state.cause.is_command(),
             Self::LookRecipe(look) => !look.cause.is_command(),
+            Self::ScreenColor(color) => !color.cause.is_command(),
             _ => false,
         };
         if repeated {
@@ -170,6 +185,9 @@ impl BaseRecord {
             Self::SettingsState(_) => InputClass::Input(InputKind::SettingsState),
             Self::LookRecipe(_) => InputClass::Input(InputKind::LookRecipe),
             Self::SensorDelivery(_) => InputClass::Input(InputKind::SensorDelivery),
+            Self::AnswersTaken(_) => InputClass::Input(InputKind::AnswersTaken),
+            Self::WhiteExchange(_) => InputClass::Input(InputKind::WhiteExchange),
+            Self::ScreenColor(_) => InputClass::Input(InputKind::ScreenColor),
             Self::Action(action) => action.input_class(),
             Self::AnchoredAction(anchored) => anchored.action.input_class(),
             Self::Event(event) => event.input_class(),
@@ -180,6 +198,8 @@ impl BaseRecord {
             Self::MuxerPacket(_) => InputClass::NotInput,
             Self::ScreenTick(_) => InputClass::NotInput,
             Self::ScreenPresented(_) => InputClass::NotInput,
+            // Судьба ответа — решение телефона: порт считает своё и только сверяется.
+            Self::AnswerFate(_) => InputClass::NotInput,
         }
     }
 
@@ -207,6 +227,15 @@ impl BaseRecord {
                 sensor_ns: delivery.sensor_ns,
             }),
             Self::Event(event) => event.frame_key(),
+            Self::ScreenColor(color) => Some(FrameKey {
+                seq: color.seq,
+                sensor_ns: color.sensor_ns,
+            }),
+            // Обе записи об ответах называют кадр, чья работа эти ответы дала.
+            Self::AnswersTaken(answers) => Some(answers.source),
+            Self::AnswerFate(fate) => Some(fate.source),
+            // Обмен действует с кадра, на котором указание увидел рендер.
+            Self::WhiteExchange(exchange) => Some(exchange.seen_on),
             // Привязка действия — кадр, который владелец успел обработать; нужен и `seq`, и время.
             Self::AnchoredAction(anchored) => anchored.after.and_then(|anchor| {
                 anchor.seq.map(|seq| FrameKey {
@@ -428,6 +457,10 @@ fn base_kind_name(record: &BaseRecord) -> &'static str {
         BaseRecord::SettingsState(_) => "settings_state",
         BaseRecord::LookRecipe(_) => "look_recipe",
         BaseRecord::SensorDelivery(_) => "sensor_delivery",
+        BaseRecord::AnswersTaken(_) => "answers_taken",
+        BaseRecord::WhiteExchange(_) => "white_exchange",
+        BaseRecord::AnswerFate(_) => "answer_fate",
+        BaseRecord::ScreenColor(_) => "screen_color",
     }
 }
 

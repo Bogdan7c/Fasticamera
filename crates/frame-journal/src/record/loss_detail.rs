@@ -1,10 +1,10 @@
 //! Как потерянная запись называет себя (E139): ключ кадра и описание потери в событии `journal_records_lost`.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Ключ кадра на шкале сенсора: наш порядковый номер принятого кадра и время сенсора. Им записи слоёв называют кадр, к
 /// которому относятся.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameKey {
     pub seq: u64,
     pub sensor_ns: i64,

@@ -31,6 +31,7 @@ use replay_camera::device::VirtualDevicePlan;
 use replay_camera::{ReplayConfig, SourceError, open_scene_source};
 use shell_contract::surface::{PlatformWindow, SurfaceReleaseOutcome};
 
+use crate::scene_color::declare_scene_color;
 use crate::simulator::settings::{Preferences, SettingsError};
 
 /// Сколько ждать, пока рендер отпустит поверхность при остановке: он занят кадром максимум доли секунды, а
@@ -295,10 +296,11 @@ impl AppHost {
                 tracing::warn!(%problem, "сбой остановки перед сменой сцены");
             }
         }
-        let options = DesktopLaunchOptions {
+        let mut options = DesktopLaunchOptions {
             source: Some(source),
             ..self.launch.clone()
         };
+        declare_scene_color(&mut options, &plan.scene);
         let (app, plan, failure) = match launch_desktop_app_in(&options, run_dir) {
             Ok(app) => (app, Some(plan), None),
             Err(error) => {
@@ -385,10 +387,13 @@ fn build_app(
     let source = plan
         .map(|plan| open_scene_source(plan, replay_config(run_dir, at_end)))
         .transpose()?;
-    let options = DesktopLaunchOptions {
+    let mut options = DesktopLaunchOptions {
         source,
         ..template.clone()
     };
+    if let Some(plan) = plan {
+        declare_scene_color(&mut options, &plan.scene);
+    }
     Ok(launch_desktop_app_in(&options, run_dir.to_path_buf())?)
 }
 

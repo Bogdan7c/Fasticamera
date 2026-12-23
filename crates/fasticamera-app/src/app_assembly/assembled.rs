@@ -21,6 +21,9 @@ pub struct AssembledApp {
     /// Под `Mutex` ради `Sync` (внутри приёмник канала); замок не берётся: служба только держится живой.
     _still_service: Mutex<Option<photo_output::service::StillService>>,
     router_thread: JoinHandle<()>,
+    /// Обмен с рендером о кадрах-эталонах: на ПК прогон снимает им кадры сцены тем же кодом, что телефон.
+    #[cfg(not(target_os = "android"))]
+    reference_frames: render_loop::reference_frames::SharedReferenceExchange,
     /// Порты прогона сцены на ПК.
     #[cfg(not(target_os = "android"))]
     replay: std::sync::Arc<crate::scene_replay::ReplayParts>,
@@ -29,17 +32,26 @@ pub struct AssembledApp {
 impl AssembledApp {
     pub(super) fn new(
         starter: ScenarioStarter,
+        #[cfg(not(target_os = "android"))] reference_frames: render_loop::reference_frames::SharedReferenceExchange,
         still_service: Option<photo_output::service::StillService>,
         router_thread: JoinHandle<()>,
         #[cfg(not(target_os = "android"))] replay: std::sync::Arc<crate::scene_replay::ReplayParts>,
     ) -> Self {
         Self {
             starter,
+            #[cfg(not(target_os = "android"))]
+            reference_frames,
             _still_service: Mutex::new(still_service),
             router_thread,
             #[cfg(not(target_os = "android"))]
             replay,
         }
+    }
+
+    /// Обмен о кадрах-эталонах этого приложения.
+    #[cfg(not(target_os = "android"))]
+    pub fn reference_frames(&self) -> render_loop::reference_frames::SharedReferenceExchange {
+        std::sync::Arc::clone(&self.reference_frames)
     }
 
     /// Порт действий человека (прогон сцены на ПК).

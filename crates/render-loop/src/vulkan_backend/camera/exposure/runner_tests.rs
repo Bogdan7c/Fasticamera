@@ -141,6 +141,51 @@ fn a_busy_meter_skips_the_frame_with_a_counter() {
     harness.steps(3, Some(UNIT_EXPOSURE), &uniform_scene(DARK_VALUE));
     let counters = harness.runner.diagnostics().counters;
     assert_eq!((counters.skipped_meter_busy, counters.accepted), (3, 0));
+    // Судьба статистики кадра называет ту же причину, что и счётчик.
+    let passport = frame_at(&harness.stream, 10, Some(UNIT_EXPOSURE));
+    let plan = harness.runner.plan_frame(&passport);
+    let intake = harness.runner.ingest_statistics_observed(
+        plan.stream,
+        identity_of(&passport),
+        &facts_of(&passport),
+        &uniform_scene(DARK_VALUE),
+        &mut NoMeteringObserver,
+    );
+    assert_eq!(intake, StatisticsIntake::Skipped(SkippedMeasurement::MeterBusy));
+}
+
+#[test]
+fn the_statistics_intake_says_whether_the_frame_was_taken_into_the_meter() {
+    let mut harness = Harness::new();
+    let scene = uniform_scene(DARK_VALUE);
+    let paired = frame_at(&harness.stream, 0, Some(UNIT_EXPOSURE));
+    let plan = harness.runner.plan_frame(&paired);
+    let ingest = |harness: &mut Harness, stream, passport: &RawFramePassport| {
+        harness.runner.ingest_statistics_observed(
+            stream,
+            identity_of(passport),
+            &facts_of(passport),
+            &scene,
+            &mut NoMeteringObserver,
+        )
+    };
+    assert_eq!(ingest(&mut harness, plan.stream, &paired), StatisticsIntake::Submitted);
+    let lonely = missing_frame(&harness.stream, 1);
+    let lonely_plan = harness.runner.plan_frame(&lonely);
+    assert_eq!(
+        ingest(&mut harness, lonely_plan.stream, &lonely),
+        StatisticsIntake::Skipped(SkippedMeasurement::NoPairedExposure)
+    );
+    // Поток сменился, а статистика прежнего собрана уже после: замер её не берёт.
+    harness.stream = new_stream();
+    let _ = harness
+        .runner
+        .plan_frame(&frame_at(&harness.stream, 100, Some(UNIT_EXPOSURE)));
+    assert_eq!(
+        ingest(&mut harness, plan.stream, &paired),
+        StatisticsIntake::StreamStale
+    );
+    assert_eq!(harness.runner.diagnostics().counters.statistics_stale, 1);
 }
 
 // ---- потоки ----

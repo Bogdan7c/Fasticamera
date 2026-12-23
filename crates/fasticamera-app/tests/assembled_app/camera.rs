@@ -20,6 +20,7 @@ use camera_contract::three_a::{RequestOrigin, ThreeAResultState};
 use camera_core::backend::BackendEvent;
 use camera_core::fake::FakeBackendControl;
 use camera_core::request_controls::ExposurePlan;
+use camera_core::white::WhiteStart;
 use fasticamera::app_assembly::{
     CameraPlatform, CameraPlatformParts, CameraPlatformRequest, DualCameraSupport, SceneCameraSupport,
 };
@@ -129,6 +130,7 @@ impl CameraPlatform for PcCameraPlatform {
             // Во второй камере и в частях для RAW-сцены ПК-платформа не нуждается: оба «нет» — штатные ответы.
             dual_camera: DualCameraSupport::Absent,
             scene: SceneCameraSupport::Absent,
+            white_start: WhiteStart::AppLaunch,
         }
     }
 }

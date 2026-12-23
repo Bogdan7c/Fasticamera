@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use camera_contract::capture_result::SensorTimestamp;
 use camera_source::{MaterialFrame, NoticeKind, OrderOutcome};
 use shell_contract::clock::BoottimeNanos;
 
@@ -16,6 +17,7 @@ use super::feeder_steps::ExactStep;
 use super::stepping::{DueFrame, Offer};
 use super::transport::lock_director;
 use crate::journal::StreamRole;
+use crate::phone_tempo::PhoneQueue;
 
 impl Feeder {
     /// Управляет ли темпом водитель.
@@ -76,6 +78,9 @@ impl Feeder {
             scene_ns: shot.scene_ns,
         };
         let stepping = self.stage.transport.stepping();
+        // Темп телефона касается только нового кадра материала: повтор стоп-кадра телефон не снимал.
+        let phone = stepping.phone().filter(|_| position.take == Take::Advance);
+        let queue = phone.as_ref().map_or(PhoneQueue::Kept, |_| shot.phone_queue);
         stepping.offer(
             self.lane,
             Offer::Due(DueFrame {
@@ -85,6 +90,7 @@ impl Feeder {
                 position,
                 scene: self.source.scene(),
                 shift_ns: timing.pc_ns - shot.scene_ns,
+                queue,
             }),
         );
         if stepping.ordered(self.lane) != Some(position) {
@@ -113,14 +119,23 @@ impl Feeder {
         if position.take == Take::Advance {
             self.report_gaps(position, shot);
         }
+        if queue == PhoneQueue::Overflowed {
+            self.producer
+                .expect_viewfinder_overflow(self.epoch(), SensorTimestamp::from_nanos(timing.pc_ns));
+        }
         let result = match outcome {
             Ok(ready) => match self.deliver(position, ExactStep::ClockRuns, shot, ready, &timing, deadline) {
-                Delivery::Delivered { number } => OrderOutcome::Delivered {
-                    frame,
-                    camera: self.camera.clone(),
-                    timestamp: BoottimeNanos::from_nanos(timing.pc_ns),
-                    frame_number: number,
-                },
+                Delivery::Delivered { number } => {
+                    if let Some(phone) = phone.filter(|_| queue == PhoneQueue::Overflowed) {
+                        phone.note_dropped();
+                    }
+                    OrderOutcome::Delivered {
+                        frame,
+                        camera: self.camera.clone(),
+                        timestamp: BoottimeNanos::from_nanos(timing.pc_ns),
+                        frame_number: number,
+                    }
+                }
                 Delivery::NotTaken => OrderOutcome::Lost,
             },
             Err(failure) => {

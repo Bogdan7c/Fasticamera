@@ -81,6 +81,8 @@ pub(super) fn journal_start_of(
         device: identity.device.clone(),
         settings: SettingsSnapshot::new()
             .with_text("mode", "raw_scene")
+            // Порог, с которым сверяют `denoise_align.model_f_ratio` (параметр совмещения, а не настройка владельца).
+            .with_real("denoise_model_f_threshold", motion_vulkan::inline_model_f_threshold())
             // Те же ключи, что у видеозаписи (`settings_snapshot_of`), в пределах того, что у сцены есть: у сцены нет
             // профиля видео (кодера, битрейта, носителя), а частота потока и вторая камера — есть. Остальные настройки —
             // записью `settings_state` (E137).

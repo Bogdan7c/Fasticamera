@@ -4,7 +4,9 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use gpu_vulkan::error::GpuError;
-use gpu_vulkan::swapchain::{ColorDepthPreference, DisplayColorPreference, DisplayTargetConfig, FramesInFlight};
+use gpu_vulkan::swapchain::{
+    ColorDepthPreference, DisplayColorPreference, DisplayColorReport, DisplayTargetConfig, FramesInFlight,
+};
 use gpu_vulkan::validation::ValidationMode;
 
 use super::present_time::PresentTimePolicy;
@@ -63,6 +65,21 @@ pub struct VulkanBackendConfig {
     /// Суммы кадров экрана и кодера (только ПК, `sim-10`). `None` — ни копий картинок, ни памяти под них.
     #[cfg(not(target_os = "android"))]
     pub frame_sums: Option<super::frame_sums::SharedFrameSumSink>,
+    /// Темп «как на телефоне» пошагового прогона (только ПК, E51): когда учитывать ответы видеокарты. `None` — как
+    /// только готовы.
+    #[cfg(not(target_os = "android"))]
+    pub answer_schedule: Option<shell_contract::answer_schedule::SharedAnswerSchedule>,
+    /// Повтор записанной сцены глазами белой (только ПК, sim-11). `None` — камера открыта вместе с приложением.
+    #[cfg(not(target_os = "android"))]
+    pub white_replay: Option<crate::viewfinder::white_replay::WhiteReplay>,
+    /// Где у проигрывателя начинается материал сцены (только ПК, sim-11): на этом кадре память алгоритмов начинается
+    /// заново. `None` — кадры идут не из записи.
+    #[cfg(not(target_os = "android"))]
+    pub material_start: Option<shell_contract::material_start::MaterialStart>,
+    /// Кадры-эталоны RAW-сцены (FR124). `None` — их некому заказать; закрытый обмен копий и памяти не даёт.
+    pub reference_frames: Option<crate::reference_frames::SharedReferenceExchange>,
+    /// Каким пространством считать экран (повтор сцены без окна берёт его из сцены); обычно — как у поверхности.
+    pub color_report: DisplayColorReport,
 }
 
 impl VulkanBackendConfig {
@@ -79,6 +96,44 @@ impl VulkanBackendConfig {
     #[must_use]
     pub fn with_frame_sums(mut self, sink: super::frame_sums::SharedFrameSumSink) -> Self {
         self.frame_sums = Some(sink);
+        self
+    }
+
+    /// Задаёт расписание учёта ответов видеокарты (пошаговый прогон с темпом телефона).
+    #[cfg(not(target_os = "android"))]
+    #[must_use]
+    pub fn with_answer_schedule(mut self, schedule: shell_contract::answer_schedule::SharedAnswerSchedule) -> Self {
+        self.answer_schedule = Some(schedule);
+        self
+    }
+
+    /// Повтор записанной сцены: белая продолжается, а в темпе телефона обмены с движком идут по его кадрам.
+    #[cfg(not(target_os = "android"))]
+    #[must_use]
+    pub fn with_white_replay(mut self, replay: crate::viewfinder::white_replay::WhiteReplay) -> Self {
+        self.white_replay = Some(replay);
+        self
+    }
+
+    /// Повтор записанной сцены: проигрыватель называет первый кадр материала.
+    #[cfg(not(target_os = "android"))]
+    #[must_use]
+    pub fn with_material_start(mut self, start: shell_contract::material_start::MaterialStart) -> Self {
+        self.material_start = Some(start);
+        self
+    }
+
+    /// Задаёт пространство, в котором приложение считает картинку экрана, вместо названного поверхностью.
+    #[must_use]
+    pub fn with_color_report(mut self, color_report: DisplayColorReport) -> Self {
+        self.color_report = color_report;
+        self
+    }
+
+    /// Подключает обмен кадрами-эталонами: по открытой заявке шаги видео копируют картинку цепочки.
+    #[must_use]
+    pub fn with_reference_frames(mut self, exchange: crate::reference_frames::SharedReferenceExchange) -> Self {
+        self.reference_frames = Some(exchange);
         self
     }
 
@@ -126,6 +181,14 @@ impl VulkanBackendConfig {
             video_steps: config.video_steps,
             #[cfg(not(target_os = "android"))]
             frame_sums: None,
+            #[cfg(not(target_os = "android"))]
+            answer_schedule: None,
+            #[cfg(not(target_os = "android"))]
+            white_replay: None,
+            #[cfg(not(target_os = "android"))]
+            material_start: None,
+            reference_frames: None,
+            color_report: DisplayColorReport::AsSurface,
         })
     }
 
@@ -148,6 +211,7 @@ impl VulkanBackendConfig {
             // ISP видоискателя кодирует выход в пространстве, которое выбрала цепочка (сессия 07).
             display_color: self.display_color,
             requested_size: Some(size),
+            color_report: self.color_report,
         }
     }
 }

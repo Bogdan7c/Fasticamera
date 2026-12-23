@@ -227,6 +227,7 @@ impl WriterStage {
     // --- Кадры ----------------------------------------------------------------------------------------
 
     fn apply_frame(&mut self, stream: SceneStream, header: SceneFrameHeader, frame: PreparedFrame) {
+        self.status.note_frame_taken_by_writer();
         if self.stopped_writing {
             self.recycle_cell(stream, frame);
             return;

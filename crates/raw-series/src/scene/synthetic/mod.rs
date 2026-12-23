@@ -26,7 +26,7 @@ use shell_contract::clock::BoottimeNanos;
 use self::appearance::gyro_model;
 pub use self::appearance::{
     NumberStrip, SyntheticAppearance, SyntheticAxis, SyntheticCalibration, SyntheticColor, SyntheticMatrix,
-    SyntheticMotion, SyntheticPicture, SyntheticTint,
+    SyntheticMotion, SyntheticPicture, SyntheticTint, SyntheticWhite,
 };
 use self::content::{
     AUDIO_BLOCK_FRAMES, FRAME_RATE, accelerometer_at, accelerometer_uncalibrated_at, audio_block, audio_format,

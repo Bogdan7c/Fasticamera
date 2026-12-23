@@ -18,6 +18,7 @@ use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, EncoderDirectImage}
 
 use super::super::encoder_feed::{EncoderCopy, FeedFrame};
 use super::EncoderSession;
+use super::FailedCopy;
 use super::PendingEncoderFrame;
 use crate::path_timing::ThroughChainReason;
 
@@ -56,6 +57,7 @@ pub(in crate::vulkan_backend::camera) enum CardOverlay {
 pub(in crate::vulkan_backend::camera) struct CardOverFrame {
     pub pts_ns: i64,
     pub sequence: u64,
+    pub sensor_ns: i64,
 }
 
 /// Карточку поверх прямой записи не записать: кодер помечен сбойным, копии в этом шаге не будет.
@@ -192,8 +194,11 @@ impl EncoderSession {
                 self.sink.mark_acquire_tainted();
                 self.fail(
                     format!("ошибка карточки PiP поверх прямой записи: {error}"),
-                    frame.pts_ns,
-                    Some(frame.sequence),
+                    FailedCopy {
+                        pts_ns: frame.pts_ns,
+                        sequence: Some(frame.sequence),
+                        sensor_ns: Some(frame.sensor_ns),
+                    },
                     stats,
                 );
                 Err(CardOverFailed)

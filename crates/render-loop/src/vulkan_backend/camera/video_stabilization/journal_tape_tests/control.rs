@@ -1,10 +1,14 @@
 //! Управляющие вызовы стабилизатора (`stab_control`) и настройки при старте записи и сцены (`stab_config`).
 
+use frame_journal::input_reader::{JournalInput, JournalInputs, parse_journal_inputs};
+use frame_journal::record::{FrameLostReason, QueueOverflowInput};
 use serde_json::json;
 use video_stabilization::VideoOrientationHint;
 
 use super::super::*;
-use super::rig::{INSTANCE, Scenario};
+use super::rig::{INSTANCE, Rig, Scenario};
+use crate::vulkan_backend::camera::journal::loss::{FrameLoss, emit_frame_lost};
+use crate::vulkan_backend::camera::look_ahead::QueuedFrameKey;
 
 #[test]
 fn control_calls_are_recorded_in_order_with_the_frame_they_precede() {
@@ -146,5 +150,52 @@ fn a_new_stabilizer_instance_is_told_apart_from_the_previous_one_by_its_number()
         numbers("stab_control"),
         vec![4, 5],
         "и каждое снятие — своя запись `dropped`"
+    );
+}
+
+#[test]
+fn a_look_ahead_overflow_is_journaled_with_its_place_and_only_the_camera_queue_loss_is_an_input() {
+    let mut rig = Scenario::new(2).start();
+    rig.feed_all_frames();
+    // Переполнение очереди камеры — тем же писателем, что у потока рендера; переполнение окна — путём стабилизатора.
+    emit_frame_lost(
+        &rig.probe.sink(),
+        FrameLoss::new(FrameLostReason::QueueOverflow)
+            .with_seq(11)
+            .with_sensor_ns(110),
+    );
+    rig.core.report_evicted_frames(&[QueuedFrameKey {
+        seq: 12,
+        sensor_ns: 120,
+    }]);
+    let Rig { core, probe, .. } = rig;
+    drop(core);
+    let (file, text) = probe.finish_with_text();
+
+    let losses: Vec<_> = file
+        .events("frame_lost")
+        .into_iter()
+        .map(|event| (event["seq"].clone(), event.get("place").cloned()))
+        .collect();
+    assert_eq!(
+        losses,
+        [(json!(11), None), (json!(12), Some(json!("stabilizer_look_ahead")))]
+    );
+    let JournalInputs::Available { lines, .. } = parse_journal_inputs(&text).unwrap() else {
+        panic!("ждали входы");
+    };
+    let overflows: Vec<_> = lines
+        .into_iter()
+        .filter_map(|line| match line.input {
+            JournalInput::QueueOverflow(lost) => Some(lost),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        overflows,
+        [QueueOverflowInput {
+            seq: Some(11),
+            sensor_ns: Some(110),
+        }]
     );
 }

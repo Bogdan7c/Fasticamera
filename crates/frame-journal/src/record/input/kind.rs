@@ -33,25 +33,38 @@ impl InputClass {
     }
 }
 
-/// Как вид входа записан в строке: поле `k` и, если у вида есть подвид, имя подвида (значение поля `action` или
-/// `event`).
+/// Как вид входа записан в строке: поле `k`, если у вида есть подвид — имя подвида (значение поля `action` или
+/// `event`), а если вход составляют не все события подвида — ещё и значение поля `reason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct InputWireName {
     /// Значение поля `k`.
     pub kind: &'static str,
     /// Значение подвида: поле `action` у `k = "action"`, поле `event` у `k = "event"`; у прочих видов подвида нет.
     pub subkind: Option<&'static str>,
+    /// Значение поля `reason`, когда входом является только часть событий подвида (`frame_lost`); иначе `None`, и
+    /// причина строки вид не определяет.
+    pub reason: Option<&'static str>,
+    /// Поле, которого в строке входа быть не должно: с ним та же причина называет уже не вход (`frame_lost` с `place`
+    /// — переполнение не в очереди камеры). `None` — никакое поле вид не отменяет.
+    pub without: Option<&'static str>,
 }
 
 impl InputWireName {
     const fn plain(kind: &'static str) -> Self {
-        Self { kind, subkind: None }
+        Self {
+            kind,
+            subkind: None,
+            reason: None,
+            without: None,
+        }
     }
 
     const fn action(subkind: &'static str) -> Self {
         Self {
             kind: "action",
             subkind: Some(subkind),
+            reason: None,
+            without: None,
         }
     }
 
@@ -59,8 +72,28 @@ impl InputWireName {
         Self {
             kind: "event",
             subkind: Some(subkind),
+            reason: None,
+            without: None,
         }
     }
+
+    const fn event_with_reason_without(subkind: &'static str, reason: &'static str, without: &'static str) -> Self {
+        Self {
+            kind: "event",
+            subkind: Some(subkind),
+            reason: Some(reason),
+            without: Some(without),
+        }
+    }
+}
+
+/// Есть ли в строке поле `place` (`frame_lost`). Значение читателю входов не нужно: любое названное место, в том
+/// числе незнакомое этой сборке или испорченное, — не очередь камеры.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LossPlaceField {
+    #[default]
+    Absent,
+    Present,
 }
 
 /// Вид записи-входа. Один вариант — один вид строки журнала (`k` плюс подвид).
@@ -77,6 +110,12 @@ pub enum InputKind {
     ThermalChanged,
     /// Время доставки датчиков потребителю на кадре (`sensor_delivery`, E143).
     SensorDelivery,
+    /// Ответы видеокарты слота дошли до решений на названном кадре (`answers_taken`): время железа.
+    AnswersTaken,
+    /// Кадры обмена о белой между движком и рендером (`white_exchange`): время железа.
+    WhiteExchange,
+    /// Кадр вытеснен переполнением очереди (`frame_lost` с `reason = queue_overflow`): время железа.
+    QueueOverflow,
     // Человек: действия над записью и кадром.
     RecordStart,
     RecordPause,
@@ -106,17 +145,23 @@ pub enum InputKind {
     SettingsState,
     /// Рецепт вида картинки (`look_recipe`).
     LookRecipe,
+    // Железо: добавлены после действий человека, чтобы номера прежних видов не сдвигались.
+    /// Цветовое пространство экрана (`screen_color`): свойство окна телефона.
+    ScreenColor,
 }
 
 impl InputKind {
     /// Все виды входов, каждый ровно один раз. Полноту закрепляет тест
     /// `every_input_kind_is_listed_exactly_once`: он перебирает варианты исчерпывающим `match`.
-    pub const ALL: [InputKind; 26] = [
+    pub const ALL: [InputKind; 30] = [
         Self::CameraFrame,
         Self::PowerSample,
         Self::BatteryCurrent,
         Self::ThermalChanged,
         Self::SensorDelivery,
+        Self::AnswersTaken,
+        Self::WhiteExchange,
+        Self::QueueOverflow,
         Self::RecordStart,
         Self::RecordPause,
         Self::RecordResume,
@@ -138,6 +183,7 @@ impl InputKind {
         Self::SettingsChange,
         Self::SettingsState,
         Self::LookRecipe,
+        Self::ScreenColor,
     ];
 
     /// Как вид записан в строке журнала. Исчерпывающий `match`: новый вид без имени не соберётся.
@@ -148,6 +194,10 @@ impl InputKind {
             Self::BatteryCurrent => InputWireName::plain("battery_current"),
             Self::ThermalChanged => InputWireName::event("thermal_changed"),
             Self::SensorDelivery => InputWireName::plain("sensor_delivery"),
+            Self::AnswersTaken => InputWireName::plain("answers_taken"),
+            Self::WhiteExchange => InputWireName::plain("white_exchange"),
+            Self::QueueOverflow => InputWireName::event_with_reason_without("frame_lost", "queue_overflow", "place"),
+            Self::ScreenColor => InputWireName::plain("screen_color"),
             Self::RecordStart => InputWireName::action("record_start"),
             Self::RecordPause => InputWireName::action("record_pause"),
             Self::RecordResume => InputWireName::action("record_resume"),
@@ -173,10 +223,14 @@ impl InputKind {
     }
 
     /// Вид входа по имени из строки; `None` — строка не входного вида (читатель её пропускает, не разбирая).
-    pub fn from_wire(kind: &str, subkind: Option<&str>) -> Option<Self> {
+    /// `reason` и `place` важны только видам, чьё имя их называет; у прочих они игнорируются.
+    pub fn from_wire(kind: &str, subkind: Option<&str>, reason: Option<&str>, place: LossPlaceField) -> Option<Self> {
         Self::ALL.into_iter().find(|candidate| {
             let name = candidate.wire_name();
-            name.kind == kind && name.subkind == subkind
+            name.kind == kind
+                && name.subkind == subkind
+                && name.reason.is_none_or(|wanted| reason == Some(wanted))
+                && (name.without != Some("place") || place == LossPlaceField::Absent)
         })
     }
 }

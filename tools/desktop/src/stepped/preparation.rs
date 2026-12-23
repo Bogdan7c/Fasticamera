@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use camera_source::stepping::UpcomingFrame;
+use camera_source::stepping::{PhoneTempoRelease, UpcomingFrame};
 use desktop_platform::stepping::{DriverError, StepDriver};
 use fasticamera::scene_replay::{
     ActionOutcome, EndOutcome, Readiness, RecordOrigin, RunCloseOutcome, RunDirector, RunJournalError, RunMode,
@@ -98,7 +98,12 @@ pub fn prepare(
         wait_ready(&mut session.driver, &director, limit)?;
     }
 
-    let opened = director.begin_run_journal(&run_dir.join(RUN_JOURNAL_FILE_NAME), args.layers)?;
+    let journal_path = run_dir.join(RUN_JOURNAL_FILE_NAME);
+    // Запись «как в сцене» может не включаться вовсе: журнал прогона тогда не ждёт её, а идёт с начала сцены.
+    let opened = match args.record {
+        VideoRecord::WholeRun => director.begin_run_journal(&journal_path, args.layers)?,
+        VideoRecord::AsInScene => director.begin_scene_journal(&journal_path, args.layers)?,
+    };
     if !matches!(opened, RunOpenOutcome::Opened { .. } | RunOpenOutcome::Reserved { .. }) {
         return Err(PreparationError::JournalNotOpened(opened));
     }
@@ -143,6 +148,13 @@ pub fn conclude(session: &mut StepSession, last_ticks: u32) -> Result<(), Prepar
         stopping.stop_video_record_if_running(RecordOrigin::Agent)
     })?;
     accepted(stopped).map_err(PreparationError::Record)?;
+    // Темп телефона: стоп уже довёл хвост до файла, и кадров, которых ждут придержанные ответы, не будет. Им нужны
+    // ещё тики, чтобы приложение их забрало. У прогона «ровно» здесь не происходит ничего.
+    if session.feed.release_phone_tempo() == PhoneTempoRelease::Released {
+        for _ in 0..last_ticks {
+            session.driver.step_tick()?;
+        }
+    }
     match session
         .driver
         .run_job("journal-end", move || director.end_run_journal())?

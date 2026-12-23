@@ -454,6 +454,8 @@ impl StreamWorker {
             header,
             frame,
         }));
+        // Счётчик очереди растёт раньше отправки: писатель не должен вычесть то, чего ещё не прибавили.
+        self.shared.status.note_frame_queued();
         self.commands
             .send(command)
             .map_err(|_| write_failed("стадия записи остановлена"))

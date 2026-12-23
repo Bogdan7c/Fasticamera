@@ -1,8 +1,8 @@
-//! Кадры, вытесненные из очереди видоискателя во время RAW-сцены без кодера, названы в журнале (sim-04d, пункт 2).
+//! Кадры, вытесненные из очереди видоискателя без кодера, названы в журнале (sim-04d, пункт 2; sim-11 «время железа»).
 //!
-//! Раньше вытеснение без кодера считалось только счётчиком «вне записи», а журнал молчал: кадр, который `camera_frame`
-//! назвал, пропадал без следа, и сцену нельзя было свести «у каждого кадра есть судьба». Теперь в сцене такой кадр
-//! получает `frame_lost{queue_overflow}` с меткой сенсора. Контроль: без сцены и без записи поведение прежнее.
+//! Кадр, который `camera_frame` назвал, не имеет права пропасть без следа: порт обязан знать, что телефон его не
+//! обработал. Поэтому и в RAW-сцене, и вне неё (и вне записи) такой кадр получает `frame_lost{queue_overflow}` с номером
+//! и меткой сенсора.
 
 #![cfg(not(target_os = "android"))]
 #![allow(
@@ -63,6 +63,7 @@ fn frames_evicted_while_a_raw_scene_runs_without_an_encoder_are_named_losses() {
         "в сцене без кодера теряет кадры только очередь: {:?}",
         file.events("frame_lost")
     );
+    assert_losses_name_real_frames(&file);
     let evicted = BURST_FRAMES - 6;
     assert!(
         overflow_marks.len() >= evicted,
@@ -89,13 +90,39 @@ fn frames_evicted_while_a_raw_scene_runs_without_an_encoder_are_named_losses() {
 }
 
 #[test]
-fn the_same_burst_without_a_scene_and_without_recording_stays_a_counter_only() {
+fn the_same_burst_without_a_scene_and_without_recording_names_its_losses_too() {
     let Some(file) = overflow_burst(false, "no-scene-overflow") else {
         return;
     };
+    let losses = file.events("frame_lost");
     assert!(
-        file.events("frame_lost").is_empty(),
-        "вне сцены и вне записи вытеснение превью журнал не засоряет: {:?}",
-        file.events("frame_lost")
+        losses.iter().all(|record| record["reason"] == "queue_overflow"),
+        "кадры теряет только очередь: {losses:?}"
     );
+    assert!(
+        losses.len() >= BURST_FRAMES - 6,
+        "из всплеска в {BURST_FRAMES} кадров очередь в 6 вытеснила не меньше {}, названы: {}",
+        BURST_FRAMES - 6,
+        losses.len()
+    );
+    assert_losses_name_real_frames(&file);
+    assert_eq!(
+        frames_without_fate(&file),
+        Vec::<(u64, i64)>::new(),
+        "и без сцены у каждого кадра есть судьба"
+    );
+}
+
+/// Каждая потеря несёт номер и метку ОДНОГО кадра камеры, и ни один кадр не назван дважды.
+fn assert_losses_name_real_frames(file: &flight_journal_rig::JournalFile) {
+    let camera = keys_of(file, "camera_frame");
+    let mut named = std::collections::BTreeSet::new();
+    for record in file.events("frame_lost") {
+        let key = (
+            record["seq"].as_u64().expect("номер потерянного кадра"),
+            record["sensor_ns"].as_i64().expect("метка потерянного кадра"),
+        );
+        assert!(camera.contains(&key), "такого кадра камера не отдавала: {record}");
+        assert!(named.insert(key), "потеря записана дважды: {record}");
+    }
 }

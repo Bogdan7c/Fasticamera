@@ -121,6 +121,8 @@ pub fn align(seq: u64, tile_count: usize) -> DenoiseAlignRecord {
         expected_error_px: 0.25,
         soft_rebase: false,
         promoted_keyframe: false,
+        model_f_ratio: Some(4.5),
+        model_rss_perspective: Some(0.75),
         frame_to_anchor: [[1.0, 0.0, 2.5], [0.0, 1.0, -1.5], [0.0, 0.0, 1.0]],
         tile_grid: [6, 4],
         tiles: (tile_count > 0).then(|| DenoiseAlignTiles::new(&tiles).unwrap()),

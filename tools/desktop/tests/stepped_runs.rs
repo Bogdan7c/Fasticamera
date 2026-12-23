@@ -10,32 +10,20 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::num::NonZeroU32;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use fasticamera_desktop::test_dirs::ScratchDir;
 use raw_series::InterruptionCause;
 use raw_series::scene::SceneStream;
-use raw_series::scene::synthetic::{SyntheticAct, SyntheticTruth};
+use raw_series::scene::synthetic::SyntheticAct;
 use serde_json::{Value, json};
-use support::scene_app::json_lines;
-use support::scenes::{SceneSpec, write_scene_from};
-use support::{gpu_skip_allowed, gpu_turn, poll_until};
-
-const TOOL: &str = env!("CARGO_BIN_EXE_fasticamera-desktop");
-const JOURNAL: &str = "run.journal.jsonl";
-/// Снимок первого кадра синтетической сцены и её период: действия ссылаются на метки кадров.
-const FIRST_FRAME_NS: i64 = 5_000_000_000;
-const FRAME_PERIOD_NS: i64 = 16_666_667;
-
-/// Метка сенсора кадра сцены с этим номером.
-fn stamp(frame: i64) -> i64 {
-    FIRST_FRAME_NS + frame * FRAME_PERIOD_NS
-}
+use support::stepped::{FRAME_PERIOD_NS, Run, Scene, TOOL, assert_same, stamp};
+use support::{gpu_turn, poll_until};
 
 /// Действие человека для журнала сцены: после какого кадра и поля записи.
 struct Act(i64, Value);
@@ -66,131 +54,36 @@ fn point() -> Value {
     json!({"action": "metering_point", "request": 1, "rect": [0.2, 0.3, 0.1, 0.13], "lock": "unlocked"})
 }
 
-struct Scene {
-    scratch: ScratchDir,
-    path: PathBuf,
-    truth: SyntheticTruth,
-}
-
 fn scene(label: &str, acts: Vec<SyntheticAct>, human: &[Act]) -> Scene {
-    let scratch = ScratchDir::new(label).expect("папка");
-    let path = scratch.path().join("scene");
-    let spec = SceneSpec {
-        journal: Some(journal(human)),
-        ..SceneSpec::acts(acts)
-    };
-    let truth = write_scene_from(&path, label, spec);
-    Scene { scratch, path, truth }
+    Scene::write(label, acts, journal(human))
 }
 
-impl Scene {
-    fn tool(&self, command: &str, extra: &[&str]) -> Command {
-        let mut tool = Command::new(TOOL);
-        tool.arg(command).arg("--scene").arg(&self.path).args(extra);
-        tool
-    }
-
-    /// Играет сцену в папку `name`; `None` — видеокарты нет и пропуск разрешён.
-    fn play(&self, name: &str, extra: &[&str]) -> Option<Run> {
-        let directory = self.scratch.path().join(name);
-        let output = self
-            .tool("play", extra)
-            .arg("--run-dir")
-            .arg(&directory)
-            .output()
-            .expect("инструмент запускается");
-        let errors = String::from_utf8_lossy(&output.stderr);
-        if !output.status.success() && errors.contains("видеокарта не поднялась") && gpu_skip_allowed()
-        {
-            eprintln!("ПРОПУСК: нет GPU");
-            return None;
-        }
-        assert!(output.status.success(), "play {name}: {errors}");
-        Some(Run {
-            summary: serde_json::from_slice(&output.stdout).expect("итог — JSON"),
-            directory,
+/// Действия человека и агента: (имя, происхождение, метка кадра, после которого совершено).
+fn actions(run: &Run) -> Vec<(String, String, Option<i64>)> {
+    run.journal()
+        .iter()
+        .filter(|line| line["origin"].is_string() && line["k"] == "action")
+        .map(|line| {
+            (
+                line["action"].as_str().unwrap().to_owned(),
+                line["origin"].as_str().unwrap().to_owned(),
+                line["after"]["sensor_ns"].as_i64(),
+            )
         })
-    }
+        .collect()
 }
 
-struct Run {
-    directory: PathBuf,
-    summary: Value,
-}
-
-impl Run {
-    fn lines(&self, file: &str) -> Vec<Value> {
-        json_lines(&self.directory.join(file))
-    }
-
-    /// Журнал приложения по порядку событий (строки в файле лежат пачками).
-    fn journal(&self) -> Vec<Value> {
-        let mut lines = self.lines(JOURNAL);
-        lines.sort_by_key(|line| line["n"].as_u64());
-        lines
-    }
-
-    /// Действия человека и агента: (имя, происхождение, метка кадра, после которого совершено).
-    fn actions(&self) -> Vec<(String, String, Option<i64>)> {
-        self.journal()
-            .iter()
-            .filter(|line| line["origin"].is_string() && line["k"] == "action")
-            .map(|line| {
-                (
-                    line["action"].as_str().unwrap().to_owned(),
-                    line["origin"].as_str().unwrap().to_owned(),
-                    line["after"]["sensor_ns"].as_i64(),
-                )
-            })
-            .collect()
-    }
-
-    /// Кадры материала, дошедшие до приложения: (метка на часах ПК, метка в сцене).
-    fn material(&self) -> Vec<(i64, i64)> {
-        self.lines("replay.jsonl")
-            .iter()
-            .filter(|line| line["kind"] == "frame" && line["repeat"].is_null() && line["outcome"] == "delivered")
-            .map(|line| (line["pc_ns"].as_i64().unwrap(), line["scene_ns"].as_i64().unwrap()))
-            .collect()
-    }
-
-    /// Те же действия, но кадр назван его меткой в сцене.
-    fn actions_on_scene_frames(&self) -> Vec<(String, i64)> {
-        let material = self.material();
-        self.actions()
-            .into_iter()
-            .filter(|(_, origin, _)| origin == "recorded")
-            .map(|(name, _, after)| {
-                let frame = material.iter().find(|(pc_ns, _)| Some(*pc_ns) == after);
-                (name, frame.expect("действие стоит после кадра материала").1)
-            })
-            .collect()
-    }
-}
-
-/// Сверяет две папки той же командой, что агент.
-fn assert_same(first: &Path, second: &Path) {
-    let output = Command::new(TOOL)
-        .arg("compare")
-        .arg(first)
-        .arg(second)
-        .output()
-        .unwrap();
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
-    assert_eq!(report["verdict"], "match", "{report:#}");
-    assert_eq!(output.status.code(), Some(0));
-    let compared = |name: &str| {
-        report["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|file| file["name"] == name)
-            .and_then(|file| file["left_lines"].as_u64())
-            .unwrap_or(0)
-    };
-    // «Совпали» обязано значить «было что сравнивать».
-    assert!(compared("screen-sums.jsonl") > 30, "{report:#}");
-    assert!(compared(JOURNAL) > 100, "{report:#}");
+/// Те же действия, но кадр назван его меткой в сцене.
+fn actions_on_scene_frames(run: &Run) -> Vec<(String, i64)> {
+    let material = run.material();
+    actions(run)
+        .into_iter()
+        .filter(|(_, origin, _)| origin == "recorded")
+        .map(|(name, _, after)| {
+            let frame = material.iter().find(|(pc_ns, _)| Some(*pc_ns) == after);
+            (name, frame.expect("действие стоит после кадра материала").1)
+        })
+        .collect()
 }
 
 /// Шестьдесят кадров и смена камеры посередине: запуск потока, вторая линза, запись видео — всё, что бывает в сцене.
@@ -291,25 +184,25 @@ fn recorded_actions_land_on_their_frames_and_in_their_order() {
     );
     let Some(run) = one.play("run", &[]) else { return };
     assert_eq!(
-        run.actions_on_scene_frames(),
+        actions_on_scene_frames(&run),
         named(&[("exposure_bias", 15), ("metering_point", 15), ("exposure_bias", 25)])
     );
     let other = scene("stepped-order-b", frames(), &[Act(15, point()), Act(15, bias(1.0))]);
     let run = other.play("run", &[]).unwrap();
     assert_eq!(
-        run.actions_on_scene_frames(),
+        actions_on_scene_frames(&run),
         named(&[("metering_point", 15), ("exposure_bias", 15)])
     );
 
     // Названный вид отключается, остальные стоят где стояли; без человека — ни одного.
     let without = one.play("without", &["--actions", "without=exposure_bias"]).unwrap();
-    assert_eq!(without.actions_on_scene_frames(), named(&[("metering_point", 15)]));
+    assert_eq!(actions_on_scene_frames(&without), named(&[("metering_point", 15)]));
     let nobody = one.play("nobody", &["--actions", "none"]).unwrap();
-    assert_eq!(nobody.actions_on_scene_frames(), []);
+    assert_eq!(actions_on_scene_frames(&nobody), []);
 
     // Отрезок с кадра 20: сделанное раньше совершается в подготовке, в журнал материала не попадает.
     let tail = one.play("tail", &["--frames", "20..39"]).unwrap();
-    assert_eq!(tail.actions_on_scene_frames(), named(&[("exposure_bias", 25)]));
+    assert_eq!(actions_on_scene_frames(&tail), named(&[("exposure_bias", 25)]));
     let prepared: Vec<&Value> = tail.summary["actions"]
         .as_array()
         .unwrap()
@@ -423,6 +316,32 @@ fn a_hole_in_the_scene_stays_a_hole_in_the_same_place() {
         named[0].to_string().contains(&format!("\"frames\":{LOST}")),
         "{named:?}"
     );
+}
+
+#[test]
+fn the_memory_of_the_algorithms_starts_anew_on_the_first_frame_of_the_scene() {
+    let _turn = gpu_turn();
+    let scene = scene("stepped-start", vec![SyntheticAct::Frames(20)], &[]);
+    let Some(run) = scene.play("run", &["--record", "scene"]) else {
+        return;
+    };
+    let first_material = run.material()[0].0;
+    let journal = run.journal();
+    // Те же сбросы, что телефон делает на старте сцены (E99): до первого кадра материала порт показывал стоп-кадры.
+    let reset: BTreeMap<&str, i64> = journal
+        .iter()
+        .filter(|line| line["event"] == "memory_reset" && line["cause"] == "scene_start")
+        .map(|line| (line["owner"].as_str().unwrap(), line["sensor_ns"].as_i64().unwrap()))
+        .collect();
+    for owner in ["stabilizer_long_memory", "denoise_history", "alignment_reference"] {
+        assert_eq!(reset.get(owner), Some(&first_material), "{owner}: {reset:?}");
+    }
+    // Стабилизатор начинает сцену без прошлого кадра, как на телефоне.
+    let first_push = journal
+        .iter()
+        .find(|line| line["k"] == "stab_input" && line["sensor_ns"].as_i64() == Some(first_material))
+        .expect("первый кадр материала подан стабилизатору");
+    assert_eq!(first_push["push"]["step_dt_ns"], 0, "{first_push}");
 }
 
 /// Агент по сокету сеанса: строка — ответ.

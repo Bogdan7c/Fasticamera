@@ -60,6 +60,14 @@ enum ReadingBasis {
     NothingMeasured,
 }
 
+/// Повтор записанной сцены (только ПК): камера шла и до первого потока. `camera` — камера этого потока, `None` —
+/// потоков ещё не было.
+#[cfg(not(target_os = "android"))]
+#[derive(Debug, Clone, Copy)]
+struct ContinuedCamera {
+    camera: Option<CameraTag>,
+}
+
 /// Исполнитель источников.
 pub struct SourceExecutor {
     sources: Vec<Box<dyn WhiteSource>>,
@@ -79,6 +87,9 @@ pub struct SourceExecutor {
     /// Последняя заявка, на которую ответ опубликован.
     answered: Option<WhiteRequestId>,
     last_answer: Option<WhiteAnswer>,
+    /// `None` — камеру открыли вместе с потоком.
+    #[cfg(not(target_os = "android"))]
+    continued: Option<ContinuedCamera>,
     counters: SourceCounters,
 }
 
@@ -104,6 +115,8 @@ impl SourceExecutor {
             submitted: None,
             answered: None,
             last_answer: None,
+            #[cfg(not(target_os = "android"))]
+            continued: None,
             counters: SourceCounters::default(),
         };
         // Доска могла помнить показание прошлого исполнителя (пересоздан показ): до первого кадра нового потока
@@ -112,12 +125,42 @@ impl SourceExecutor {
         Ok(executor)
     }
 
+    /// Дальше идёт повтор записанной сцены: потоки первой камеры не новые. Смена камеры внутри сцены — настоящая:
+    /// после неё всё по-прежнему.
+    #[cfg(not(target_os = "android"))]
+    pub fn continue_scene(&mut self) {
+        self.continued = Some(ContinuedCamera { camera: None });
+    }
+
+    /// Начатый поток камеры повторяемой сцены источники считают не новым.
+    #[cfg(not(target_os = "android"))]
+    fn continue_stream_of(&mut self, camera: CameraTag) {
+        let Some(continued) = self.continued else {
+            return;
+        };
+        if continued.camera.is_some_and(|first| first != camera) {
+            self.continued = None;
+            return;
+        }
+        self.continued = Some(ContinuedCamera { camera: Some(camera) });
+        for source in &mut self.sources {
+            source.continue_stream();
+        }
+    }
+
+    /// Заявка, на которую ответ опубликован последним.
+    pub fn answered(&self) -> Option<WhiteRequestId> {
+        self.answered
+    }
+
     /// Новый поток: источники забывают накопленное, действующая заявка подастся заново.
     pub fn begin_stream(&mut self, camera: CameraTag, profile: Option<&DngColorProfile>) {
         let facts = WhiteStreamFacts { camera, profile };
         for source in &mut self.sources {
             source.begin_stream(&facts);
         }
+        #[cfg(not(target_os = "android"))]
+        self.continue_stream_of(camera);
         self.camera = Some(camera);
         self.submitted = None;
         // Показания прежнего потока забыты вместе с источниками: на доске сразу честное «ещё не мерил».

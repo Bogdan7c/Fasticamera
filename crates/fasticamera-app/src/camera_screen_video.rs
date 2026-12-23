@@ -44,6 +44,8 @@ pub struct VideoPortContext {
     /// Тумблер «RAW Scene» (Настройки → Debug): включён — кнопка записи в режиме ВИДЕО снимает сцену, а не видео.
     /// Выбор делается в момент нажатия, поэтому тумблер едет в том же контексте, что и настройки видео.
     pub raw_scene: settings_contract::RawSceneSwitch,
+    /// Тумблер «Reference Frames»: сцена сохраняет кадры-эталоны (FR124). Читается в момент нажатия.
+    pub reference_frames: settings_contract::ReferenceFramesSwitch,
 }
 
 impl Default for VideoPortContext {
@@ -57,6 +59,7 @@ impl Default for VideoPortContext {
             front_mirror: FrontMirror::AsSensor,
             photo_source_frame: video_contract::VideoSourceFrame::MatchesFile,
             raw_scene: settings_contract::RawSceneSwitch::Off,
+            reference_frames: settings_contract::ReferenceFramesSwitch::Off,
         }
     }
 }

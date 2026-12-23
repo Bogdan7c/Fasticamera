@@ -67,6 +67,7 @@ use crate::scene_recording::SceneRecordingWiring;
 use crate::text_input_broker::TextInputBroker;
 use crate::video_recording::{VideoPoolPlan, provision_photo_stream_baseline};
 use crate::white_sources::product_white_sources;
+use render_loop::reference_frames::ReferenceExchange;
 
 pub use assembled::{AssembledApp, RouterThreadLost};
 pub use error::{AssemblyError, ShellInstallFailure};
@@ -154,7 +155,10 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
     let active_warp_slot = denoise_runtime.active_warp_slot.clone();
     // Банк пресетов нужен и сцене: из него считается память шумодава для разгона (рендер получит runtime целиком).
     let denoise_presets = Arc::clone(&denoise_runtime.presets);
+    // Один обмен эталонов на приложение: рендер снимает, служба сцены (или прогон на ПК) называет, что брать.
+    let reference_frames = ReferenceExchange::shared();
     let (render, render_auto_exposure) = start_render(RenderStart {
+        reference_frames: Arc::clone(&reference_frames),
         render_config: config.render(),
         validation: validation.clone(),
         display: display.as_ref(),
@@ -220,6 +224,7 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
             None
         }
     });
+    let scene_recording = scene_recording.map(|wiring| wiring.with_reference_capture(Arc::clone(&reference_frames)));
     let scene_sharing = assemble_scene_sharing_for(config, scene_recording.as_ref(), &flight_recorder);
     // Снимок: настоящая служба, если есть рендер, камера и паспорт телефона; иначе явный запасной фейк.
     let still = assemble_still(
@@ -298,6 +303,8 @@ pub fn assemble_app(launch: AppLaunch<'_>, platform: PlatformParts) -> Result<As
     let router_thread = spawn_router_thread(router)?;
     Ok(AssembledApp::new(
         starter,
+        #[cfg(not(target_os = "android"))]
+        reference_frames,
         still.service,
         router_thread,
         #[cfg(not(target_os = "android"))]

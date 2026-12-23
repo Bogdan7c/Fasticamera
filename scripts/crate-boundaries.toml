@@ -628,7 +628,7 @@ id = "scene-inputs-record-vocabulary-only-in-input-files"
 crate = "scene-inputs"
 pattern = "frame_journal::record"
 allowed_files = [
-  "src/input_view.rs", "src/placement.rs", "src/placement_tests.rs", "src/report.rs",
+  "src/input_view.rs", "src/placement.rs", "src/placement_tests.rs", "src/report.rs", "src/screen_color.rs",
   "tests/journal_scene.rs", "tests/support/journal.rs",
 ]
 reason = "словарь записей журнала открыт только там, где читатель говорит о привязке входа к кадру, причине записи и видах входов (FrameAnchor, InputCause, InputKind и типы тел входов); в остальных файлах crate-а к нему не прикасаются, чтобы типы решений не пробрались незаметно; сессия sim-05 (E92, E141)"
@@ -1342,3 +1342,25 @@ file = "src/time_source.rs"
 kind = "time_source"
 count = 9
 reason = "сам порт часов и ручные часы тестов"
+
+# Кадры-эталоны сцены (FR124, sim-11) — РЕЗУЛЬТАТ телефона, а не вход порта: читать их может только сверка.
+[[source_rules]]
+id = "scene-inputs-no-reference-frames"
+crate = "scene-inputs"
+pattern = "raw_series::reference"
+allowed_files = []
+reason = "кадры-эталоны — результат телефона: читатель входов порта про них не знает, их читает только сверка через raw_series::reference::ReferenceReader; sim-11 (FR124)"
+
+[[source_rules]]
+id = "replay-camera-no-reference-frames"
+crate = "replay-camera"
+pattern = "raw_series::reference"
+allowed_files = []
+reason = "виртуальная камера играет только входы сцены; эталоны телефона порту недоступны, sim-11 (FR124)"
+
+[[source_rules]]
+id = "app-never-reads-reference-frames"
+crate = "fasticamera-app"
+pattern = "ReferenceReader"
+allowed_files = []
+reason = "приложение эталоны только пишет; чтение — отдельный вход для сверки вне порта, sim-11 (FR124)"

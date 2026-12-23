@@ -42,6 +42,7 @@ use super::video_direct_steps::{IspRecording, StepEncoderFinish};
 use super::video_pre_isp::{PreIspEncoder, PreIspFrame, StepVisibility};
 use super::{CameraSession, Content, LOG_TARGET, Prepared, Recorded};
 use crate::path_timing::StepRoute;
+use crate::reference_frames::ReferenceKey;
 use crate::viewfinder::AwbFrameIdentity;
 use frame_journal::record::ActionRecord;
 
@@ -216,6 +217,7 @@ impl CameraSession {
         let role = viewfinder_frame_role(lease.passport());
         if !role.is_shown() {
             // Кадр серии с брекетингом или разовый кадр со вспышкой: не видео (как у видоискателя).
+            self.journal_skipped_frame(lease.passport(), role);
             lease.release_unused();
             match role {
                 ViewfinderFrameRole::Bracket => self.viewfinder.counters_mut().bracket_frames_skipped += 1,
@@ -323,6 +325,9 @@ impl CameraSession {
         now: MonotonicNanos,
         stopwatch: &mut StepStopwatch,
     ) -> Option<StepJournalFacts> {
+        // Темп «как на телефоне»: сначала слоты, чей срок наступил к этому кадру; свой слот — в любом случае.
+        #[cfg(not(target_os = "android"))]
+        self.collect_scheduled_steps(pipelines, lease.passport().sensor_timestamp.as_nanos());
         self.collect_step_slot_if_due(pipelines, slot);
         stopwatch.lap(StepStage::Collect);
         let facing = self.facing_of_camera(&lease.passport().stream.camera);
@@ -481,6 +486,11 @@ impl CameraSession {
             (Screen::Held, _) => Composed::Held,
             (Screen::Live, false) | (Screen::Black, _) => Composed::Black,
         };
+        let key = ReferenceKey {
+            sequence: identity.sequence,
+            sensor_ns: identity.sensor_timestamp_nanos,
+        };
+        self.record_reference_copy(pipelines, slot.resource_slot, command_buffer, key, composed);
         let report = self.commit_transition(pipelines, now, &transition, composed, processed);
         if processed {
             // Выходная картинка цепочки теперь — этот кадр; из неё в файл можно писать, только если его показал экран.
@@ -557,6 +567,7 @@ impl CameraSession {
                 self.viewfinder.video_probe_mut().note_step_submit_failure();
                 lease.release_unused();
                 drop(camera_wait);
+                self.reference.discard_unsubmitted(slot.resource_slot);
                 if let Err(error) = pipelines.note_frame_not_submitted(slot.resource_slot) {
                     tracing::warn!(target: LOG_TARGET, %error, "рендер UI не принял отказ шага");
                 }
@@ -650,6 +661,11 @@ impl CameraSession {
             .map(|armed| armed.steps.finished_awaiting_collect())
             .unwrap_or_default();
         for slot in finished {
+            // Придержанный расписанием слот собирается только перед своим кадром (`collect_scheduled_steps`).
+            #[cfg(not(target_os = "android"))]
+            if self.answers.holds(slot.resource_slot, self.stream_generation) {
+                continue;
+            }
             self.collect_step_slot_if_due(pipelines, slot);
         }
     }
@@ -662,6 +678,7 @@ impl CameraSession {
         let completed = self.tracker.note_slot_acquired(slot.resource_slot);
         self.retire_completed_work(completed);
         self.collect_slot(pipelines, slot.resource_slot, None);
+        self.reference.collect(slot.resource_slot);
         self.note_slot_frame_index(slot.resource_slot, None);
         self.collect_step_encoder_lanes(slot);
     }
@@ -674,6 +691,7 @@ impl CameraSession {
         }
         let completed = self.tracker.note_slot_acquired(slot.resource_slot);
         self.retire_completed_work(completed);
+        self.reference.collect(slot.resource_slot);
         self.collect_step_encoder_lanes(slot);
     }
 
@@ -685,6 +703,7 @@ impl CameraSession {
                 self.note_slot_frame_index(slot.resource_slot, None);
             }
         }
+        self.reference.collect_all();
     }
 
     fn take_step_collect_due(&mut self, slot: StepSlot) -> bool {
@@ -717,7 +736,7 @@ impl CameraSession {
         for evicted in queue.overflowed {
             match self.video_path.encoder_mut() {
                 Some(encoder) => encoder.note_frame_evicted_from_queue(evicted, &mut self.viewfinder),
-                // Без кодера: счёт «вне записи», а в RAW-сцене ещё и названная потеря (см. `scene_overflow`).
+                // Без кодера: счёт «вне записи» и названная в журнале потеря (см. `scene_overflow`).
                 None => self.note_overflow_without_encoder(&evicted),
             }
         }

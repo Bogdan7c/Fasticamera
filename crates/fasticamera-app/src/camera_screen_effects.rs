@@ -210,6 +210,7 @@ impl EffectExecutor {
             self.video_context.settings = settings.video_settings();
             self.video_context.photo_format = settings.photo_format();
             self.video_context.raw_scene = settings.raw_scene_switch();
+            self.video_context.reference_frames = settings.reference_frames_switch();
         }
         camera_screen_video::poll_video_updates(self.video.as_mut(), &self.video_context, &mut self.counters)
     }
@@ -428,6 +429,7 @@ impl EffectExecutor {
                         self.video_context.settings = settings.video_settings();
                         self.video_context.photo_format = settings.photo_format();
                         self.video_context.raw_scene = settings.raw_scene_switch();
+                        self.video_context.reference_frames = settings.reference_frames_switch();
                     }
                     // Номер команды (или отказ постановки) — экрану тем же проходом; исход придёт событием.
                     feedback.push(camera_screen_video::submit_video_intent(

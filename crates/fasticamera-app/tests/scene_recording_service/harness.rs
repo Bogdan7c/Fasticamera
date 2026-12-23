@@ -16,6 +16,7 @@ use fasticamera::scene_recording::{
 use frame_journal::{AppInfo, DeviceInfo};
 use raw_series::SeriesOrigin;
 use raw_series_recorder::{FileFramesStorage, ScenePorts, StopReason};
+use render_loop::reference_frames::ReferenceExchange;
 use settings_contract::{DebugSettings, RawSceneSwitch};
 
 use super::common::{
@@ -88,6 +89,8 @@ pub enum JournalMode {
 
 /// Всё, что окружает службу сцены: камера, подделки платформы, каталог и журнал.
 pub struct ScenePlatformParts {
+    /// Обмен эталонов, который служба сцены открывает на сцену (рендера в стенде нет).
+    pub reference: render_loop::reference_frames::SharedReferenceExchange,
     pub camera: Arc<CameraSide>,
     pub streams: Arc<FakeStreams>,
     /// Память шумодава, которую стенд называет службе для расчёта разгона.
@@ -176,8 +179,10 @@ impl ScenePlatformParts {
                 (journal, Some(owner))
             }
         };
+        let reference = ReferenceExchange::shared();
         let service = SceneRecordingService::new(
             SceneRecordingWiring {
+                reference_capture: Some(Arc::clone(&reference)),
                 config,
                 platform,
                 catalog: catalog.clone(),
@@ -190,6 +195,7 @@ impl ScenePlatformParts {
         );
         let feeder = Feeder::start(Arc::clone(&camera), Duration::from_millis(3));
         let parts = Self {
+            reference,
             camera,
             streams,
             denoise_memory,
@@ -276,6 +282,7 @@ impl Harness {
         self.service.start(&SceneStartRequest {
             origin: SeriesOrigin::Shutter,
             second_camera: SecondCamera::Skip,
+            reference_frames: raw_series_recorder::ReferenceTrackRequest::Off,
         })
     }
 

@@ -139,12 +139,13 @@ stage_apk() {
     check_phone_composition
 }
 
-# В сборке телефона нет пошагового режима (sim-10). Эталон «метки вообще находятся» — тестовый бинарь shell-contract:
-# в нём turns есть всегда, а собирается он здесь же, в корневом target/, и не зависит от параллельной стадии desktop.
+# В сборке телефона нет пошагового режима (sim-10) и темпа по записи (sim-11). Эталон «метки вообще находятся» —
+# тестовый бинарь настольной сборки: в нём есть и turns, и код рендера только для ПК, а собирается он здесь же, в
+# корневом target/, и не зависит от параллельной стадии desktop.
 # Библиотеки из target/ несут символы, APK — то, что реально уедет на телефон (там только строки).
 check_phone_composition() {
     local reference artifact
-    reference="$(cargo test -p shell-contract --lib --no-run --locked --message-format=json |
+    reference="$(cargo test -p desktop-platform --test desktop_app --no-run --locked --message-format=json |
         python3 -c 'import json, sys
 for line in sys.stdin:
     message = json.loads(line)

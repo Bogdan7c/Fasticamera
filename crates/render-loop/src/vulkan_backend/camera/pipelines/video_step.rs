@@ -62,6 +62,14 @@ impl CameraPipelines {
     }
 
     /// Подключение кодера к взведённой цепочке: ориентация нового файла — у текущей камеры.
+    /// Картинка видеоцепочки с кадром `sequence` — источник кадра-эталона; `None` — в ней не он.
+    pub(in crate::vulkan_backend::camera) fn chain_picture_of(
+        &self,
+        sequence: u64,
+    ) -> Option<&gpu_vulkan::storage_image::StorageImage> {
+        self.video_chain.output_picture_of(sequence)
+    }
+
     pub(in crate::vulkan_backend::camera) fn relatch_video_file_orientation(&mut self) {
         self.video_chain.relatch_file_orientation();
     }

@@ -184,6 +184,22 @@ fn a_file_opened_long_after_the_stream_started_gets_one_repeat_with_the_values_o
     assert_eq!(second_records[0]["changed"], serde_json::json!([]));
     assert_eq!(values_of(second_records[0]), values_of(first_records[1]));
 
+    // Цвет экрана (вход порта, sim-11) называет КАЖДЫЙ файл на своём первом обработанном кадре; это запись основы.
+    for (file, first_frame) in [(&first_file, WARMUP), (&second_file, WARMUP + 3 * IN_FILE)] {
+        let colors: Vec<(u64, &str, &str)> = file
+            .of_kind("screen_color")
+            .iter()
+            .map(|record| {
+                (
+                    record["seq"].as_u64().expect("seq"),
+                    record["cause"].as_str().expect("cause"),
+                    record["color_space"].as_str().expect("color_space"),
+                )
+            })
+            .collect();
+        assert_eq!(colors, vec![(first_frame as u64, "journal_file_start", "srgb")]);
+    }
+
     // Повторы журнал-наблюдатель: пересчётов ровно два (первый кадр потока и смена основы тона), повторы не прибавили.
     assert_eq!(params_resolved, 2);
     assert_eq!(first_file.records_lost + second_file.records_lost, 0);

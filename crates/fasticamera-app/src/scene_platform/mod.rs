@@ -41,4 +41,6 @@ pub use settings_snapshot::{effective_settings_snapshot_text, settings_snapshot_
 pub use shared_gyro::{SceneGyroSource, SharedGyroSource};
 pub use stream_control::{SceneStreamControl, SceneStreamSettings};
 pub use stream_port::{EnsureOutcome, RawSceneStreamPort, ReconcileOutcome};
-pub use versions::{VERSIONS_DOCUMENT_FORMAT, profile_schema_of, versions_document, versions_source};
+pub use versions::{
+    AlgorithmVersions, VERSIONS_DOCUMENT_FORMAT, profile_schema_of, versions_document, versions_source,
+};

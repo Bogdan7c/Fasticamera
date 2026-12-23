@@ -479,7 +479,9 @@ impl CameraSession {
         outcome
     }
 
-    /// Кадр камеры не дошёл до выхода цепочки (параметры, геометрия, импорт): в записи — пропуск `RenderNotLive`.
+    /// Кадр камеры не дошёл до выхода цепочки (параметры, геометрия, импорт): в записи — пропуск `RenderNotLive` у
+    /// видеопробы. Журнал называет такую потерю всегда («время железа»): порту важно, что кадр не обработан, идёт запись
+    /// или нет.
     pub(super) fn note_video_frame_not_live(&mut self, passport: &RawFramePassport) {
         if self.video_path.is_recording() {
             self.viewfinder.video_probe_mut().note_drop(
@@ -487,12 +489,12 @@ impl CameraSession {
                 Some(passport.sensor_timestamp.as_nanos()),
                 Some(passport.sequence.0),
             );
-            self.viewfinder.journal().frame_lost(
-                FrameLoss::new(FrameLostReason::RenderNotLive)
-                    .with_seq(passport.sequence.0)
-                    .with_sensor_ns(passport.sensor_timestamp.as_nanos()),
-            );
         }
+        self.viewfinder.journal().frame_lost(
+            FrameLoss::new(FrameLostReason::RenderNotLive)
+                .with_seq(passport.sequence.0)
+                .with_sensor_ns(passport.sensor_timestamp.as_nanos()),
+        );
     }
 
     /// Уход потока, замеченный шагом видео, ждёт ближайшего тика показа (там начинается удержание).
@@ -553,7 +555,13 @@ impl CameraSession {
         pipelines.set_external_gyro_ring(None);
         if steps_idle {
             self.collect_all_steps_after_idle(pipelines, &mut armed);
+        } else {
+            self.reference.leak_in_flight();
         }
+        // Картинок эталонам больше не будет — их буферы не висят в памяти до следующего взвода.
+        self.reference.release_pool();
+        // Шагов больше не будет: ждущим ответам получателя в видеопути нет («время железа»).
+        self.answers.forget_waiting();
         // Шаги и показ могли ещё читать выход цепочки: уничтожать её можно только на простое GPU.
         if steps_idle && self.release_everything_after_gpu_idle(display) {
             pipelines.deactivate_video_chain();

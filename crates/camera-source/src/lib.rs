@@ -26,10 +26,11 @@ pub use frame_memory::{FrameBuffer, FrameMemory, FrameMemoryError, FrameMemoryLa
 pub use notice::{Notice, NoticeBoard, NoticeKey, NoticeKind};
 pub use source::{
     CameraSource, SourceDescription, SourceDevice, SourceEvent, SourceEventListener, SourceFrames, SourceServices,
-    SourceSettings,
+    SourceSettings, StreamHistory,
 };
 pub use stepping::{
-    MaterialFrame, MaterialSegment, NothingDue, OrderOutcome, SteppedFeed, TakeControlError, UpcomingFrame,
+    MaterialFrame, MaterialSegment, NothingDue, OrderOutcome, PhoneTempoError, PhoneTempoRelease, SteppedFeed,
+    TakeControlError, UpcomingFrame,
 };
 pub use transport::{
     EndOfMaterial, InvalidSpeed, PaceOutOfRange, PlaybackPace, PlaybackState, PlaybackStatus, PlaybackTransport,

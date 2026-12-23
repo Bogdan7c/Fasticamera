@@ -39,6 +39,8 @@ pub enum ToggleTarget {
     DebugWarpGrid,
     /// Тумблер «RAW Scene»: кнопка записи в режиме ВИДЕО снимает сцену вместо видео.
     DebugRawScene,
+    /// Тумблер «Reference Frames»: RAW-сцена сохраняет кадры-эталоны.
+    DebugReferenceFrames,
     /// Тумблер «Pause Preview»: пока сцены раздаются, камера на паузе (FR106).
     DebugPausePreview,
 }
@@ -49,7 +51,8 @@ impl ToggleTarget {
         use settings_contract::{
             AutoLowLightFpsSetting, DenoiseLayerToggle, FlightRecorderSwitch, FrontMirror, Haptics,
             ImageAlignmentSetting, LayerSwitch, LockCameraSetting, MotionShutterCapSetting, PausePreviewSwitch,
-            Preserve, RawSceneSwitch, VideoQuickChoice, VideoRecordSoundSetting, WarpGridSetting,
+            Preserve, RawSceneSwitch, ReferenceFramesSwitch, VideoQuickChoice, VideoRecordSoundSetting,
+            WarpGridSetting,
         };
         use video_contract::{AudioLimiterToggle, ViewAssistMode};
 
@@ -131,6 +134,11 @@ impl ToggleTarget {
             ToggleTarget::DebugRawScene => {
                 SettingChange::DebugRawScene(if on { RawSceneSwitch::On } else { RawSceneSwitch::Off })
             }
+            ToggleTarget::DebugReferenceFrames => SettingChange::DebugReferenceFrames(if on {
+                ReferenceFramesSwitch::On
+            } else {
+                ReferenceFramesSwitch::Off
+            }),
             ToggleTarget::DebugPausePreview => SettingChange::DebugPausePreview(if on {
                 PausePreviewSwitch::On
             } else {

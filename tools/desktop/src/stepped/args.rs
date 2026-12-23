@@ -21,6 +21,36 @@ pub enum VideoRecord {
     AsInScene,
 }
 
+/// Что разыгрывать из темпа телефона (E51). Не путать с темпом самого прогона ([`PlayArgs::pace`]): тот на
+/// результат не влияет, этот — меняет его.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneTempo {
+    /// Ничего («ровно»): очередь ничего не теряет, ответ видеокарты учитывается, как только готов.
+    Even,
+    /// «Как на телефоне»: из очереди теряются те же кадры, ответы видеокарты опаздывают на те же кадры. Нужна
+    /// сцена с записями «время железа».
+    Phone,
+}
+
+impl PhoneTempo {
+    /// Имя значения в командной строке и в отпечатке прогона.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Even => "even",
+            Self::Phone => "phone",
+        }
+    }
+}
+
+/// Снимать ли готовые кадры прогона на метках эталонов телефона (FR124).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceFrames {
+    /// Не снимать.
+    Off,
+    /// Те же кадры сцены, что сохранил телефон; в сцене эталонов нет — не снимается ничего.
+    LikeScene,
+}
+
 /// Какие записанные действия человека повторять.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordedActions {
@@ -76,8 +106,10 @@ pub struct PlayArgs {
     pub record: VideoRecord,
     /// Отрезок.
     pub segment: MaterialSegment,
-    /// Темп.
+    /// Темп прогона: на результат не влияет.
     pub pace: StepPace,
+    /// Темп телефона: потери очереди и опоздание ответов.
+    pub tempo: PhoneTempo,
     /// Настройки поверх записанных.
     pub overrides: Vec<SettingOverride>,
     /// Действия человека.
@@ -86,6 +118,15 @@ pub struct PlayArgs {
     pub layers: LayerSet,
     /// Задержка чтения кадров: помеха, на результат влиять не должна.
     pub read_delay: Duration,
+    /// Готовые кадры на метках эталонов телефона.
+    pub reference_frames: ReferenceFrames,
+}
+
+impl PlayArgs {
+    /// Есть ли в таком прогоне картинка, из которой снимают эталоны: видео без записи всего прогона.
+    pub fn can_take_reference_frames(&self) -> bool {
+        self.mode == RunMode::Video && self.record == VideoRecord::AsInScene
+    }
 }
 
 /// Проверка повторяемости.
@@ -126,11 +167,13 @@ pub fn parse_play(args: &[String], defaults: &RepoDefaults) -> Result<PlayArgs, 
         record: VideoRecord::WholeRun,
         segment: MaterialSegment::Whole,
         pace: StepPace::Unlimited,
+        tempo: PhoneTempo::Even,
         overrides: Vec::new(),
         actions: RecordedActions::All,
         // Прогон снимают, чтобы разбирать решения: по умолчанию пишется всё.
         layers: LayerSet::all(),
         read_delay: Duration::ZERO,
+        reference_frames: ReferenceFrames::Off,
     };
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
@@ -184,6 +227,13 @@ pub fn parse_play(args: &[String], defaults: &RepoDefaults) -> Result<PlayArgs, 
                 play.segment = parse_times(value).ok_or_else(|| bad("секунды от начала сцены ОТ..ДО"))?;
             }
             "--pace" => play.pace = parse_step_pace(value).ok_or_else(|| bad("max, life или число больше нуля"))?,
+            "--tempo" => {
+                play.tempo = match value.as_str() {
+                    "even" => PhoneTempo::Even,
+                    "phone" => PhoneTempo::Phone,
+                    _ => return Err(bad("even или phone")),
+                }
+            }
             "--set" => play
                 .overrides
                 .push(parse_override(value).ok_or_else(|| bad("ПУТЬ=ЗНАЧЕНИЕ_JSON"))?),
@@ -195,6 +245,13 @@ pub fn parse_play(args: &[String], defaults: &RepoDefaults) -> Result<PlayArgs, 
                 play.layers =
                     parse_layers(value).ok_or_else(|| bad("all, none или известные слои журнала через запятую"))?;
             }
+            "--reference-frames" => {
+                play.reference_frames = match value.as_str() {
+                    "off" => ReferenceFrames::Off,
+                    "like-scene" => ReferenceFrames::LikeScene,
+                    _ => return Err(bad("off или like-scene")),
+                }
+            }
             "--read-delay" => {
                 play.read_delay = value
                     .parse()
@@ -205,11 +262,21 @@ pub fn parse_play(args: &[String], defaults: &RepoDefaults) -> Result<PlayArgs, 
         }
     }
     play.selection = selection.ok_or(CliError::NoScene)?;
+    // Эталон берётся из картинки видеоцепочки без записи, как во время сцены на телефоне: пишущий прогон ведёт
+    // кадр прямо в кодер, и снимать было бы нечего.
+    if play.reference_frames == ReferenceFrames::LikeScene && !play.can_take_reference_frames() {
+        return Err(CliError::FlagNotApplicable {
+            flag: "--reference-frames".to_owned(),
+            context: "такому прогону: эталоны снимаются в видео без записи всего прогона (--mode video --record scene)",
+        });
+    }
     Ok(play)
 }
 
 /// Флаги `play`; у каждого есть значение.
-const PLAY_FLAGS: [&str; 15] = [
+const PLAY_FLAGS: [&str; 17] = [
+    "--tempo",
+    "--reference-frames",
     "--scene",
     "--device",
     "--scenes-root",

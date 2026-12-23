@@ -4,17 +4,19 @@
 
 use frame_journal::input_reader::JournalInput;
 use frame_journal::record::{
-    ActionRecord, AnchoredAction, BaseRecord, BatteryCurrentRecord, CameraFacing, CameraFrameInput, ChargingState,
-    CurrentSignConvention, EventRecord, ExposureBiasInput, ExposureTrackingPauseInput, ExposureTrackingPauseRecord,
-    FollowPause, FrameAnchor, InputAction, InputCause, InputContext, InputKind, LensIntentGesture, LensIntentInput,
-    LensStandbyDemand, LockState, LookRecipeInput, LookRecipeRecord, ManualExposureInput, ManualValue, MetaState,
-    MeteringPointInput, NoFields, PowerSampleRecord, PowerSource, RawJsonPayload, RecordBoundary, SensorConsumer,
-    SensorDeliveryRecord, SensorWindow, SettingChangeEntry, SettingChangeInput, SettingsChangeInput,
-    SettingsChangeRecord, SettingsStateInput, SettingsStateRecord, StaticLabel, ThermalChangedInput, ThermalLevel,
-    TorchInput, TorchModeRecord, TransitionKind, WhiteAdjustInput, WhiteAxis, WhiteFollowInput, WhiteFollowPauseInput,
-    WhiteHeldInput, WhiteManualInput, WhiteTakeInput,
+    ActionRecord, AnchoredAction, AnswersTakenRecord, BaseRecord, BatteryCurrentRecord, CameraFacing, CameraFrameInput,
+    ChargingState, CurrentSignConvention, EventRecord, ExposureBiasInput, ExposureTrackingPauseInput,
+    ExposureTrackingPauseRecord, FollowPause, FrameAnchor, InputAction, InputCause, InputContext, InputKind,
+    LensIntentGesture, LensIntentInput, LensStandbyDemand, LockState, LookRecipeInput, LookRecipeRecord,
+    ManualExposureInput, ManualValue, MetaState, MeteringPointInput, NoFields, PowerSampleRecord, PowerSource,
+    RawJsonPayload, RecordBoundary, SensorConsumer, SensorDeliveryRecord, SensorWindow, SettingChangeEntry,
+    SettingChangeInput, SettingsChangeInput, SettingsChangeRecord, SettingsStateInput, SettingsStateRecord,
+    StaticLabel, ThermalChangedInput, ThermalLevel, TorchInput, TorchModeRecord, TransitionKind, WhiteAdjustInput,
+    WhiteAxis, WhiteExchangeRecord, WhiteFollowInput, WhiteFollowPauseInput, WhiteHeldInput, WhiteManualInput,
+    WhiteTakeInput,
 };
-use frame_journal::record::{CameraFrameRecord, NormalizedRect};
+use frame_journal::record::{CameraFrameRecord, FrameKey, FrameLostReason, NormalizedRect, QueueOverflowInput};
+use frame_journal::record::{ScreenColorInput, ScreenColorRecord, ScreenColorSpace};
 use serde_json::json;
 
 /// Привязка к кадру, которой помечены примеры действий с привязкой.
@@ -278,6 +280,10 @@ pub fn action_example(kind: InputKind) -> Option<ActionExample> {
         | InputKind::BatteryCurrent
         | InputKind::ThermalChanged
         | InputKind::SensorDelivery
+        | InputKind::AnswersTaken
+        | InputKind::WhiteExchange
+        | InputKind::QueueOverflow
+        | InputKind::ScreenColor
         | InputKind::SettingsChange
         | InputKind::SettingsState
         | InputKind::LookRecipe => return None,
@@ -363,6 +369,64 @@ pub fn input_example(kind: InputKind) -> (BaseRecord, JournalInput) {
                 JournalInput::SensorDelivery(delivery),
             )
         }
+        InputKind::AnswersTaken => {
+            let answers = AnswersTakenRecord {
+                source: FrameKey {
+                    seq: 41,
+                    sensor_ns: 1_000,
+                },
+                taken_on: FrameKey {
+                    seq: 42,
+                    sensor_ns: 2_000,
+                },
+            };
+            (BaseRecord::AnswersTaken(answers), JournalInput::AnswersTaken(answers))
+        }
+        InputKind::WhiteExchange => {
+            let exchange = WhiteExchangeRecord {
+                answered_on: FrameKey {
+                    seq: 45,
+                    sensor_ns: 5_000,
+                },
+                seen_on: FrameKey {
+                    seq: 46,
+                    sensor_ns: 6_000,
+                },
+            };
+            (
+                BaseRecord::WhiteExchange(exchange),
+                JournalInput::WhiteExchange(exchange),
+            )
+        }
+        InputKind::ScreenColor => (
+            BaseRecord::ScreenColor(ScreenColorRecord {
+                seq: 44,
+                sensor_ns: 4_000,
+                color_space: ScreenColorSpace::DisplayP3,
+                cause: InputCause::Command,
+            }),
+            JournalInput::ScreenColor(ScreenColorInput {
+                seq: 44,
+                sensor_ns: 4_000,
+                color_space: "display_p3".to_owned(),
+                cause: InputCause::Command,
+            }),
+        ),
+        InputKind::QueueOverflow => (
+            BaseRecord::Event(EventRecord::FrameLost {
+                reason: FrameLostReason::QueueOverflow,
+                seq: Some(43),
+                sensor_ns: Some(3_000),
+                pts_ns: None,
+                lost_frames: None,
+                frame_number: None,
+                place: None,
+            }),
+            JournalInput::QueueOverflow(QueueOverflowInput {
+                seq: Some(43),
+                sensor_ns: Some(3_000),
+            }),
+        ),
         InputKind::SettingsChange => (
             BaseRecord::SettingsChange(Box::new(SettingsChangeRecord {
                 changes: vec![

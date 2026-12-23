@@ -86,6 +86,12 @@ impl SettingsSnapshot {
         self
     }
 
+    /// Добавляет дробный параметр (порог алгоритма). Не число (NaN, бесконечность) JSON запишет как `null`.
+    pub fn with_real(mut self, name: &str, value: f64) -> Self {
+        self.0.insert(name.to_owned(), Value::from(value));
+        self
+    }
+
     /// Добавляет настройку-переключатель.
     pub fn with_flag(mut self, name: &str, value: bool) -> Self {
         self.0.insert(name.to_owned(), Value::from(value));

@@ -126,7 +126,17 @@ impl PresetLibrary {
             LookIntent::OverwritePreset(preset) => self.overwrite_preset(PresetId::User(preset)),
             LookIntent::DeletePreset(preset) => self.delete_preset(PresetId::User(preset)),
             LookIntent::DiscardEdits => self.discard_edits(),
+            // «Только на прогон» обеспечивает владелец файла (служба вида); для библиотеки это правка всего рецепта.
+            LookIntent::ShowForThisRun(recipe) => self.set_recipe(recipe),
         }
+    }
+
+    /// «Вид = этот рецепт» (основа и ручки разом) поверх активного пресета. Совпало с рецептом пресета → `Clean`.
+    pub fn set_recipe(&mut self, recipe: LookRecipe) -> Result<LibraryChange, PresetError> {
+        self.transaction(|library| {
+            library.set_edited_recipe(recipe);
+            Ok(())
+        })
     }
 
     /// «Ручки = эти значения»: правки поверх активного пресета, основа остаётся текущей.

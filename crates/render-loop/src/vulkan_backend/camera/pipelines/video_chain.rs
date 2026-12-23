@@ -42,6 +42,7 @@ use denoise_vulkan::{CarriedFrames, GridChangePolicy};
 
 mod horizon_ledger;
 pub(in crate::vulkan_backend::camera) mod pictures;
+mod reference_picture;
 pub(in crate::vulkan_backend::camera) mod tail_summary;
 
 /// Порог короткой стороны (пиксели) для распознавания `4K`-цели (3840×2160).

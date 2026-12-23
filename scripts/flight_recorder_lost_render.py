@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from flight_recorder_discard import render_discard_lost_line
+from flight_recorder_discard import place_text, render_discard_lost_line
+from flight_recorder_pace import render_skipped_lost_line
 from flight_recorder_speed_frames import METRIC_LABELS, format_ms
 
 STAGE_PREFIXES = ("cpu_", "gpu_")
@@ -152,15 +153,21 @@ def _audio_line(audio: dict) -> str:
 
 def render_lost_text(report: dict) -> str:
     lines = [f"Потерянных кадров: {report['lost_total']}"]
+    outside = report["outside_recording"]
+    if outside["total"]:
+        reasons = ", ".join(f"{reason}={count}" for reason, count in outside["by_reason"].items())
+        lines.append(f"Вне записи видео (в файле их и не должно быть): {outside['total']} ({reasons})")
     lines.extend(render_discard_lost_line(report["frame_discarded"]))
+    lines.extend(render_skipped_lost_line(report["frame_skipped"]))
     lines.extend(f"ВАЖНО: {note}" for note in report["notes"])
     period_ns = report["period_ns"]
     for position, item in enumerate(report["items"], start=1):
         lost = item["lost"]
         journal_s = item["journal_s"]
         lines.append("")
+        place = "" if lost["overflow_place"] is None else f", место: {place_text(lost['overflow_place'])}"
         lines.append(
-            f"[{position}/{report['lost_total']}] {lost['name']} ({', '.join(lost['reasons'])}); "
+            f"[{position}/{report['lost_total']}] {lost['name']} ({', '.join(lost['reasons'])}{place}); "
             f"j{'?' if journal_s is None else f'{journal_s:+.3f}'}с; в файле: {'да' if item['in_file'] else 'нет'}"
         )
         if not item["rows"]:

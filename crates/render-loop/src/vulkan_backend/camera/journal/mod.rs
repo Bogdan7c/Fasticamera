@@ -27,9 +27,11 @@ pub(in crate::vulkan_backend::camera) mod encoder;
 mod exposure;
 mod front_levels;
 pub(in crate::vulkan_backend::camera) mod loss;
+pub(in crate::vulkan_backend::camera) mod pace;
 pub(in crate::vulkan_backend::camera) mod processing;
 mod processing_repeat;
 pub(in crate::vulkan_backend) mod screen;
+mod screen_color;
 pub(in crate::vulkan_backend::camera) mod sensor_delivery;
 pub(in crate::vulkan_backend::camera) mod speed;
 pub(in crate::vulkan_backend::camera) mod stabilization;
@@ -54,6 +56,8 @@ pub(in crate::vulkan_backend) struct RenderJournal {
     /// Для какого файла журнала и после какого включения слоя записано полное состояние обработки (повтор состояния,
     /// FR36; см. `processing_repeat`).
     processing_params_repeat: processing_repeat::ProcessingParamsRepeat,
+    /// Какое пространство экрана уже названо и для какого файла (см. `screen_color`).
+    screen_color: screen_color::ScreenColorMemory,
     /// Последний отданный коэффициент зума (отдаётся только при изменении).
     last_zoom_ratio: Option<f32>,
     /// Какие стадии уже записали событие «сводка шейдера недоступна» в этом взводе (раз за взвод, см. `summary`).
@@ -102,10 +106,13 @@ mod tests {
     use crate::path_timing::{StepGpuSample, StepRoute, ThroughChainReason};
     use crate::viewfinder::AwbFrameIdentity;
     use crate::vulkan_backend::camera::look_ahead::QueuedFrameKey;
+    use crate::vulkan_backend::camera::pipelines::motion_bridge::AlignOutcome;
     use crate::vulkan_backend::camera::video_path::look_ahead_discard::DiscardedLookAheadFrame;
     use crate::vulkan_backend::camera::video_path::step_ring::StepSlot;
     use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
-    use frame_journal::record::FrameDiscardCause;
+    use frame_journal::LayerSet;
+    use frame_journal::record::{AlignmentFate, FrameDiscardCause};
+    use motion_vulkan::{InlineAlignDiagnostics, InlineAlignModel, InlineAlignStatus, InlineModelFTest};
 
     fn identity(sequence: u64) -> AwbFrameIdentity {
         AwbFrameIdentity {
@@ -122,6 +129,102 @@ mod tests {
             encoder_compose: Some(Duration::from_micros(50)),
             step_total: Duration::from_micros(400),
         }
+    }
+
+    #[test]
+    fn the_align_record_carries_the_solvers_f_test_and_writes_null_when_there_was_none() {
+        let layers = LayerSet::from_names(["denoise"]).expect("имя слоя");
+        let probe = JournalProbe::recording_with_layers("journal-align-f-test", layers, 4);
+        let mut journal = super::RenderJournal::new(probe.sink());
+        let judged = Some(InlineModelFTest {
+            f_ratio: 12.5,
+            rss_perspective_px2: 0.75,
+        });
+        for (sequence, resource_slot, model, model_f_test) in [
+            (61, 0, InlineAlignModel::Perspective, judged),
+            (62, 1, InlineAlignModel::Translation, None),
+        ] {
+            let verdict = InlineAlignDiagnostics {
+                status: InlineAlignStatus::AppliedImageFit,
+                model,
+                usable_tiles: 24,
+                inlier_tiles: 22,
+                attempted_tiles: 24,
+                required_inliers: 12,
+                residual_px: 0.25,
+                expected_error_px: 0.125,
+                model_f_test,
+                frame_to_anchor: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                did_soft_rebase: false,
+                did_promote_kf: false,
+            };
+            let slot = StepSlot {
+                index: resource_slot,
+                resource_slot,
+            };
+            let timing = StepTiming {
+                wait: Duration::ZERO,
+                cpu: Duration::ZERO,
+            };
+            journal.note_step(
+                StepJournalFacts::submitted(identity(sequence), slot, StepRoute::Direct, true),
+                timing,
+            );
+            let outcome = AlignOutcome { verdict, tiles: None };
+            journal.note_denoise_align_collected(resource_slot, Some(outcome), AlignmentFate::Accepted);
+        }
+        let file = probe.finish();
+
+        let lines = file.of_kind("denoise_align");
+        let numbers: Vec<_> = lines
+            .iter()
+            .map(|line| (line["model_f_ratio"].clone(), line["model_rss_perspective"].clone()))
+            .collect();
+        assert_eq!(numbers, [(12.5.into(), 0.75.into()), (().into(), ().into())]);
+    }
+
+    #[test]
+    fn the_gpu_reset_event_is_journaled_only_when_the_reset_really_happened() {
+        let probe = JournalProbe::recording("journal-align-fate");
+        let mut journal = super::RenderJournal::new(probe.sink());
+        // Решатель оба раза просит сброс; выполнен он только там, где опора под вердиктом ещё стояла.
+        let verdict = InlineAlignDiagnostics {
+            status: InlineAlignStatus::FallbackReset,
+            model: InlineAlignModel::None,
+            usable_tiles: 40,
+            inlier_tiles: 3,
+            attempted_tiles: 48,
+            required_inliers: 12,
+            residual_px: 0.0,
+            expected_error_px: 0.0,
+            model_f_test: None,
+            frame_to_anchor: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            did_soft_rebase: false,
+            did_promote_kf: false,
+        };
+        for (sequence, resource_slot, fate) in [(51, 0, AlignmentFate::Stale), (52, 1, AlignmentFate::AnchorReset)] {
+            let slot = StepSlot {
+                index: resource_slot,
+                resource_slot,
+            };
+            let timing = StepTiming {
+                wait: Duration::ZERO,
+                cpu: Duration::ZERO,
+            };
+            journal.note_step(
+                StepJournalFacts::submitted(identity(sequence), slot, StepRoute::Direct, true),
+                timing,
+            );
+            journal.note_denoise_align_collected(resource_slot, Some(AlignOutcome { verdict, tiles: None }), fate);
+        }
+        let file = probe.finish();
+
+        let resets: Vec<u64> = file
+            .events("denoise_gpu_reset")
+            .iter()
+            .filter_map(|event| event["seq"].as_u64())
+            .collect();
+        assert_eq!(resets, [52]);
     }
 
     #[test]

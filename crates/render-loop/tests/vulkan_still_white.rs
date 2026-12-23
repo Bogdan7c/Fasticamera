@@ -50,6 +50,7 @@ fn secured_neutral(new_white: Option<f64>) -> Option<[f64; 3]> {
             },
             transition: WhiteTransition::Immediate,
             request: None,
+            from_answer: None,
         });
     }
     bench.frames(8);

@@ -17,7 +17,9 @@ use camera_motion::{
     CameraMotionEntry, FrameMotion, ImageCheck, MOTION_PROFILE_SCHEMA, MotionProvenance, OpticalStabilization,
     ProfileFacing,
 };
+use frame_journal::record::AlignmentFate;
 use isp_vulkan::viewfinder::PreviewResolutionPolicy;
+use motion_vulkan::{InlineAlignDiagnostics, InlineAlignModel, InlineAlignStatus};
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::GravitySubscription;
 use shell_contract::motion::{AngularVelocity, GyroSample, MotionRing, OrientationSubscription, SensorSourceError};
@@ -517,11 +519,12 @@ fn sliding_keyframe_promotion_resets_gyro_base_keeps_anchor_gen_and_filters_stal
         mapping: (1.0, 1.0, 0.0, 0.0),
         anchor_origin_cells: [0, 0],
     };
-    if stale_meta.anchor_generation == bridge.anchor_generation
-        && stale_meta.keyframe_generation == bridge.keyframe_generation
-    {
-        bridge.apply_confirmed_gpu_fit(&stale_meta, [[1.0, 0.0, 99.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-    }
+    let mut late = solver_verdict(InlineAlignStatus::AppliedImageFit);
+    late.frame_to_anchor = [[1.0, 0.0, 99.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    assert_eq!(
+        bridge.apply_verdict(Some(late), Some(stale_meta), &[0_u64; 0]),
+        AlignmentFate::StaleKeyframe
+    );
     assert_eq!(
         bridge.confirmed_base.as_ref().unwrap().to_anchor,
         TargetToReference::IDENTITY
@@ -534,6 +537,74 @@ fn sliding_keyframe_promotion_resets_gyro_base_keeps_anchor_gen_and_filters_stal
         reason: camera_contract::frame_passport::MissingCaptureMeta::PairingTimedOut,
     };
     assert_eq!(sliding::exposure_product_of(&missing), 0.0);
+}
+
+/// Вердикт решателя с заданным статусом; числа — правдоподобные, на решение моста влияет только статус.
+fn solver_verdict(status: InlineAlignStatus) -> InlineAlignDiagnostics {
+    InlineAlignDiagnostics {
+        status,
+        model: InlineAlignModel::None,
+        usable_tiles: 40,
+        inlier_tiles: 3,
+        attempted_tiles: 48,
+        required_inliers: 12,
+        residual_px: 0.0,
+        expected_error_px: 0.0,
+        model_f_test: None,
+        frame_to_anchor: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        did_soft_rebase: false,
+        did_promote_kf: false,
+    }
+}
+
+#[test]
+fn a_verdict_for_a_dropped_anchor_is_named_stale_and_resets_nothing() {
+    let Some(context) = super::super::screen_tests::context_or_skip() else {
+        return;
+    };
+    let mut bridge = MotionBridge::new(&context, 3, Some(test_motion_profile()), None);
+    let stream = test_stream_passport();
+    let meta_of = |bridge: &MotionBridge| SlotAlignMeta {
+        anchor_generation: bridge.anchor_generation,
+        keyframe_generation: bridge.keyframe_generation,
+        stamp: frame_stamp_of(&test_passport(&stream, 1, 1_000_000_000), StreamGeneration(1)).unwrap(),
+        mapping: (1.0, 1.0, 0.0, 0.0),
+        anchor_origin_cells: [0, 0],
+    };
+    let judged_before_the_drop = meta_of(&bridge);
+    bridge.invalidate_anchor();
+    let generation = bridge.anchor_generation;
+    let reset = solver_verdict(InlineAlignStatus::FallbackReset);
+
+    // Опора под вердиктом снята: сброс, который он просит, уже не выполняется — ни с данными слота, ни без них.
+    assert_eq!(
+        bridge.apply_verdict(Some(reset), Some(judged_before_the_drop), &[0_u64; 0]),
+        AlignmentFate::Stale
+    );
+    assert_eq!(
+        bridge.apply_verdict(Some(reset), None, &[0_u64; 0]),
+        AlignmentFate::Stale
+    );
+    assert_eq!(
+        bridge.anchor_generation, generation,
+        "устаревший вердикт опору не трогает"
+    );
+
+    assert_eq!(bridge.apply_verdict(None, None, &[0_u64; 0]), AlignmentFate::Absent);
+    let current = meta_of(&bridge);
+    assert_eq!(
+        bridge.apply_verdict(
+            Some(solver_verdict(InlineAlignStatus::FallbackGyro)),
+            Some(current.clone()),
+            &[0_u64; 0]
+        ),
+        AlignmentFate::GyroOnly
+    );
+    assert_eq!(
+        bridge.apply_verdict(Some(reset), Some(current), &[0_u64; 0]),
+        AlignmentFate::AnchorReset
+    );
+    assert_eq!(bridge.anchor_generation, generation + 1, "сброс выполнен: опора снята");
 }
 
 fn ts_after(base: i64, k: i64, step: i64) -> i64 {

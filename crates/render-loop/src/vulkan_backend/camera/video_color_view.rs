@@ -14,6 +14,7 @@ use gpu_vulkan::video_encoder_target::VideoEncoderColorMode;
 use isp_model::image::DisplayGamut;
 use isp_model::output::OutputProfile;
 
+use crate::reference_frames::{ReferenceColor, ReferenceGamut, ReferenceTransfer};
 use crate::viewfinder::{VideoAssistantOverlayConfig, VideoProbeColorMode, VideoViewAssistMode};
 
 /// Режим swapchain видеокодера для выбранного цветового профиля записи.
@@ -39,6 +40,29 @@ pub(in crate::vulkan_backend::camera) fn output_profile_for_video_mode(
         Some(VideoProbeColorMode::LogAcescct10) => OutputProfile::log_acescct_ap1(),
         Some(VideoProbeColorMode::Sdr8) | None => OutputProfile::sdr(display_gamut),
     }
+}
+
+/// Цвет, в котором закодирована картинка цепочки режима `color_mode`: пара к [`output_profile_for_video_mode`],
+/// записывается рядом с кадром-эталоном.
+pub(in crate::vulkan_backend::camera) fn reference_color_for_video_mode(
+    color_mode: VideoProbeColorMode,
+    display_gamut: DisplayGamut,
+) -> ReferenceColor {
+    let (gamut, transfer) = match color_mode {
+        VideoProbeColorMode::Hlg10 => (ReferenceGamut::Bt2020, ReferenceTransfer::Hlg),
+        VideoProbeColorMode::Pq10 { .. } => (ReferenceGamut::Bt2020, ReferenceTransfer::Pq),
+        VideoProbeColorMode::LogAcescct10 => (ReferenceGamut::AcesAp1, ReferenceTransfer::LogAcescct),
+        VideoProbeColorMode::Sdr8 => {
+            let gamut = match display_gamut {
+                DisplayGamut::Srgb => ReferenceGamut::Srgb,
+                DisplayGamut::DisplayP3 => ReferenceGamut::DisplayP3,
+                DisplayGamut::Rec2020 => ReferenceGamut::Bt2020,
+                DisplayGamut::AcesAp1 => ReferenceGamut::AcesAp1,
+            };
+            (gamut, ReferenceTransfer::Sdr)
+        }
+    };
+    ReferenceColor { gamut, transfer }
 }
 
 /// Выбор шейдерного преобразования `ImageCompositor` для показа на SDR-дисплее.

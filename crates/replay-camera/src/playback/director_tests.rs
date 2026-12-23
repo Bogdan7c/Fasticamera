@@ -7,6 +7,7 @@ use camera_source::{EndOfMaterial, WarmUpState};
 
 use super::super::playlist::{Playlist, Shot};
 use super::{Director, Opening, Take};
+use crate::phone_tempo::PhoneQueue;
 
 /// Список: камера "2" — кадры 0..3 (отрезок 0), камера "3" — кадры 3..5 (отрезок 1), снова "2" — 5..7 (отрезок 2).
 fn playlist() -> Arc<Playlist> {
@@ -23,6 +24,7 @@ fn playlist() -> Arc<Playlist> {
                 scene_ns: 1_000 + order * 10,
                 recorded_frame_number: Some(100 + order),
                 gaps_before: Vec::new(),
+                phone_queue: PhoneQueue::Kept,
             });
         }
     }

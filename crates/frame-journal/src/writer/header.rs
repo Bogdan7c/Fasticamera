@@ -101,4 +101,7 @@ pub(crate) struct Header<'a> {
     /// Режим подсказки системе на эту запись; нет — приложение не сообщило, поле не пишется.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub performance_hint: Option<PerformanceHintMode>,
+    /// Версия набора «время железа» (sim-11, [`crate::record::PACE_RECORDS_VERSION`]): схему не меняет, читатели
+    /// терпят отсутствие.
+    pub pace_records: u32,
 }

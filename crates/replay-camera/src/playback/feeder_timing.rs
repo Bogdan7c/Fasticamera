@@ -280,6 +280,7 @@ mod tests {
                     scene_ns,
                     recorded_frame_number: None,
                     gaps_before: Vec::new(),
+                    phone_queue: crate::phone_tempo::PhoneQueue::Kept,
                 })
                 .collect(),
             run_cameras: Vec::new(),

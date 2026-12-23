@@ -47,6 +47,7 @@ mod limits;
 pub mod parts;
 pub mod ports;
 pub mod prepare;
+mod reference_lane;
 pub mod refusal;
 pub mod run_report;
 pub mod scene;
@@ -64,15 +65,16 @@ mod writer_commands;
 mod writer_stage;
 
 pub use capacity::{NominalStream, nominal_useful_capacity, record_bytes_per_frame};
-pub use config::{SceneRecorderConfig, SceneRecorderConfigError};
+pub use config::{ReferenceFramesConfig, SceneRecorderConfig, SceneRecorderConfigError};
 pub use frames_file::DIRECT_IO_BLOCK_BYTES;
 pub use gate::{GateError, GateStatus, PauseError};
-pub use parts::{ConfigSnapshot, SceneParts, ScenePorts, StreamInput};
+pub use parts::{ConfigSnapshot, ReferenceTrackRequest, SceneParts, ScenePorts, StreamInput};
 pub use ports::{
     DatePort, FileFramesStorage, FrameBytes, FrameBytesPort, FrameReadFailure, FramesStoragePort, FreeSpaceError,
     FreeSpacePort, StreamLossPort, StreamLossTotals,
 };
 pub use prepare::prepare;
+pub use reference_lane::{ReferenceInput, ReferencePixelSource, ReferenceTally};
 pub use refusal::PrepareRefusal;
 pub use run_report::{
     PhaseSummary, RecorderCosts, RecorderRunReport, SensorCount, SensorOutcome, SensorReading, StageCosts,

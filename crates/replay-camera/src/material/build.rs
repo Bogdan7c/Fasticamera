@@ -7,6 +7,7 @@ use std::sync::Arc;
 use camera_contract::frame_passport::{FrameCaptureMeta, RawFramePassport, StreamPassport};
 use camera_contract::ids::CameraId;
 use camera_contract::raw_format::RawFormat;
+use camera_contract::white::WhiteTransition;
 use camera_source::{FrameMemoryLayout, SourceDevice, SourceSettings};
 use raw_series::layout::RegionKind;
 use raw_series::scene::{FrameBytes, GapKind, SceneFrame, SceneGap};
@@ -51,12 +52,14 @@ pub(super) fn open(directory: &Path) -> Result<SceneMaterial, MaterialError> {
         look: config_string(&inputs, &ConfigPart::Look, &mut warnings),
         white: config_string(&inputs, &ConfigPart::White, &mut warnings),
     };
+    let white_transition = white_transition_of(&inputs, &mut warnings);
     let device = device_of(&inputs, &mut warnings);
     let descriptions = descriptions_of(&inputs, &mut warnings);
 
     Ok(SceneMaterial {
         name: SceneName(Arc::from(brief.scene_id.as_str())),
         directory: directory.to_owned(),
+        phone_tempo: inputs.phone_tempo_inputs(),
         completion: inputs.completion().clone(),
         has_audio: inputs.audio().is_some(),
         brief,
@@ -64,9 +67,23 @@ pub(super) fn open(directory: &Path) -> Result<SceneMaterial, MaterialError> {
         secondary,
         device,
         settings,
+        white_transition,
         descriptions,
         warnings,
     })
+}
+
+/// Переход белой на старте записи. Не прочитался журнал — пометка, а не отказ открыть сцену: без перехода расходится
+/// только состояние белой до первой её смены.
+fn white_transition_of(inputs: &SceneInputs, warnings: &mut Vec<String>) -> WhiteTransition {
+    match inputs.white_transition_at_start() {
+        Ok(Some(duration)) if !duration.is_zero() => WhiteTransition::Over(duration),
+        Ok(_) => WhiteTransition::Immediate,
+        Err(problem) => {
+            warnings.push(format!("переход белой на старте не прочитан: {problem}"));
+            WhiteTransition::Immediate
+        }
+    }
 }
 
 /// Отрезки потока: лента читателя уже отмечает смены потока, а деление файла по размеру в ней не видно.

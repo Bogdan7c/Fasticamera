@@ -2,7 +2,8 @@
 
 use serde_json::json;
 use settings_contract::{
-    DebugLayer, FlightRecorderSwitch, LayerSwitch, RawSceneSwitch, SettingChange, SummaryGridSetting, WarpGridSetting,
+    DebugLayer, FlightRecorderSwitch, LayerSwitch, RawSceneSwitch, ReferenceFramesSwitch, SettingChange,
+    SummaryGridSetting, WarpGridSetting,
 };
 use std::fs;
 
@@ -349,5 +350,30 @@ fn file_written_before_the_raw_scene_field_reads_with_it_off_and_keeps_the_journ
         settings.debug.flight_recorder,
         FlightRecorderSwitch::On,
         "остальное прочитано как было"
+    );
+}
+
+#[test]
+fn reference_frames_switch_is_applied_persisted_and_seen_after_reopen() {
+    let dir = TempDir::new("reference-frames-switch");
+    {
+        let opened = open(dir.path());
+        let after = applied(
+            opened
+                .store
+                .apply(SettingChange::DebugReferenceFrames(ReferenceFramesSwitch::On)),
+        );
+        assert_eq!(after.settings.debug.reference_frames, ReferenceFramesSwitch::On);
+        assert_eq!(
+            after.settings.debug.raw_scene,
+            RawSceneSwitch::Off,
+            "тумблер эталонов сцену сам не включает"
+        );
+    } // закрытие дописывает последнее
+    let reopened = open(dir.path());
+    assert_eq!(
+        reopened.store.snapshot().settings.debug.reference_frames,
+        ReferenceFramesSwitch::On,
+        "тумблер пережил перезапуск"
     );
 }

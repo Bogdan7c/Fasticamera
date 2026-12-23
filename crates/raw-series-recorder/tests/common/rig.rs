@@ -14,8 +14,8 @@ use raw_series::scene::{
 };
 use raw_series::{FrameIndex, RecordingEnvironment, SeriesOrigin};
 use raw_series_recorder::{
-    ConfigSnapshot, FileFramesStorage, FramesStoragePort, PrepareRefusal, PreparedScene, RecorderRunReport, SceneParts,
-    ScenePorts, SceneRecorderConfig, SensorFeed, StopReason, StreamInput, prepare,
+    ConfigSnapshot, FileFramesStorage, FramesStoragePort, PrepareRefusal, PreparedScene, RecorderRunReport,
+    ReferenceTrackRequest, SceneParts, ScenePorts, SceneRecorderConfig, SensorFeed, StopReason, StreamInput, prepare,
 };
 use serde_json::Value;
 use shell_contract::time_source::SharedTimeSource;
@@ -85,6 +85,8 @@ pub struct SceneSetup {
     /// Камеры, которые во время подготовки молчат (кадров не присылают).
     pub silent_streams: Vec<SceneStream>,
     pub stream_layout: StreamLayout,
+    /// Просит ли приложение дорожку кадров-эталонов.
+    pub reference_frames: ReferenceTrackRequest,
 }
 
 /// Какие потоки приложение называет в запросе (кроме нормального: что есть у rig).
@@ -186,6 +188,7 @@ impl SceneRig {
             streams.push(main_input(secondary, SceneStream::Secondary));
         }
         let parts = SceneParts {
+            reference_frames: setup.reference_frames,
             scene_id: SceneId::new(name).expect("номер сцены"),
             directory: directory.clone(),
             origin: SeriesOrigin::Scenario {

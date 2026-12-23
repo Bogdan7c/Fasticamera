@@ -8,6 +8,7 @@ use raw_series::scene::{JournalAtClosing, SceneStream};
 
 use super::catalog::ActiveScene;
 use super::ports::{AudioCapture, SceneStreamSource};
+use super::reference_frames::ReferenceGuard;
 use super::render_link::SceneRenderLink;
 use super::start_parts::CopyGuard;
 use crate::flight_recorder::RecordingJournal;
@@ -24,17 +25,20 @@ pub(super) struct SceneResources {
     /// Потоки, чьих потребителей мы забрали у платформы: после сцены каждому подключается свежий.
     pub(super) taken_streams: Vec<SceneStream>,
     pub(super) copy: Option<CopyGuard>,
+    /// Заявка на кадры-эталоны; `None` — сцена идёт без них.
+    pub(super) reference: Option<ReferenceGuard>,
     pub(super) audio: Option<AudioCapture>,
     /// Имя файла журнала в каталоге сцены; `None` — журнал не открыт.
     pub(super) journal_file: Option<String>,
 }
 
 impl SceneResources {
-    /// Выключает то, что нужно только пока сцена идёт: микрофон и копию полного ответа.
+    /// Выключает то, что нужно только пока сцена идёт: микрофон, копию полного ответа и эталоны.
     pub(super) fn release_capture(&mut self) {
         // Микрофон — первым: его последние блоки ещё должны успеть в сцену, пока рекордер не закрыт.
         self.audio = None;
         self.copy = None;
+        self.reference = None;
     }
 
     /// Закрывает журнал сцены и говорит формату, где он лежит (E85: к моменту `finish` файл закрыт).

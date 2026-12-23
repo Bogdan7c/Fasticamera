@@ -63,7 +63,7 @@ use self::frame_exposure::{frame_exposure_stamp, metered_frame_exposure};
 #[cfg(test)]
 pub use self::journal_facts::NoMeteringObserver;
 pub use self::journal_facts::{
-    AeFrameFacts, MeasurementFailure, MeteredFrame, MeteringNote, MeteringObserver, MeteringVerdict,
+    AeFrameFacts, MeasurementFailure, MeteredFrame, MeteringNote, MeteringObserver, MeteringVerdict, StatisticsIntake,
 };
 pub use self::placement::StatisticsCoverage;
 use self::placement::tile_placement;
@@ -395,6 +395,7 @@ impl ExposureRunner {
 
     /// То же, что [`Self::ingest_statistics`], и каждый исход замера (в том числе отказ и пропуск кадра) сообщается
     /// `observer` в той же ветке, что увеличивает счётчик исхода (E21). Наблюдатель на решения не влияет (E10).
+    /// Возвращает, взята ли статистика ЭТОГО кадра в замер (для записи `answer_fate`).
     pub fn ingest_statistics_observed(
         &mut self,
         stream: ExposureStream,
@@ -402,7 +403,7 @@ impl ExposureRunner {
         facts: &ExposureFrameFacts,
         statistics: &AwbStatistics,
         observer: &mut dyn MeteringObserver,
-    ) {
+    ) -> StatisticsIntake {
         if !self.bound.as_ref().is_some_and(|bound| bound.id == stream) {
             self.counters.statistics_stale += 1;
             observer.note_metering(MeteringNote::without_measurement(
@@ -410,15 +411,16 @@ impl ExposureRunner {
                 MeteredArea::for_point(self.directive.metering),
                 MeteringVerdict::StatisticsStale,
             ));
-            return;
+            return StatisticsIntake::StreamStale;
         }
         // Слежение за сценой кормим ДО ранних выходов замера: ему нужны только произведение, кадрирование и свет кадра.
         self.feed_scene_watch(frame, facts, statistics);
-        self.submit_measurement(stream, frame, facts, statistics, observer);
+        let intake = self.submit_measurement(stream, frame, facts, statistics, observer);
         self.report_region_outside_frame(stream, frame, facts, statistics);
         // Готовые замеры прошлых кадров забираем на КАЖДОМ пути, в том числе при раннем выходе (нет пары, область
         // недоступна, исполнитель занят): иначе оценка запаздывала бы на серию кадров без пары.
         self.collect_measurements(stream, observer);
+        intake
     }
 
     /// Ставит замер кадра в очередь исполнителя (или учитывает, почему кадр пропущен).
@@ -429,7 +431,7 @@ impl ExposureRunner {
         facts: &ExposureFrameFacts,
         statistics: &AwbStatistics,
         observer: &mut dyn MeteringObserver,
-    ) {
+    ) -> StatisticsIntake {
         let area = MeteredArea::for_point(self.directive.metering);
         let skipped = |verdict| MeteringNote::without_measurement(metered_frame_of(frame), area, verdict);
         let frame_exposure = match metered_frame_exposure(facts.product, facts.stamp) {
@@ -437,7 +439,7 @@ impl ExposureRunner {
             Err(reason) => {
                 self.controller.note_skipped_measurement(reason);
                 observer.note_metering(skipped(MeteringVerdict::of_skip(reason)));
-                return;
+                return StatisticsIntake::Skipped(reason);
             }
         };
         self.ensure_weights(
@@ -455,7 +457,7 @@ impl ExposureRunner {
         else {
             self.counters.skipped_area_unavailable += 1;
             observer.note_metering(skipped(MeteringVerdict::SkippedAreaUnavailable));
-            return;
+            return StatisticsIntake::AreaUnavailable;
         };
         let request = ExposureMeteringRequest {
             frame: FrameTag {
@@ -474,9 +476,11 @@ impl ExposureRunner {
         if self.meter.submit(request).is_err() {
             self.controller.note_skipped_measurement(SkippedMeasurement::MeterBusy);
             observer.note_metering(skipped(MeteringVerdict::of_skip(SkippedMeasurement::MeterBusy)));
+            StatisticsIntake::Skipped(SkippedMeasurement::MeterBusy)
         } else {
             // Ответ придёт позже и без света кадра: запоминаем его по метке сенсора.
             self.preflash.note_submitted(frame.sensor_timestamp_nanos, facts.light);
+            StatisticsIntake::Submitted
         }
     }
 

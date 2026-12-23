@@ -56,7 +56,11 @@ fn the_group_sits_right_after_the_raw_scene_group_and_is_off_by_default() {
 
     let all: Vec<_> = rows(&content).iter().map(|row| row.label.as_str()).collect();
     let raw = all.iter().position(|label| *label == "RAW Scene").expect("RAW Scene");
-    assert_eq!(all.get(raw + 1), Some(&"Share Scenes"));
+    // В группе сцены под самим тумблером — кадры-эталоны (FR124), группа раздачи идёт следом.
+    assert_eq!(
+        all.get(raw + 1..raw + 3),
+        Some(&["Reference Frames", "Share Scenes"][..])
+    );
     let switch = row(&content, "Share Scenes");
     assert_eq!(switch.accessory, RowAccessory::Switch(SwitchState::Off));
     assert_eq!(switch.intent, RowIntent::SceneSharing);

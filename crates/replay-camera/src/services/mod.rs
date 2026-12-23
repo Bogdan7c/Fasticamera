@@ -148,6 +148,11 @@ struct ThermalEvents {
 }
 
 impl ReplayServices {
+    /// Метка сцены кадра с меткой прогона `pc_ns` по последнему игравшему отрезку.
+    pub(crate) fn played_scene_time(&self, pc_ns: i64) -> Option<i64> {
+        self.context.timeline.played_scene_time(pc_ns)
+    }
+
     /// Читает датчики и индекс звука каждой сцены.
     ///
     /// `scenes` — по первой сцене берётся нагрев до начала показа.

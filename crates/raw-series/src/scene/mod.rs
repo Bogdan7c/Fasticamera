@@ -35,7 +35,7 @@ mod files;
 mod frame;
 mod frame_line;
 mod from_series;
-mod line_file;
+pub(crate) mod line_file;
 mod manifest;
 mod manifest_file;
 mod memory;

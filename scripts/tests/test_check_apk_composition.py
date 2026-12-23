@@ -13,7 +13,13 @@ from pathlib import Path
 SCRIPT_PATH = Path(__file__).resolve().parent.parent / "check-apk-composition.py"
 EXIT_CLEAN, EXIT_FOUND, EXIT_UNCHECKABLE = 0, 1, 2
 
-SYMBOL_MARKERS = ("_ZN14shell_contract5turns5table9TurnTable", "_ZN14shell_contract5turns4seat7current")
+SYMBOL_MARKERS = (
+    "_ZN14shell_contract5turns5table9TurnTable",
+    "_ZN14shell_contract5turns4seat7current",
+    "_ZN11render_loop14vulkan_backend6camera7session13CameraSession23collect_scheduled_steps",
+    "_ZN16raw_frame_stream6stream16RawFrameProducer26expect_viewfinder_overflow",
+    "_ZN11render_loop14vulkan_backend6camera13white_balance11replay_gate10ReplayGate4view",
+)
 STRING_MARKER = "создан потоком "
 PC_CONTENT = (*SYMBOL_MARKERS, STRING_MARKER)
 

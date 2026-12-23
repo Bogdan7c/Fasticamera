@@ -1,6 +1,8 @@
 //! Шумодав в журнале на стороне набора конвейеров: итог GPU-решателя слота и сводки стадий шумодава (flight-recorder,
 //! сессия 04).
 
+use frame_journal::record::AlignmentFate;
+
 use super::CameraPipelines;
 use super::denoise_summaries::{DenoiseJournalRequest, DenoiseSummariesCollected};
 use super::motion_bridge::AlignOutcome;
@@ -14,6 +16,11 @@ impl CameraPipelines {
         slot: usize,
     ) -> Option<AlignOutcome> {
         self.mosaic_path.take_denoise_align_outcome(slot)
+    }
+
+    /// Журнал: что мост сделал с вердиктом только что собранного слота (отдаётся один раз).
+    pub(in crate::vulkan_backend::camera) fn take_denoise_align_fate(&mut self, slot: usize) -> AlignmentFate {
+        self.mosaic_path.take_denoise_align_fate(slot)
     }
 
     /// Взвод видеоцепочки: сводки стадий шумодава и копия плиток совмещения (см. `MosaicPathState::arm_denoise_journal`).

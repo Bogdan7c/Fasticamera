@@ -2,7 +2,7 @@
 //!
 //! В группе: тумблер «чёрного ящика» (покадровый журнал записи), выбор слоёв журнала (`debug_layers`), сетка зон
 //! сводки шейдера (`debug_grid`), подробность сетки искажения стабилизатора (`debug_warp_grid`) и тумблер записи
-//! RAW-сцены (`debug_raw_scene`) и тумблер паузы камеры на время раздачи сцен (`debug_pause_preview`). Слой появляется в настройках вместе со своей сессией (FR17): тумблер не обещает
+//! RAW-сцены (`debug_raw_scene`), тумблер кадров-эталонов сцены (`debug_reference_frames`) и тумблер паузы камеры на время раздачи сцен (`debug_pause_preview`). Слой появляется в настройках вместе со своей сессией (FR17): тумблер не обещает
 //! того, чего ещё нет.
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,7 @@ use crate::debug_grid::SummaryGridSetting;
 use crate::debug_layers::DebugLayerSelection;
 use crate::debug_pause_preview::PausePreviewSwitch;
 use crate::debug_raw_scene::RawSceneSwitch;
+use crate::debug_reference_frames::ReferenceFramesSwitch;
 use crate::debug_warp_grid::WarpGridSetting;
 
 /// Включён ли журнал «чёрного ящика» (Flight Recorder). Включённый журнал замедляет приложение (E18), поэтому
@@ -50,6 +51,8 @@ pub struct DebugSettings {
     pub warp_grid: WarpGridSetting,
     /// Запись RAW-сцены вместо видео (FR70). Файл без поля читается с умолчанием «выключено».
     pub raw_scene: RawSceneSwitch,
+    /// Кадры-эталоны в RAW-сцене (FR124). Файл без поля читается с умолчанием «выключено».
+    pub reference_frames: ReferenceFramesSwitch,
     /// Пауза камеры, пока сцены раздаются по сети (FR106). Файл без поля читается с умолчанием «включено».
     pub pause_preview: PausePreviewSwitch,
 }

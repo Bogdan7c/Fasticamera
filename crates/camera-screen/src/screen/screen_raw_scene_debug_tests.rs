@@ -1,7 +1,7 @@
 //! Страница `Debug` на живом экране (`sim-04`): тумблер «RAW Scene» и двойное касание «Clear Scenes» настоящими
 //! касаниями → сцена → список рисования.
 
-use settings_contract::{RawSceneSwitch, SettingChange};
+use settings_contract::{RawSceneSwitch, ReferenceFramesSwitch, SettingChange};
 use ui_kit::tokens::TextRoleKind;
 
 use super::{open_settings_page, route_current, scroll_to_bottom, settings_effects, shows, tap_row};
@@ -42,6 +42,21 @@ fn the_raw_scene_switch_asks_the_owner_to_turn_the_scene_on() {
         settings_effects(&rig.effects()),
         [SettingChange::DebugRawScene(RawSceneSwitch::On)],
         "касание тумблера просит владельца включить сцену"
+    );
+}
+
+#[test]
+fn the_reference_frames_switch_asks_the_owner_to_save_reference_frames() {
+    let mut rig = Rig::new();
+    open_debug_page(&mut rig);
+    rig.effects();
+
+    tap_row(&mut rig, "Reference Frames");
+
+    assert_eq!(
+        settings_effects(&rig.effects()),
+        [SettingChange::DebugReferenceFrames(ReferenceFramesSwitch::On)],
+        "касание тумблера просит только эталоны, сцену оно не включает"
     );
 }
 

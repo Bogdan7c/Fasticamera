@@ -18,6 +18,7 @@
 use std::time::Duration;
 
 use camera_contract::ids::CameraId;
+use shell_contract::answer_schedule::{PhoneTempoPorts, PhoneTempoReport};
 use shell_contract::clock::BoottimeNanos;
 
 /// Какой отрезок материала играть. Повтора витка в пошаговом режиме нет.
@@ -91,6 +92,31 @@ pub enum TakeControlError {
     EmptySpan { from: Duration, to: Duration },
 }
 
+/// Почему темп «как на телефоне» не включён.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PhoneTempoError {
+    #[error("темп телефона включают после того, как темп отдан водителю")]
+    ControlNotTaken,
+    #[error("темп телефона включают до запуска приложения: бэкенд камеры уже отдан")]
+    AlreadyRunning,
+    #[error(
+        "в сцене нет записей «время железа» (журнал без pace_records или без входов): темп телефона повторить нечем — \
+         играйте с --tempo even или снимите сцену заново"
+    )]
+    NotRecorded,
+    #[error("этот источник кадров не умеет темп телефона")]
+    Unsupported,
+}
+
+/// Что сделала просьба замолчать расписанию темпа.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneTempoRelease {
+    /// Прогон идёт «ровно»: замолкать нечему.
+    NotFollowed,
+    /// Расписание молчит: придержанные ответы учитываются, как только готовы.
+    Released,
+}
+
 /// Заказывать нечего: [`SteppedFeed::upcoming`] сейчас не отвечает [`UpcomingFrame::Due`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("ни один кадр не ждёт заказа")]
@@ -104,6 +130,26 @@ pub trait SteppedFeed: Send + Sync {
     /// # Errors
     /// [`TakeControlError`]: приложение уже запущено или отрезка в материале нет.
     fn take_control(&self, segment: MaterialSegment) -> Result<(), TakeControlError>;
+
+    /// Темп «как на телефоне» (E51): источник теряет из очереди видоискателя те же кадры, что телефон, и отдаёт
+    /// расписания, по которым рендер учитывает ответы видеокарты и видит обмены о белой. Зовётся после [`Self::take_control`] и до запуска
+    /// приложения.
+    ///
+    /// # Errors
+    /// [`PhoneTempoError`].
+    fn follow_phone_tempo(&self) -> Result<PhoneTempoPorts, PhoneTempoError> {
+        Err(PhoneTempoError::Unsupported)
+    }
+
+    /// Материал кончился: кадров, которых ждут придержанные ответы, уже не будет.
+    fn release_phone_tempo(&self) -> PhoneTempoRelease {
+        PhoneTempoRelease::NotFollowed
+    }
+
+    /// Итоги темпа телефона; `None` — прогон идёт «ровно».
+    fn phone_tempo_report(&self) -> Option<PhoneTempoReport> {
+        None
+    }
 
     /// Ближайший по сроку кадр среди играющих камер.
     fn upcoming(&self) -> UpcomingFrame;
@@ -130,4 +176,9 @@ pub trait SteppedFeed: Send + Sync {
 
     /// Конец подготовки: новый поток кадров с первого кадра отрезка.
     fn begin_material(&self);
+
+    /// Метка сцены кадра, пришедшего приложению с меткой `sensor_ns`, по отрезку, где материал играл последним;
+    /// `None` — такого отрезка ещё нет или кадр снят часами до него (стоп-кадр подготовки). Нужна тем, кто ищет в
+    /// прогоне кадр сцены (кадры-эталоны, FR124). Без ожидания: зовётся и с потока рендера.
+    fn scene_time_of(&self, sensor_ns: i64) -> Option<i64>;
 }

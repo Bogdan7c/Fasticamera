@@ -28,7 +28,7 @@ pub(super) fn start_camera(
     lens_shading: LensShadingCalibrations,
     raw_stream: &RawStreamCreation,
     secondary_raw_stream: &RawStreamCreation,
-    links: CameraLinks,
+    mut links: CameraLinks,
     time: SharedTimeSource,
 ) -> StartedCamera {
     let parts = platform.backend_parts(CameraPlatformRequest {
@@ -40,6 +40,7 @@ pub(super) fn start_camera(
     });
     // Проба чтения процессором одна на оба потока: сценарий пробы смотрит на тот поток, что стримит.
     let secondary_probe = parts.cpu_access_probe.clone();
+    links.white_start = parts.white_start;
     let services = start_camera_with_links(
         config,
         CameraBackendParts {

@@ -46,6 +46,10 @@ UNKNOWN_MARK = "?"
 NANOS_PER_SECOND = 1_000_000_000
 MAIN_STREAM = "main"
 
+# Имена файлов кадров-эталонов сцены — как в `raw_series::reference`.
+REFERENCE_INDEX_FILE_NAME = "reference-video.frames.jsonl"
+REFERENCE_BYTES_FILE_NAME = "reference-video.frames.bin"
+
 
 @dataclass(frozen=True)
 class FileSeal:
@@ -205,4 +209,7 @@ def expected_file_names(manifest: dict) -> list[str]:
         stream, number = identity.get("stream"), identity.get("number")
         if isinstance(stream, str) and isinstance(number, int):
             names.append(f"{stream}-{number:04d}.frames.bin")
+    # Кадры-эталоны (FR124): манифест печатает только их индекс, байты лежат рядом.
+    if REFERENCE_INDEX_FILE_NAME in names:
+        names.append(REFERENCE_BYTES_FILE_NAME)
     return names

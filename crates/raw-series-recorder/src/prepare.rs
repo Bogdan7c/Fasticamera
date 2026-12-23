@@ -20,6 +20,7 @@ use camera_contract::frame_passport::StreamPassport;
 use frame_journal::JournalSink;
 use frame_journal::record::SceneJournalId;
 use raw_frame_stream::LosslessPoll;
+use raw_series::reference::{ReferenceRoom, ReferenceWriter};
 use raw_series::scene::{SceneId, SceneLimits, SceneStart, SceneStream, SceneWriter, WarmUpPlan};
 use raw_series::{BufferLayout, DurableWrite, RecordingEnvironment, SeriesOrigin, SeriesStamp};
 
@@ -33,8 +34,9 @@ use crate::end_latch::EndLatch;
 use crate::environment::collect_facts;
 use crate::gate::SceneGate;
 use crate::lease_guard::LeaseGuard;
-use crate::limits::{StreamRate, minimum_scene_bytes, scene_limit, total_bytes_per_second};
-use crate::parts::{ConfigSnapshot, SceneParts, ScenePorts, StreamInput};
+use crate::limits::{StreamRate, minimum_scene_bytes, scene_limit, spare_after_scene, total_bytes_per_second};
+use crate::parts::{ConfigSnapshot, ReferenceTrackRequest, SceneParts, ScenePorts, StreamInput};
+use crate::reference_lane::ReferenceLane;
 use crate::refusal::PrepareRefusal;
 use crate::scene::{PreparedScene, SceneLaunch};
 use crate::sensor_feed::SensorFeed;
@@ -66,6 +68,7 @@ struct SceneRequest {
     config: SceneRecorderConfig,
     config_snapshots: Vec<ConfigSnapshot>,
     journal: JournalSink,
+    reference_frames: ReferenceTrackRequest,
 }
 
 /// Писатель, открытый и наполненный всем, что известно до границы.
@@ -74,6 +77,7 @@ struct OpenedScene {
     limit_bytes: u64,
     sensor_lanes: Vec<SensorLane>,
     storage_clock: Arc<StorageClock>,
+    reference: Option<ReferenceWriter>,
 }
 
 /// Готовит сцену. Блокирует вызывающего (ждёт кадры, пишет файлы): зовётся не с потока интерфейса.
@@ -116,6 +120,7 @@ fn split(parts: SceneParts) -> (SceneRequest, Vec<StreamInput>, Vec<SensorFeed>)
         config: parts.config,
         config_snapshots: parts.config_snapshots,
         journal: parts.journal,
+        reference_frames: parts.reference_frames,
     };
     (request, parts.streams, parts.sensors)
 }
@@ -214,7 +219,10 @@ fn open_scene(
     std::fs::create_dir_all(&request.directory).map_err(|error| PrepareRefusal::Storage {
         message: format!("каталог сцены не создан: {error}"),
     })?;
-    let limit_bytes = space_limit(request, probed, ports)?;
+    let SpaceBudget {
+        limit_bytes,
+        spare_bytes,
+    } = space_budget(request, probed, ports)?;
     // Часы не прочитались — ноль, как и раньше: вызов не падает, а ноль заметен в манифесте как явный сбой.
     let started_boottime = ports.time.boottime().unwrap_or_else(|error| {
         tracing::error!(%error, "рекордер сцены: часы CLOCK_BOOTTIME не прочитаны, время начала сцены нулевое");
@@ -257,7 +265,9 @@ fn open_scene(
         open_stream_with_description(&mut writer, stream, ports)?;
     }
     let sensor_lanes = open_sensors(&mut writer, sensors)?;
+    let reference = open_reference_track(&mut writer, request, spare_bytes);
     Ok(OpenedScene {
+        reference,
         writer,
         limit_bytes,
         sensor_lanes,
@@ -265,8 +275,36 @@ fn open_scene(
     })
 }
 
-/// Предел объёма сцены и проверка, что в него вмещаются разгон и минимальная полезная часть.
-fn space_limit(request: &SceneRequest, probed: &[ProbedStream], ports: &ScenePorts) -> Result<u64, PrepareRefusal> {
+/// Дорожка эталонов, если её просили. Отказ открыть сцену не отменяет: эталон — первая жертва (FR76).
+fn open_reference_track(
+    writer: &mut FramesWriter,
+    request: &SceneRequest,
+    spare_bytes: u64,
+) -> Option<ReferenceWriter> {
+    if request.reference_frames == ReferenceTrackRequest::Off {
+        return None;
+    }
+    writer
+        .open_reference_track(ReferenceRoom {
+            own_limit_bytes: request.config.reference_frames.limit_bytes,
+            spare_bytes,
+        })
+        .inspect_err(|error| tracing::error!(%error, "рекордер сцены: файлы эталонов не открыты, сцена идёт без них"))
+        .ok()
+}
+
+/// Как делится накопитель: сколько берёт сцена (кадры сенсора) и сколько остаётся кадрам-эталонам сверх неё.
+struct SpaceBudget {
+    limit_bytes: u64,
+    spare_bytes: u64,
+}
+
+/// Бюджет накопителя и проверка, что в предел сцены вмещаются разгон и минимальная полезная часть.
+fn space_budget(
+    request: &SceneRequest,
+    probed: &[ProbedStream],
+    ports: &ScenePorts,
+) -> Result<SpaceBudget, PrepareRefusal> {
     let config = &request.config;
     let free_bytes =
         ports
@@ -285,7 +323,10 @@ fn space_limit(request: &SceneRequest, probed: &[ProbedStream], ports: &ScenePor
             needed_bytes,
         });
     }
-    Ok(limit_bytes)
+    Ok(SpaceBudget {
+        limit_bytes,
+        spare_bytes: spare_after_scene(free_bytes, config.free_space_reserve_bytes, limit_bytes),
+    })
 }
 
 fn open_stream_with_description(
@@ -343,6 +384,7 @@ fn launch(
         limit_bytes,
         sensor_lanes,
         storage_clock,
+        reference,
     } = opened;
     let config = request.config;
     let latch = Arc::new(EndLatch::default());
@@ -391,6 +433,14 @@ fn launch(
         });
     }
     let expected_streams = workers.len();
+    let max_writer_backlog = config.reference_frames.max_writer_backlog_frames;
+    let reference_lane = reference.and_then(|track| {
+        ReferenceLane::spawn(track, Arc::clone(&shared.status), max_writer_backlog)
+            .inspect_err(
+                |error| tracing::error!(%error, "рекордер сцены: поток эталонов не запущен, сцена идёт без них"),
+            )
+            .ok()
+    });
     let writer_thread = writer_stage::spawn(WriterStageParts {
         writer,
         commands: command_receiver,
@@ -445,6 +495,7 @@ fn launch(
         shared,
         commands,
         audio_queued_items,
+        reference_lane,
         writer_thread,
         frame_threads,
         scenes_ports: ports.clone(),

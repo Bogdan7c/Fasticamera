@@ -81,6 +81,7 @@ fn stored_shape_of_the_debug_group_is_stable() {
             "summary_grid": 8,
             "warp_grid": "summary_only",
             "raw_scene": "off",
+            "reference_frames": "off",
             "pause_preview": "on",
         })
     );

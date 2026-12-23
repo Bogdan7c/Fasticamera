@@ -11,6 +11,7 @@ use camera_contract::zoom::StandbyPolicy;
 use camera_screen::{RawSceneEndReason, RawSceneFacts, RawSceneReadiness};
 use raw_series::scene::SceneStream;
 use raw_series_recorder::{PauseError, StopReason};
+use render_loop::reference_frames::SharedReferenceExchange;
 use shell_contract::clock::BoottimeNanos;
 use video_contract::RecordingState;
 
@@ -36,8 +37,18 @@ pub struct SceneRecordingWiring {
     pub catalog: SceneCatalog,
     /// Потоки кадров сцены: взвод видео пересобирает по ним поток под тумблер. `None` — потоков сцены нет (тесты).
     pub stream_port: Option<Arc<dyn crate::scene_platform::RawSceneStreamPort>>,
+    /// Обмен с потоком рендера о кадрах-эталонах. `None` — снимать их нечем (тесты без видеокарты).
+    pub reference_capture: Option<SharedReferenceExchange>,
     /// Ящик итогов закрытия: служба кладёт, `CameraScreenService` отдаёт сценарию (служба живёт на другом потоке).
     pub closings: SceneClosingLog,
+}
+
+impl SceneRecordingWiring {
+    /// Подключает обмен с потоком рендера о кадрах-эталонах (FR124): без него тумблер ничего не снимает.
+    pub fn with_reference_capture(mut self, exchange: SharedReferenceExchange) -> Self {
+        self.reference_capture = Some(exchange);
+        self
+    }
 }
 
 /// Что нужно старту сцены от службы (одним пакетом, чтобы подписи не разрастались).
@@ -49,6 +60,7 @@ pub(super) struct SceneDeps<'a> {
     pub(super) render: &'a Arc<dyn SceneRenderLink>,
     pub(super) white: &'a Arc<dyn SceneWhiteSource>,
     pub(super) journal: &'a RecordingJournal,
+    pub(super) reference_capture: Option<&'a SharedReferenceExchange>,
 }
 
 /// Конец сцены, как его видит драйвер.
@@ -72,6 +84,7 @@ pub struct SceneRecordingService {
     render: Arc<dyn SceneRenderLink>,
     white: Arc<dyn SceneWhiteSource>,
     journal: RecordingJournal,
+    reference_capture: Option<SharedReferenceExchange>,
     closings: SceneClosingLog,
     requests: RequestIds,
     running: Option<RunningScene>,
@@ -95,6 +108,7 @@ impl SceneRecordingService {
             render,
             white,
             journal,
+            reference_capture: wiring.reference_capture,
             closings: wiring.closings,
             requests: RequestIds::new(),
             running: None,
@@ -216,6 +230,7 @@ impl SceneRecordingService {
             render: &self.render,
             white: &self.white,
             journal: &self.journal,
+            reference_capture: self.reference_capture.as_ref(),
         };
         let mut running = begin_scene(deps, &mut self.requests, request)?;
         self.last_facts = Some(running.poll().facts);

@@ -48,6 +48,15 @@ pub(in crate::vulkan_backend::camera) enum EncoderSource {
     },
 }
 
+/// Копия, на которой сломался кодер: ключи для записи о потере. Отсутствующий ключ — у копии его нет.
+#[derive(Debug, Clone, Copy)]
+struct FailedCopy {
+    pts_ns: i64,
+    sequence: Option<u64>,
+    /// Метка сенсора своего кадра; у дубля и заполнителя своего кадра нет.
+    sensor_ns: Option<i64>,
+}
+
 /// Копия кадра, записанная в командный буфер шага и ждущая исхода сабмита.
 pub(in crate::vulkan_backend::camera) struct PendingEncoderFrame {
     pub acquired: AcquiredEncoderImage,
@@ -176,7 +185,8 @@ impl EncoderSession {
 
     /// Кадр вытеснен из очереди видоискателя переполнением и до обработки не дошёл. Куда его отнести, решает метка
     /// сенсора относительно записи (`recording_includes`) и состояние кодера:
-    /// * вне записи (до старта, после стопа, окно паузы) — не потеря файла, считается отдельно;
+    /// * вне записи (до старта, после стопа, окно паузы) — не потеря файла, считается отдельно (в журнале всё равно
+    ///   называется `queue_overflow`: кадр не дошёл до обработки);
     /// * в записи, пока шаг стоял без картинки кодера, — потеря «кодер занят» (`EncoderBusy`): очередь переполнилась,
     ///   потому что кодер не принимал кадры дольше её глубины;
     /// * в записи иначе — потеря «очередь переполнена» (`ViewfinderOverflow`): отстал поток рендера.
@@ -190,6 +200,11 @@ impl EncoderSession {
         self.note_camera_lost(evicted.camera_lost_before, stats);
         if !self.owes_file_frame(evicted.sensor_timestamp_ns) {
             stats.video_probe_mut().note_queue_overflow_outside_recording();
+            stats.journal().frame_lost(
+                FrameLoss::new(FrameLostReason::QueueOverflow)
+                    .with_seq(evicted.sequence)
+                    .with_sensor_ns(evicted.sensor_timestamp_ns),
+            );
             return;
         }
         let reason = if self.waiting_for_image {
@@ -200,12 +215,14 @@ impl EncoderSession {
         stats
             .video_probe_mut()
             .note_drop(reason, Some(evicted.sensor_timestamp_ns), None);
-        // Журнал: `seq` у вытесненного кадра нет (его знает очередь камеры), ключ — метка сенсора; потеря камеры
-        // (`CameraLost`) сюда не попадает и журналом не отдаётся (её владелец — `raw-frame-stream`).
+        // Журнал: полный ключ кадра; потеря камеры (`CameraLost`) сюда не попадает и журналом не отдаётся (её владелец —
+        // `raw-frame-stream`).
         if let Some(journal_reason) = frame_lost_reason_of(reason) {
-            stats
-                .journal()
-                .frame_lost(FrameLoss::new(journal_reason).with_sensor_ns(evicted.sensor_timestamp_ns));
+            stats.journal().frame_lost(
+                FrameLoss::new(journal_reason)
+                    .with_seq(evicted.sequence)
+                    .with_sensor_ns(evicted.sensor_timestamp_ns),
+            );
         }
     }
 
@@ -352,8 +369,11 @@ impl EncoderSession {
                         self.sink.mark_acquire_tainted();
                         self.fail(
                             format!("ошибка компоновки кадра кодера: {error}"),
-                            pts_ns,
-                            sequence,
+                            FailedCopy {
+                                pts_ns,
+                                sequence,
+                                sensor_ns: frame.map(|frame| frame.sensor_ts_ns),
+                            },
                             stats,
                         );
                         None
@@ -361,7 +381,12 @@ impl EncoderSession {
                 }
             }
             Err(error) => {
-                self.fail(format!("ошибка acquire кодера: {error}"), pts_ns, sequence, stats);
+                let failed = FailedCopy {
+                    pts_ns,
+                    sequence,
+                    sensor_ns: frame.map(|frame| frame.sensor_ts_ns),
+                };
+                self.fail(format!("ошибка acquire кодера: {error}"), failed, stats);
                 None
             }
         }
@@ -503,8 +528,13 @@ impl EncoderSession {
             self.sink.mark_acquire_tainted();
             self.fail(
                 format!("vkQueuePresentKHR кодера: {error}"),
-                present.pts_ns,
-                present.sequence,
+                FailedCopy {
+                    pts_ns: present.pts_ns,
+                    sequence: present.sequence,
+                    // Номер в ключе подачи есть только у копии своего кадра: у дубля и заполнителя метка сенсора там
+                    // чужая (последнего записанного).
+                    sensor_ns: present.submit.seq.map(|_| present.submit.sensor_ns),
+                },
                 stats,
             );
         }
@@ -520,8 +550,11 @@ impl EncoderSession {
             self.sink.mark_acquire_tainted();
             self.fail(
                 "сабмит шага видео не дошёл до очереди Vulkan".to_owned(),
-                first.pts_ns,
-                first.sequence,
+                FailedCopy {
+                    pts_ns: first.pts_ns,
+                    sequence: first.sequence,
+                    sensor_ns: first.frame.map(|frame| frame.sensor_ts_ns),
+                },
                 stats,
             );
         }
@@ -560,16 +593,20 @@ impl EncoderSession {
         }
     }
 
-    fn fail(&mut self, reason: String, pts_ns: i64, sequence: Option<u64>, stats: &mut ViewfinderStats) {
+    fn fail(&mut self, reason: String, failed: FailedCopy, stats: &mut ViewfinderStats) {
         self.failed = true;
         stats
             .video_probe_mut()
-            .note_drop(VideoProbeDropReason::EncoderError, Some(pts_ns), sequence);
-        // Журнал: кадр с этой меткой файла потерян сбоем кодера (метка сенсора здесь неизвестна: только `pts`).
-        let loss = FrameLoss::new(FrameLostReason::EncoderError).with_pts_ns(pts_ns);
-        stats
-            .journal()
-            .frame_lost(sequence.map_or(loss, |seq| loss.with_seq(seq)));
+            .note_drop(VideoProbeDropReason::EncoderError, Some(failed.pts_ns), failed.sequence);
+        // Журнал: кадр с этой меткой файла потерян сбоем кодера.
+        let mut loss = FrameLoss::new(FrameLostReason::EncoderError).with_pts_ns(failed.pts_ns);
+        if let Some(seq) = failed.sequence {
+            loss = loss.with_seq(seq);
+        }
+        if let Some(sensor_ns) = failed.sensor_ns {
+            loss = loss.with_sensor_ns(sensor_ns);
+        }
+        stats.journal().frame_lost(loss);
         stats.video_probe_mut().note_failed(reason);
     }
 }

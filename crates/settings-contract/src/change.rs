@@ -15,6 +15,7 @@ use crate::debug_grid::SummaryGridSetting;
 use crate::debug_layers::{DebugLayer, LayerSwitch};
 use crate::debug_pause_preview::PausePreviewSwitch;
 use crate::debug_raw_scene::RawSceneSwitch;
+use crate::debug_reference_frames::ReferenceFramesSwitch;
 use crate::debug_warp_grid::WarpGridSetting;
 use crate::denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseStrengthSetting,
@@ -194,6 +195,8 @@ pub enum SettingItem {
     /// Тумблер «RAW Scene»: кнопка записи в режиме ВИДЕО снимает сцену вместо видео. Поток камеры пересобирается при
     /// следующем взводе видео или закрытии настроек — это делает приложение (E100).
     DebugRawScene,
+    /// Тумблер «Reference Frames»: RAW-сцена сохраняет кадры-эталоны (FR124), действует со следующей сцены.
+    DebugReferenceFrames,
     /// Тумблер «Pause Preview»: пока сцены раздаются по сети, камера на паузе (решает экран, исполняет приложение).
     DebugPausePreview,
 }
@@ -274,6 +277,7 @@ impl SettingItem {
             | Self::DebugSummaryGrid
             | Self::DebugWarpGrid
             | Self::DebugRawScene
+            | Self::DebugReferenceFrames
             | Self::DebugPausePreview => ApplyMoment::Immediately,
         }
     }
@@ -438,6 +442,8 @@ pub enum SettingChange {
     DebugWarpGrid(WarpGridSetting),
     /// Тумблер «RAW Scene».
     DebugRawScene(RawSceneSwitch),
+    /// Тумблер «Reference Frames».
+    DebugReferenceFrames(ReferenceFramesSwitch),
     /// Тумблер «Pause Preview».
     DebugPausePreview(PausePreviewSwitch),
 }
@@ -521,6 +527,7 @@ impl SettingChange {
             Self::DebugSummaryGrid(_) => SettingItem::DebugSummaryGrid,
             Self::DebugWarpGrid(_) => SettingItem::DebugWarpGrid,
             Self::DebugRawScene(_) => SettingItem::DebugRawScene,
+            Self::DebugReferenceFrames(_) => SettingItem::DebugReferenceFrames,
             Self::DebugPausePreview(_) => SettingItem::DebugPausePreview,
         }
     }

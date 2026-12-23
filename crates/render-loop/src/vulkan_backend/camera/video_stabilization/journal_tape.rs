@@ -307,7 +307,8 @@ impl StabilizerJournalTape {
         );
     }
 
-    /// Кадр вытеснен из окна «взгляда вперёд» переполнением: потеря `queue_overflow` с ключом кадра.
+    /// Кадр вытеснен из окна «взгляда вперёд» переполнением: потеря `queue_overflow` с ключом кадра и местом. Место
+    /// отличает её от переполнения очереди камеры: этот кадр стабилизатор уже видел, и входом порта потеря не служит.
     pub(super) fn note_frame_lost_by_overflow(&self, frame: QueuedFrameKey) {
         super::super::journal::loss::emit_event(
             &self.sink,
@@ -318,6 +319,7 @@ impl StabilizerJournalTape {
                 pts_ns: None,
                 lost_frames: None,
                 frame_number: None,
+                place: Some(FrameDiscardPlace::StabilizerLookAhead),
             },
         );
     }

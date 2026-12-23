@@ -399,9 +399,15 @@ fn a_busy_encoder_makes_the_step_wait_without_limit_and_never_hands_the_frame_on
     );
 }
 
+/// Номер вытесненного кадра стенда: число периодов в его метке (у разных кадров разный).
+pub(super) fn evicted_sequence(ts_ns: i64) -> u64 {
+    u64::try_from(ts_ns / PERIOD).expect("метки стенда положительны")
+}
+
 /// Вытесненный кадр с меткой `ts_ns`, перед которым камера потеряла `camera_lost_before` кадров.
 pub(super) fn evicted(ts_ns: i64, camera_lost_before: u64) -> raw_frame_stream::OverflowedFrame {
     raw_frame_stream::OverflowedFrame {
+        sequence: evicted_sequence(ts_ns),
         sensor_timestamp_ns: ts_ns,
         camera_lost_before,
     }

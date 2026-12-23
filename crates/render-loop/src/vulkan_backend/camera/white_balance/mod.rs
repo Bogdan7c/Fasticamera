@@ -22,8 +22,11 @@
 pub(in crate::vulkan_backend::camera) mod applied;
 mod cold_start;
 mod diagnostics;
+mod exchange_watch;
 mod hal_white;
 mod journal_facts;
+#[cfg(not(target_os = "android"))]
+mod replay_gate;
 mod sources;
 
 pub(in crate::vulkan_backend::camera) use hal_white::HalWhiteTracker;
@@ -35,16 +38,20 @@ use std::sync::Arc;
 use camera_contract::auto_exposure_carry::CameraTag;
 use camera_contract::frame_passport::{RawFramePassport, StreamPassport};
 use camera_contract::three_a::DirectiveGeneration;
-use camera_contract::white::{WhileAwaitingWhite, WhiteDirective, WhiteSourceRequest, WhiteTransition};
+use camera_contract::white::{WhileAwaitingWhite, WhiteDirective, WhiteRequestId, WhiteSourceRequest, WhiteTransition};
+use frame_journal::record::{FrameKey, WhiteExchangeRecord};
 use isp_model::color::chromaticity::Chromaticity;
 use isp_model::color::dng::DngColorProfile;
 use isp_model::color::white_point::CctDuv;
 
 use self::applied::AppliedWhite;
 use self::cold_start::{ColdStart, ColdStartVerdict};
+use self::exchange_watch::ExchangeWatch;
 use self::sources::SourceExecutor;
 use super::pipelines::IspPresentation;
 use crate::config::WhiteBalanceConfig;
+#[cfg(not(target_os = "android"))]
+use crate::viewfinder::white_replay::WhiteReplay;
 use crate::viewfinder::{ColdStartState, WhiteLinks};
 
 const LOG_TARGET: &str = "fasticamera::render::white_balance";
@@ -108,6 +115,13 @@ pub struct WhiteBalanceRunner {
     hal_white: Option<CctDuv>,
     /// Что холодный старт решил на последнем кадре `plan_frame` (для журнала: `white_frame.cold_start`).
     last_cold_start: Option<ColdStartNote>,
+    /// Заявка, на которую источник ответил на последнем кадре `plan_frame`.
+    answered_now: Option<WhiteRequestId>,
+    /// Обмен с движком, ждущий своего указания (для записи `white_exchange`).
+    exchange: ExchangeWatch,
+    /// Повтор сцены в темпе телефона придерживает указания до его кадров.
+    #[cfg(not(target_os = "android"))]
+    gate: Option<replay_gate::ReplayGate>,
     counters: RunnerCounters,
 }
 
@@ -136,6 +150,10 @@ impl WhiteBalanceRunner {
             hal: HalWhiteTracker::default(),
             hal_white: None,
             last_cold_start: None,
+            answered_now: None,
+            exchange: ExchangeWatch::default(),
+            #[cfg(not(target_os = "android"))]
+            gate: None,
             counters: RunnerCounters::default(),
         })
     }
@@ -144,16 +162,34 @@ impl WhiteBalanceRunner {
     pub fn forget_stream(&mut self) {
         self.bound = None;
         self.sources.forget_stream_readings();
+        self.answered_now = None;
+        self.exchange.forget();
+    }
+
+    /// Дальше играется записанная сцена: белая камеры уже велась, а в темпе телефона вопросы и указания идут по его
+    /// кадрам. Зовётся до первого кадра.
+    #[cfg(not(target_os = "android"))]
+    pub fn continue_scene(&mut self, replay: WhiteReplay) {
+        self.sources.continue_scene();
+        self.gate = replay.schedule.map(replay_gate::ReplayGate::new);
+    }
+
+    /// Обмен с движком, замкнувшийся на кадре `frame` последнего `plan_frame`. Зовёт только журнал.
+    pub fn exchange_on(&mut self, frame: FrameKey) -> Option<WhiteExchangeRecord> {
+        let from_answer = self.last_directive.and_then(|directive| directive.from_answer);
+        self.exchange.observe(frame, from_answer, self.answered_now)
     }
 
     /// План для нового кадра камеры (см. модуль). Вызывается до подготовки параметров ISP.
     pub fn plan_frame(&mut self, passport: &RawFramePassport) -> FramePlan {
-        self.refresh_directive();
+        self.refresh_directive(passport.sensor_timestamp.as_nanos());
         let request = self.request();
         let stream = self.bind_stream(passport);
+        let answered_before = self.sources.answered();
         self.sources.sync_request(request);
         self.sources.observe(passport);
         self.sources.collect_answers();
+        self.note_answer(answered_before);
         let cold_start_before = self.cold_start.state();
         let verdict = self.cold_start.decide(request.map(|request| request.while_awaiting));
         let shown = verdict != ColdStartVerdict::Hide;
@@ -189,8 +225,8 @@ impl WhiteBalanceRunner {
 
     /// Свежее указание владельца (если появилось): применяется один раз на поколение. Первое указание сессии
     /// показа — «последнее из ящика», то есть и указание, опубликованное до создания сессии.
-    fn refresh_directive(&mut self) {
-        let Some((generation, directive)) = self.directives.newer_than(self.applied_generation) else {
+    fn refresh_directive(&mut self, frame_sensor_ns: i64) {
+        let Some((generation, directive)) = self.next_directive(frame_sensor_ns) else {
             return;
         };
         let notable = directive_is_notable(self.last_directive.as_ref(), &directive);
@@ -202,6 +238,29 @@ impl WhiteBalanceRunner {
         } else {
             // Рука на шкале или вопрос источнику при видимой картинке (слежение спрашивает десять раз в секунду).
             tracing::debug!(target: LOG_TARGET, generation = generation.0, ?directive, "указание белой применено");
+        }
+    }
+
+    /// Указание, ещё не применённое: из ящика, а при повторе сцены в темпе телефона — каким оно видно на этом кадре.
+    fn next_directive(&mut self, frame_sensor_ns: i64) -> Option<(DirectiveGeneration, WhiteDirective)> {
+        #[cfg(not(target_os = "android"))]
+        if let Some(gate) = self.gate.as_mut() {
+            let (generation, visible) = gate.view(frame_sensor_ns, &self.directives)?;
+            let applied = self.applied_generation == Some(generation) && self.last_directive == Some(visible);
+            return (!applied).then_some((generation, visible));
+        }
+        #[cfg(target_os = "android")]
+        let _ = frame_sensor_ns;
+        self.directives.newer_than(self.applied_generation)
+    }
+
+    /// Запоминает, на что источник ответил на этом кадре.
+    fn note_answer(&mut self, answered_before: Option<WhiteRequestId>) {
+        let answered = self.sources.answered();
+        self.answered_now = answered.filter(|_| answered != answered_before);
+        #[cfg(not(target_os = "android"))]
+        if let (Some(gate), Some(request)) = (self.gate.as_mut(), self.answered_now) {
+            gate.note_answered(request);
         }
     }
 

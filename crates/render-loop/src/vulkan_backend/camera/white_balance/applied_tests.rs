@@ -17,6 +17,7 @@ fn directive(kelvin: f64, transition: WhiteTransition) -> WhiteDirective {
         white: setting_of(kelvin),
         transition,
         request: None,
+        from_answer: None,
     }
 }
 

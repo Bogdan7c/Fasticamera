@@ -70,6 +70,20 @@ impl MeteringVerdict {
     }
 }
 
+/// Что стало со статистикой кадра, отданной замеру: взята ли она в работу. Чем кончился сам замер, говорит
+/// [`MeteringVerdict`] — позже и через наблюдателя.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatisticsIntake {
+    /// Замер поставлен исполнителю.
+    Submitted,
+    /// Статистика чужого потока отброшена.
+    StreamStale,
+    /// Кадр не измеряется: причина та же, что у счётчика пропуска.
+    Skipped(SkippedMeasurement),
+    /// Область замера построить не удалось.
+    AreaUnavailable,
+}
+
 /// Почему исполнитель замера не дал результата (для события `ae_measurement_failed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeasurementFailure {

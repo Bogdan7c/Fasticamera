@@ -22,6 +22,13 @@ KNOWN_KINDS = frozenset(
     {
         "header",
         "camera_frame",
+        # «Время железа» (sim-11): кадр, получивший ответы видеокарты, и что с ними стало.
+        "answers_taken",
+        # «Время железа»: кадры обмена о белой между движком и рендером.
+        "white_exchange",
+        "answer_fate",
+        # Основа (sim-11): цветовое пространство экрана — на первом кадре каждого файла и при смене.
+        "screen_color",
         "video_step",
         "video_step_gpu",
         "encoder_submit",

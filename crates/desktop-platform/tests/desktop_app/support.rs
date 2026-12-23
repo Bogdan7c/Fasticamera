@@ -94,6 +94,8 @@ pub fn headless_options(data: &DataDir, source: Option<Arc<dyn CameraSource>>) -
         refresh_rate: RefreshRate::from_millihertz(MONITOR_MILLIHERTZ).expect("частота монитора"),
         source,
         frame_sums: None,
+        phone_tempo: None,
+        color_report: Default::default(),
         free_space: FreeSpace::OfTheDisk,
     }
 }

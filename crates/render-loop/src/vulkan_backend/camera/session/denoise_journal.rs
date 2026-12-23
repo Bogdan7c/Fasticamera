@@ -3,6 +3,8 @@
 //! Сессия — единственное место, где рядом лежат журнал и конвейеры: она несёт факты шумодава из прохода в журнал и
 //! ничего не решает (E10). Перевод фактов в записи — `journal/denoise.rs`.
 
+use frame_journal::record::AlignmentFate;
+
 use super::{CameraPipelines, CameraSession};
 use crate::viewfinder::AwbFrameIdentity;
 use crate::vulkan_backend::camera::pipelines::denoise_summaries::DenoiseJournalRequest;
@@ -30,15 +32,23 @@ impl CameraSession {
     /// ключом шага, который в нём работал. Ключи забираются всегда (даже если решатель не работал и сводок нет), иначе
     /// они дожили бы до чужого кадра. Вызывать ПОСЛЕ `pipelines.collect_slot` (его `collect_raw_slot` освобождает
     /// наборы дескрипторов близнецов, без чего сводки читать нельзя).
-    pub(super) fn journal_denoise_align_of_slot(&mut self, pipelines: &mut CameraPipelines, slot: usize) {
+    ///
+    /// Возвращает, что мост сделал с вердиктом слота (для `answer_fate`).
+    pub(super) fn journal_denoise_align_of_slot(
+        &mut self,
+        pipelines: &mut CameraPipelines,
+        slot: usize,
+    ) -> AlignmentFate {
         let outcome = pipelines.take_denoise_align_outcome(slot);
+        let fate = pipelines.take_denoise_align_fate(slot);
         self.viewfinder
             .journal_mut()
-            .note_denoise_align_collected(slot, outcome);
+            .note_denoise_align_collected(slot, outcome, fate);
         let summaries = pipelines.collect_denoise_summaries(slot);
         self.viewfinder
             .journal_mut()
             .note_denoise_summaries_collected(slot, summaries);
+        fate
     }
 
     /// Что шагу видео просить у шумодава для журнала: решение журнала (слой включён — сводки и плитки). Проверку сетки

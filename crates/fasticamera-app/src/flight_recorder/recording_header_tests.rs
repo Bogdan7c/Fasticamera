@@ -182,6 +182,10 @@ fn the_header_carries_the_format_of_the_file_and_never_a_storage_address() {
     );
     let settings = serde_json::to_value(&start.settings).expect("снимок — JSON");
     assert_eq!(settings["storage"], "saf_folder", "виден вид носителя");
+    assert_eq!(
+        settings["denoise_model_f_threshold"], 10.0,
+        "порог, по которому читают denoise_align.model_f_ratio"
+    );
     assert_eq!(settings["orientation_hint_degrees"], 90);
     assert!(
         !settings.to_string().contains("secret-folder"),

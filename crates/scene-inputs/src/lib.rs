@@ -20,16 +20,20 @@ mod brief;
 mod input_view;
 mod journal_state;
 mod outline;
+mod phone_tempo;
 mod placement;
 pub mod report;
 mod scene_inputs;
+mod screen_color;
 
 pub use brief::{FramePhase, SceneBrief, SceneClosure, WarmUpBoundary};
 pub use input_view::{FrameKeySource, cause_of, is_human_action, kind_label};
 pub use journal_state::{AvailableInputs, JournalAbsence, JournalInputsState, JournalProblem};
 pub use outline::{SceneOutline, SceneOutlineRun};
+pub use phone_tempo::{PhoneAnswer, PhoneTempoInputs};
 pub use placement::{FrameLocation, InputPlacement, PlacedInput, SequenceCheck};
 pub use scene_inputs::{PlacementError, SceneInputs};
+pub use screen_color::{SceneScreenColor, ScreenColorSpace};
 
 /// Словарь сцены, который встречается в сигнатурах этого crate: чтобы порту не тянуть формат сцены ради имён типов.
 pub use raw_series::scene::{

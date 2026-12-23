@@ -11,6 +11,7 @@ use raw_series::scene::{JournalAtClosing, SceneClosing, SceneEnding, SceneId, Sc
 use crate::environment::collect_facts;
 use crate::parts::ScenePorts;
 use crate::ports::StreamLossTotals;
+use crate::reference_lane::ReferenceTally;
 use crate::run_report::RecorderRunReport;
 use crate::scene::{JoinedScene, abandoned_journal};
 use crate::shared::SceneShared;
@@ -21,6 +22,7 @@ use crate::writer_stage::FramesWriter;
 pub struct StoppedScene {
     writer: Option<FramesWriter>,
     run_report: RecorderRunReport,
+    reference_tally: Option<ReferenceTally>,
     ending: SceneEnding,
     scene_id: SceneId,
     directory: std::path::PathBuf,
@@ -42,6 +44,7 @@ impl StoppedScene {
         Self {
             writer: Some(joined.writer),
             run_report: joined.run_report,
+            reference_tally: joined.reference_tally,
             ending,
             scene_id,
             directory,
@@ -73,6 +76,11 @@ impl StoppedScene {
     /// фаза без замеров — `None`. Закрытие сцены (`finish`) сюда не входит: его время меряет вызывающий.
     pub fn run_report(&self) -> &RecorderRunReport {
         &self.run_report
+    }
+
+    /// Сколько эталонов записано и пропущено; `None` — дорожки эталонов в сцене не было.
+    pub fn reference_tally(&self) -> Option<ReferenceTally> {
+        self.reference_tally
     }
 
     /// Пишет итог сцены. `journal` — где лежит закрытый журнал (или почему его нет).

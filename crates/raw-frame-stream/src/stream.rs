@@ -354,6 +354,19 @@ impl RawFrameProducer {
             .with_state(|state, deferred| state.promote_standby(standby_epoch, deferred))
     }
 
+    /// Пошаговый прогон на ПК, темп «как на телефоне» (E51): кадр с меткой `sensor_timestamp` эпохи `epoch` телефон
+    /// вытеснил из очереди видоискателя. Предупредить ДО его подачи: кадр опубликуется как обычно (кольцо, очереди
+    /// «ни одного молча», паспорт с ответом камеры), а из ячейки видоискателя тут же уйдёт переполнением — именно
+    /// этот кадр, а не старейший. Чужая эпоха — no-op. На телефоне метода нет: там очередь переполняется сама.
+    #[cfg(not(target_os = "android"))]
+    pub fn expect_viewfinder_overflow(&self, epoch: StreamEpoch, sensor_timestamp: SensorTimestamp) {
+        self.hub.with_state(|state, _| {
+            if state.accepts(epoch) {
+                state.phone_overflow = Some(sensor_timestamp);
+            }
+        })
+    }
+
     pub fn offer_frame(&self, epoch: StreamEpoch, frame: OfferedFrame, now: Instant) -> OfferOutcome {
         self.hub
             .with_camera_state(|state, deferred| state.offer_frame(epoch, frame, now, deferred))

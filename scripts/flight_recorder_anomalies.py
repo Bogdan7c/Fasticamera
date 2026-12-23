@@ -23,6 +23,7 @@ from flight_recorder_lan_share import EVENT_NAME as LAN_SHARE_EVENT
 from flight_recorder_lan_share import find_lan_share_anomalies
 from flight_recorder_losses import EVENT_NAME as RECORDS_LOST_EVENT
 from flight_recorder_losses import describe_loss, loss_frame_reference, loss_text
+from flight_recorder_pace import SKIPPED_EVENT
 from flight_recorder_scene import SCENE_EVENT_NAMES, find_scene_anomalies
 from flight_recorder_scene_switch import is_stream_junction, main_stream_junctions
 from flight_recorder_speed_anomalies import find_speed_anomalies
@@ -166,6 +167,8 @@ def _events(journal: Journal, collector: _Collector, thresholds: Thresholds) -> 
             continue  # события сцены: штатные (старт, разгон, сброс памяти) аномалией не считаются, нештатные разбирает find_scene_anomalies
         if name == DISCARD_EVENT:
             continue  # выброшенные кадры собирает find_discard_anomalies: справка по серии, а не строка на кадр
+        if name == SKIPPED_EVENT:
+            continue  # намеренный пропуск (серия, вспышка, замещение в фото-видоискателе) — норма; счёт есть в сводке
         if name == LAN_SHARE_EVENT:
             continue  # состояние раздачи сцен собирает find_lan_share_anomalies: одна справка на журнал, а не строка на событие
         if name == RECORDS_LOST_EVENT:

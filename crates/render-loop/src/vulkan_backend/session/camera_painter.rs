@@ -105,6 +105,7 @@ pub(super) fn create_camera_painter(
             display_facts: (info.display_color_space, info.logical_extent),
             video_path_switches: VideoPathSwitches::from_config(&config.video_path_ab, &config.video_steps),
             time,
+            reference_frames: config.reference_frames.clone(),
         },
     )
     .map_err(|failure| {
@@ -116,6 +117,17 @@ pub(super) fn create_camera_painter(
         })
     })?;
     session.attach_active_warp_slot(active_warp_slot);
+    // Темп пошагового прогона переживает пересоздание рисовальщика вместе с конфигом бэкенда.
+    #[cfg(not(target_os = "android"))]
+    session.follow_answer_schedule(config.answer_schedule.clone());
+    #[cfg(not(target_os = "android"))]
+    if let Some(replay) = config.white_replay.clone() {
+        session.continue_scene(replay);
+    }
+    #[cfg(not(target_os = "android"))]
+    if let Some(start) = config.material_start.clone() {
+        session.follow_material_start(start);
+    }
     // Пульт потока (если он уже выдан): шаги видео и кадры экрана будят поток событием «GPU закончил».
     if let Some(wake) = camera.feed.render_wake.clone() {
         session.set_encoder_attach_wake(wake.clone());
@@ -430,6 +442,15 @@ impl crate::vulkan_backend::VulkanDisplayBackend {
         match self.attached.as_ref()?.chain.as_ref().map(|chain| &chain.painter) {
             Some(super::Painter::Camera { pipelines, .. }) => Some(pipelines.screen_view_assist()),
             _ => None,
+        }
+    }
+
+    /// Тестовый шов: байты приёмных буферов эталонов; `None` — нет присоединённой сессии камеры.
+    pub fn reference_buffer_bytes(&self) -> Option<u64> {
+        let chain = self.attached.as_ref().and_then(|display| display.chain.as_ref())?;
+        match &chain.painter {
+            super::Painter::Camera { session, .. } => Some(session.reference_buffer_bytes()),
+            super::Painter::TestPattern(_) => None,
         }
     }
 

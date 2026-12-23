@@ -19,6 +19,7 @@ import raw_series_pull as pull  # noqa: E402  (пути к scripts/ и scripts/t
 import raw_series_pull_config as config  # noqa: E402
 from device_thermal_log import AdbResult  # noqa: E402
 from raw_series_pull_fakes import LEGACY_ROOT, SCENES_ROOT, SERIAL, FakePhone  # noqa: E402
+from raw_series_pull_manifest import expected_file_names  # noqa: E402
 
 # Эталон сцены, написанный настоящим писателем (``crates/raw-series/tests/scene_fixture.rs``).
 REAL_SCENE_FIXTURE = Path(__file__).resolve().parent.parent.parent / "crates/raw-series/tests/fixtures/v2_scene"
@@ -72,6 +73,19 @@ class PullTestCase(unittest.TestCase):
         """Каждый файл записи на ПК побайтно равен файлу телефона (и лишних нет)."""
         downloaded = {entry.name: entry.read_bytes() for entry in (self.destination / record_id).iterdir()}
         self.assertEqual(downloaded, originals)
+
+
+class ReferenceFramesExpectedTest(unittest.TestCase):
+    """Кадры-эталоны (FR124): манифест печатает индекс, байты обязаны лежать рядом до скачивания и удаления."""
+
+    def test_the_reference_bytes_are_expected_exactly_when_their_index_is_sealed(self) -> None:
+        sealed = {"name": "reference-video.frames.jsonl", "bytes": 10, "crc32c": "00000000"}
+        gyro = {"name": "gyro.jsonl", "bytes": 10, "crc32c": "00000000"}
+        self.assertEqual(
+            expected_file_names({"files": [gyro, sealed]}),
+            ["gyro.jsonl", "reference-video.frames.jsonl", "reference-video.frames.bin"],
+        )
+        self.assertEqual(expected_file_names({"files": [gyro]}), ["gyro.jsonl"])
 
 
 class PullScenarioTest(PullTestCase):

@@ -102,6 +102,8 @@ pub(in crate::vulkan_backend::camera) fn emit_frame_lost(sink: &JournalSink, los
             pts_ns: loss.pts_ns,
             lost_frames: None,
             frame_number: None,
+            // Эти потери приходят с пути кадра от камеры: очередь камеры и кодер, названного места у них нет.
+            place: None,
         })
     });
 }

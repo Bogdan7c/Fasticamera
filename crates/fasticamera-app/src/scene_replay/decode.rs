@@ -29,6 +29,10 @@ pub(super) fn action_of(input: &JournalInput) -> Option<HumanAction> {
         | JournalInput::BatteryCurrent(_)
         | JournalInput::ThermalChanged(_)
         | JournalInput::SensorDelivery(_)
+        | JournalInput::AnswersTaken(_)
+        | JournalInput::WhiteExchange(_)
+        | JournalInput::QueueOverflow(_)
+        | JournalInput::ScreenColor(_)
         | JournalInput::SettingsState(_)
         | JournalInput::WhiteHeld(_) => return None,
         JournalInput::RecordStart(_) => HumanAction::RecordStart,

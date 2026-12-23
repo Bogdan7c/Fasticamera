@@ -43,13 +43,18 @@ fn wait_playback(app: &InProcessApp, what: &str, accept: impl Fn(&Value) -> bool
     .unwrap_or_else(|| panic!("не дождались: {what}; {}", playback(app)))
 }
 
-/// Ключи пометок «сцена этого не исполнила / несравнимо» — по одному разу, без порядка появления.
+/// Пометка «ПК не успевает за темпом сцены»: говорит о загрузке компьютера, а не о камере.
+const PC_LAG_NOTICE: &str = "pace.lag";
+
+/// Ключи пометок «сцена этого не исполнила / несравнимо» — по одному разу, без порядка появления. Отставание ПК не в
+/// счёт: оно честно появляется под нагрузкой, и его проверяют тесты темпа в `replay-camera`.
 fn notice_keys(app: &InProcessApp) -> BTreeSet<String> {
     app.command("notices")["report"]
         .as_array()
         .expect("список пометок")
         .iter()
         .map(|notice| notice["key"].as_str().expect("ключ пометки").to_owned())
+        .filter(|key| key != PC_LAG_NOTICE)
         .collect()
 }
 

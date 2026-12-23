@@ -40,6 +40,8 @@ pub mod video_still;
 pub mod video_teardown_budget;
 pub mod white_balance;
 pub mod white_links;
+#[cfg(not(target_os = "android"))]
+pub mod white_replay;
 pub mod work_suppression;
 
 pub use auto_exposure::{AutoExposureCounters, AutoExposureDiagnostics, AutoExposureLinks};

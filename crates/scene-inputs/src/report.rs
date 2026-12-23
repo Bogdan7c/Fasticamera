@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 
+use frame_journal::input_reader::PaceRecords;
 use frame_journal::record::{InputCause, InputKind};
 
 use crate::brief::{FramePhase, SceneClosure, WarmUpBoundary};
@@ -123,6 +124,11 @@ fn write_available_summary(text: &mut String, inputs: &AvailableInputs) {
         seal_text(inputs.file_check),
         inputs.lines.len()
     );
+    // Без этой строки нули ниже у старой сборки выглядели бы как «потерь и ответов не было».
+    match inputs.pace_records {
+        PaceRecords::Written { version } => line!(text, "Набор «время железа»: {version}"),
+        PaceRecords::NotWritten => line!(text, "Набор «время железа»: сборка его не писала"),
+    }
     let counts = inputs.counts_by_kind();
     for (label, count) in &counts {
         line!(text, "  {label}: {count}");
@@ -146,7 +152,14 @@ fn write_available_summary(text: &mut String, inputs: &AvailableInputs) {
         inputs.unreadable_lines,
         if inputs.truncated_tail { "да" } else { "нет" }
     );
-    for kind in COUNTED_ONLY.iter().chain([&InputKind::SensorDelivery]) {
+    let pace_kinds = [
+        InputKind::SensorDelivery,
+        InputKind::AnswersTaken,
+        InputKind::WhiteExchange,
+        InputKind::QueueOverflow,
+        InputKind::ScreenColor,
+    ];
+    for kind in COUNTED_ONLY.iter().chain(&pace_kinds) {
         let label = kind_label(*kind);
         line!(text, "Записей {label}: {}", counts.get(label).copied().unwrap_or(0));
     }

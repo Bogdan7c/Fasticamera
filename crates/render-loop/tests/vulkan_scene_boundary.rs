@@ -498,6 +498,7 @@ fn white_directive(
         },
         transition,
         request: None,
+        from_answer: None,
     }
 }
 

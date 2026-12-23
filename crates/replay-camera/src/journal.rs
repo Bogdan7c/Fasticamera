@@ -9,7 +9,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -20,8 +20,8 @@ use crate::scene_time::SceneTime;
 
 /// Сколько ждать записи очереди на диск при остановке.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
-/// Через сколько без строк поток сбрасывает буфер файла на диск.
-const IDLE_FLUSH: Duration = Duration::from_millis(100);
+/// Как часто поток без новых строк проверяет, не нужно ли назвать потерянные.
+const IDLE_CHECK: Duration = Duration::from_millis(100);
 
 /// Перевод времени сцены на часы ПК: метке сцены `scene_ns` отвечает метка ПК `pc_ns`, дальше сдвиг постоянен.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -324,14 +324,38 @@ impl RunJournal {
     }
 }
 
+/// Все ручки журнала закрыты: строк больше не будет.
+struct EndOfJournal;
+
+/// Следующее сообщение; `None` — за [`IDLE_CHECK`] ничего не пришло.
+///
+/// Перед ожиданием буфер уходит на диск. Ждать для этого паузы в строках нельзя: кадры идут чаще любого разумного
+/// срока, и журнал живого прогона лежал бы в памяти, пока буфер не заполнится. Пачка строк при этом по-прежнему
+/// пишется одним обращением к диску.
+fn next_message(file: &mut BufWriter<File>, receiver: &Receiver<Message>) -> Result<Option<Message>, EndOfJournal> {
+    match receiver.try_recv() {
+        Ok(message) => return Ok(Some(message)),
+        Err(TryRecvError::Disconnected) => return Err(EndOfJournal),
+        Err(TryRecvError::Empty) => {}
+    }
+    if let Err(error) = file.flush() {
+        // Строки остались в буфере; о той же беде скажет и следующая запись.
+        tracing::debug!(%error, "журнал прогона не сброшен на диск");
+    }
+    match receiver.recv_timeout(IDLE_CHECK) {
+        Ok(message) => Ok(Some(message)),
+        Err(RecvTimeoutError::Timeout) => Ok(None),
+        Err(RecvTimeoutError::Disconnected) => Err(EndOfJournal),
+    }
+}
+
 fn write_lines(mut file: BufWriter<File>, receiver: &Receiver<Message>, lost: &AtomicU64, time: &SceneTime) {
     let mut reported_lost = 0;
     let mut broken = false;
     loop {
-        let message = match receiver.recv_timeout(IDLE_FLUSH) {
-            Ok(message) => Some(message),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => break,
+        let message = match next_message(&mut file, receiver) {
+            Ok(message) => message,
+            Err(EndOfJournal) => break,
         };
         let total_lost = lost.load(Ordering::Relaxed);
         let outcome = (|| -> std::io::Result<()> {
@@ -365,5 +389,40 @@ fn write_lines(mut file: BufWriter<File>, receiver: &Receiver<Message>, lost: &A
     }
     if let Err(error) = file.flush() {
         tracing::error!(%error, "журнал прогона не дописан");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Строки идут чаще любой паузы, как кадры живого прогона: файл обязан расти сразу, а не когда заполнится буфер.
+    #[test]
+    fn lines_reach_the_file_while_the_run_goes_on() {
+        const LINE_PERIOD: Duration = Duration::from_millis(5);
+        /// Больше строк за тест не пишется: все вместе они меньше буфера файла, сам он на диск не уйдёт.
+        const MOST_LINES: u64 = 100;
+        let path = std::env::temp_dir().join(format!("replay-journal-live-{}.jsonl", std::process::id()));
+        let time = SceneTime::running(1_000, Duration::ZERO, Duration::from_millis(1));
+        let journal = RunJournal::create(&path, 64, time).expect("журнал");
+
+        let mut seen_on_line = None;
+        for epoch in 0..MOST_LINES {
+            journal.record(&Record::StreamEnded {
+                role: StreamRole::Primary,
+                epoch,
+            });
+            std::thread::sleep(LINE_PERIOD);
+            if std::fs::read_to_string(&path).expect("файл").contains("stream_ended") {
+                seen_on_line = Some(epoch);
+                break;
+            }
+        }
+        drop(journal);
+
+        let written = std::fs::read_to_string(&path).expect("файл").lines().count() as u64;
+        std::fs::remove_file(&path).expect("уборка");
+        let seen_on_line = seen_on_line.expect("пока строки шли, файл оставался пустым");
+        assert_eq!(written, seen_on_line + 1, "после закрытия в файле все строки");
     }
 }

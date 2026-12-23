@@ -14,6 +14,7 @@
 //! Проверка не останавливается на первой находке: испорченная строка индекса не мешает проверить остальные.
 
 mod frames;
+mod reference_frames;
 mod references;
 mod report;
 
@@ -57,6 +58,7 @@ pub fn verify_scene(directory: &Path) -> Result<SceneVerifyReport, SceneReadErro
         check_unlisted_segments(directory, &reader, &mut findings)?;
     }
     references::check_frame_references(&mut reader, &mut findings)?;
+    reference_frames::check_reference_frames(directory, &mut findings)?;
     for warning in reader.warnings() {
         match warning {
             SceneWarning::FileMissing { file } => findings.push_missing_file(file),

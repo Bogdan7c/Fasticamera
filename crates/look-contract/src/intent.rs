@@ -5,6 +5,7 @@ use crate::control::{BandAxis, GlobalKnob, LookControl};
 use crate::knob::LookKnob;
 use crate::preset::{PresetId, PresetName, UserPresetId};
 use crate::primaries::PrimaryChannel;
+use crate::recipe::LookRecipe;
 use crate::settings::LookSettings;
 use crate::tone_base::ToneBaseModel;
 use crate::wheels::{WheelPush, WheelZone};
@@ -87,6 +88,10 @@ pub enum LookIntent {
     DeletePreset(UserPresetId),
     /// Отбросить правки поверх: вернуть значения активного пресета.
     DiscardEdits,
+    /// «Весь вид (основа и ручки) = этот рецепт, только на этот прогон»: повтор записанной сцены и агент на ПК; экран
+    /// такого намерения не шлёт. Пресеты владельца и активный вид в файле не меняются. Это намерение, а не правка
+    /// библиотеки в обход исполнителя: применение и запись вида в журнал идут у одного владельца на одном потоке.
+    ShowForThisRun(LookRecipe),
 }
 
 /// Какой вид показывает видоискатель: «чистая» картинка или с правками (решение 189, кнопка «показать основу»).

@@ -154,11 +154,14 @@ fn frames_lost_to_a_busy_encoder_are_named_in_the_journal_and_the_sum_balances()
         .iter()
         .map(|record| {
             assert_eq!(record["reason"], "encoder_busy", "причина — кодер занят: {record}");
-            assert!(
-                record.get("seq").is_none(),
-                "у вытесненного кадра номера нет, выдумывать его нельзя: {record}"
+            let sensor_ns = JournalFile::int(record, "sensor_ns");
+            let seq = usize::try_from(unsigned(record, "seq")).expect("номер кадра");
+            assert_eq!(
+                frame_timestamp(seq),
+                sensor_ns,
+                "номер и метка — одного кадра: {record}"
             );
-            JournalFile::int(record, "sensor_ns")
+            sensor_ns
         })
         .collect();
     assert_eq!(lost_stamps.len(), lost.len(), "каждая потеря — отдельный кадр");

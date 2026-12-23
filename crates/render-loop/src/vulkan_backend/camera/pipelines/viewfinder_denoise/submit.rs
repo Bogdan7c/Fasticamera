@@ -6,6 +6,7 @@
 
 use denoise_model::{FusedSpatialMode, RestartReason, ViewfinderPolicyState};
 use denoise_vulkan::FusedOutcome;
+use frame_journal::record::AlignmentFate;
 use isp_vulkan::viewfinder::{FrontPassSlotReport, ViewfinderError};
 
 use super::ViewfinderDenoisePass;
@@ -185,5 +186,10 @@ impl ViewfinderDenoisePass {
     /// `None` — решатель в слоте не работал).
     pub(in crate::vulkan_backend::camera) fn take_align_outcome(&mut self, slot: usize) -> Option<AlignOutcome> {
         self.motion_bridge.take_align_outcome(slot)
+    }
+
+    /// Журнал: что мост сделал с вердиктом слота (отдаётся один раз).
+    pub(in crate::vulkan_backend::camera) fn take_align_fate(&mut self, slot: usize) -> AlignmentFate {
+        self.motion_bridge.take_align_fate(slot)
     }
 }

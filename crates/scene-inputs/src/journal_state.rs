@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use frame_journal::input_reader::{InputLine, InputReadError, JournalInputs, OrdinalGap, read_journal_inputs};
+use frame_journal::input_reader::{
+    InputLine, InputReadError, JournalInputs, OrdinalGap, PaceRecords, read_journal_inputs,
+};
 use raw_series::scene::{JournalLink, SCENE_FORMAT_VERSION, SceneFacts, SceneReadError, SceneReader, SealCheck};
 use thiserror::Error;
 
@@ -25,6 +27,9 @@ pub struct AvailableInputs {
     pub unreadable_lines: u64,
     /// Последняя строка файла оборвана: процесс убит до закрытия журнала.
     pub truncated_tail: bool,
+    /// Писала ли сборка записи «времени железа» (ответы видеокарты, потери с ключом, пропуски): без них их
+    /// отсутствие ничего не значит.
+    pub pace_records: PaceRecords,
 }
 
 impl AvailableInputs {
@@ -90,6 +95,7 @@ impl JournalInputsState {
                 skipped_by_kind: _,
                 unreadable_lines,
                 truncated_tail,
+                pace_records,
             }) => Self::Available(AvailableInputs {
                 schema,
                 file_check: file.check,
@@ -97,6 +103,7 @@ impl JournalInputsState {
                 ordinal_gaps,
                 unreadable_lines,
                 truncated_tail,
+                pace_records,
             }),
             Ok(JournalInputs::PredatesInputs { schema }) => Self::PredatesInputs {
                 schema,

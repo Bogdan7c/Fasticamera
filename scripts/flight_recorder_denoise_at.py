@@ -44,6 +44,25 @@ def _offset_length(tile: dict) -> float | None:
     return None
 
 
+def _model_choice_line(record: dict, threshold: object) -> str | None:
+    """Строка о выборе модели по F-тесту решателя; журнал без этих полей (старый) — ``None``, строки нет.
+
+    ``model_f_ratio`` и ``model_rss_perspective`` — разбор решения видеокарты: по ним видно, согласна ли выбранная модель
+    с собственным F (гомография тогда и только тогда, когда F не меньше порога из заголовка).
+    """
+    if "model_f_ratio" not in record:
+        return None
+    ratio = record.get("model_f_ratio")
+    if not isinstance(ratio, (int, float)):
+        return "    выбор модели: F-тест не считался"
+    known = isinstance(threshold, (int, float))
+    line = f"    выбор модели: F {ratio:.2f} при пороге {threshold if known else 'н/д'}, сумма квадратов остатков гомографии {record.get('model_rss_perspective')} px²"
+    model = record.get("model")
+    if known and model in ("affine", "perspective") and (model == "perspective") != (ratio >= threshold):
+        line += " — МОДЕЛЬ НЕ СОГЛАСНА С F"
+    return line
+
+
 def _tile_summary(align: dict) -> dict:
     """Статусы 24 плиток, сетка и наибольший остаточный сдвиг ``offset_px``; плиток нет (копия не снята) — ``present: False``.
 
@@ -117,7 +136,12 @@ def denoise_section_of_frame(index: DenoiseIndex, frame: FrameRecords, threshold
     aligns = index.aligns_by_sensor_ns.get(sensor_ns, [])
     section["frame"] = frames[0] if frames else None
     if aligns:
-        section["align"] = {"record": {key: value for key, value in aligns[0].items() if key != "tiles"}, "tiles": _tile_summary(aligns[0])}
+        settings = index.journal.header.get("settings")
+        section["align"] = {
+            "record": {key: value for key, value in aligns[0].items() if key != "tiles"},
+            "tiles": _tile_summary(aligns[0]),
+            "model_f_threshold": settings.get("denoise_model_f_threshold") if isinstance(settings, dict) else None,
+        }
     section["history_bursts"] = [
         {**burst.to_json(), "description": describe_burst(burst, thresholds)}
         for burst in find_rejected_bursts(index, thresholds, include_prehistory=True)
@@ -197,6 +221,9 @@ def _frame_lines(section: dict) -> list[str]:
             f"согласных {record.get('inlier_tiles')} из {record.get('attempted_tiles')} (нужно {record.get('required_inliers')}), "
             f"остаток {record.get('residual_px')} px, ожидаемая ошибка {record.get('expected_error_px')} px"
         )
+        choice = _model_choice_line(record, align["model_f_threshold"])
+        if choice is not None:
+            lines.append(choice)
         if tiles["present"]:
             offset = tiles["offset_px_max"]
             shift = "сошедшихся плиток нет" if offset is None else f"наибольший остаточный сдвиг сошедшейся плитки (поверх гироскопа) {offset:.2f} px"

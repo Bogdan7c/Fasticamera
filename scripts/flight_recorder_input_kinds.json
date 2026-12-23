@@ -1,5 +1,5 @@
 {
-  "comment": "Перечень видов-входов журнала (k, подвид). Не править руками: файл порождает тест crates/frame-journal/tests/input_kinds_json.rs из InputKind::ALL; читает scripts/flight_recorder_input_kinds.py. Подвид sub - значение поля action у k=action и поля event у k=event; у прочих видов null.",
+  "comment": "Перечень видов-входов журнала (k, подвид). Не править руками: файл порождает тест crates/frame-journal/tests/input_kinds_json.rs из InputKind::ALL; читает scripts/flight_recorder_input_kinds.py. Подвид sub - значение поля action у k=action и поля event у k=event; у прочих видов null. Поле reason есть только там, где входом является часть событий подвида: тогда строка - вход, лишь когда её поле reason совпало.",
   "kinds": [
     {"k": "action", "sub": "exposure_bias"},
     {"k": "action", "sub": "exposure_tracking_pause"},
@@ -19,13 +19,17 @@
     {"k": "action", "sub": "white_held"},
     {"k": "action", "sub": "white_manual"},
     {"k": "action", "sub": "white_take"},
+    {"k": "answers_taken", "sub": null},
     {"k": "battery_current", "sub": null},
     {"k": "camera_frame", "sub": null},
+    {"k": "event", "sub": "frame_lost", "reason": "queue_overflow", "without": "place"},
     {"k": "event", "sub": "thermal_changed"},
     {"k": "look_recipe", "sub": null},
     {"k": "power_sample", "sub": null},
+    {"k": "screen_color", "sub": null},
     {"k": "sensor_delivery", "sub": null},
     {"k": "settings_change", "sub": null},
-    {"k": "settings_state", "sub": null}
+    {"k": "settings_state", "sub": null},
+    {"k": "white_exchange", "sub": null}
   ]
 }

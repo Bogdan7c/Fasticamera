@@ -48,8 +48,10 @@ impl CameraSession {
                 self.importer.release_all_imports_gpu_idle();
                 self.waits_in_flight.clear();
                 self.bench.release_all_gpu_idle(self.viewfinder.headroom_mut());
+                self.reference.collect_all();
             }
             Err(error) => {
+                self.reference.leak_in_flight();
                 let leaked = self.ledger.leak_all();
                 self.stats.leases_leaked_on_teardown += leaked as u64;
                 tracing::error!(

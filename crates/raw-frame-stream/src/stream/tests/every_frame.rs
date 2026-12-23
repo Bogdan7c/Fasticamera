@@ -80,6 +80,7 @@ fn queue_state_reports_depth_and_each_overflowed_frame_in_one_read_and_resets() 
     assert_eq!(
         after_overflow.overflowed,
         vec![OverflowedFrame {
+            sequence: 0,
             sensor_timestamp_ns: 1_000,
             camera_lost_before: 0
         }],

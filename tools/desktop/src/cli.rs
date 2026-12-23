@@ -13,6 +13,7 @@ use camera_source::{EndOfMaterial, PlaybackPace};
 use desktop_platform::agent::command::parse_pace;
 use desktop_platform::storage::DataRoot;
 
+use crate::reconcile::args::{ReconcileArgs, parse_reconcile};
 use crate::stepped::args::{CompareArgs, PlayArgs, VerifyArgs, parse_compare, parse_play, parse_verify};
 
 /// Код выхода при неверном вызове (`EX_USAGE` из sysexits, как у `scripts/ci-checks.sh`).
@@ -62,6 +63,8 @@ pub const USAGE: &str = "\
     --layers all|none|СЛОЙ,…   слои журнала прогона (по умолчанию все)
     --run-dir ПАПКА        куда сложить прогон (новая папка)
     --read-delay МС        замедлить чтение сцены (помеха, на результат не влияет)
+    --reference-frames like-scene
+                           сложить в папку прогона готовые кадры на метках эталонов сцены (нужен --record scene)
   fasticamera-desktop steps [ФЛАГИ play]
     то же, но шагает и нажимает агент: ctl --socket ПАПКА_ПРОГОНА/control.sock КОМАНДА…
     КОМАНДА: play N | play to КАДР | play rest | tick [N] | set ПУТЬ=JSON | status | finish и команды приложения (tap, drag, snapshot…);
@@ -70,6 +73,17 @@ pub const USAGE: &str = "\
     сыграть дважды и сравнить; помехи — во втором прогоне
   fasticamera-desktop compare ПЕРВАЯ ВТОРАЯ
     сравнить два прогона; код выхода 0 — совпали, 1 — разошлись, 2 — сравнить нельзя
+
+Сверка порта с телефоном (таблица по системам в stderr, JSON в stdout):
+  fasticamera-desktop reconcile --scene ИМЯ|КАТАЛОГ [ФЛАГИ play] [--out ОТЧЁТ.json] [--tolerances ФАЙЛ]
+    играет сцену (запись видео — как в сцене) и сверяет её журнал телефона с журналом прогона
+  fasticamera-desktop reconcile --scene ИМЯ|КАТАЛОГ --run ПАПКА_ПРОГОНА [--out ОТЧЁТ.json]
+    сверить готовый прогон без проигрывания
+    --tolerances ФАЙЛ      допуски (по умолчанию tools/desktop/config/reconcile-tolerances.json)
+    --systems ИМЯ,ИМЯ      сверять только эти системы из required_systems файла допусков (tempo — всегда);
+                           нужно, когда слой на телефоне не включали; сужение печатается в отчёте
+    код выхода 0 — сверено всё обещанное и сошлось; 1 — разошлось (даже если сверено не всё);
+    2 — «сверено частично» (расхождений нет, перечень пропусков в отчёте), «сверить нельзя» или ошибка
 
 Окно: Ctrl+= крупнее, Ctrl+- мельче, Ctrl+0 по высоте монитора; колесо — щипок; Ctrl+перетаскивание — точный щипок;
 PageUp/PageDown — кнопки громкости; Ctrl+стрелки — поворот телефона; Ctrl+B — приложение в фон / вернуть.
@@ -185,6 +199,8 @@ pub enum Invocation {
     Verify(VerifyArgs),
     /// Сравнить два готовых прогона.
     Compare(CompareArgs),
+    /// Сверить прогон с журналом телефона.
+    Reconcile(Box<ReconcileArgs>),
     /// Показать справку.
     Help,
 }
@@ -241,6 +257,9 @@ pub fn parse_invocation(args: &[String], defaults: &RepoDefaults) -> Result<Invo
         Some("steps") => parse_play(&args[1..], defaults).map(|play| Invocation::Steps(Box::new(play))),
         Some("verify") => parse_verify(&args[1..], defaults).map(Invocation::Verify),
         Some("compare") => parse_compare(&args[1..], defaults).map(Invocation::Compare),
+        Some("reconcile") => {
+            parse_reconcile(&args[1..], defaults).map(|reconcile| Invocation::Reconcile(Box::new(reconcile)))
+        }
         Some("--help" | "-h") => Ok(Invocation::Help),
         _ => parse_run(args, defaults),
     }

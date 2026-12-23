@@ -273,6 +273,7 @@ pub fn one_of_each_kind(seq: u64) -> Vec<BaseRecord> {
             pts_ns: None,
             lost_frames: None,
             frame_number: None,
+            place: None,
         }),
     ]
 }

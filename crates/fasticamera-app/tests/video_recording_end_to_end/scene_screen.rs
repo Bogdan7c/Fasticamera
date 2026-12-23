@@ -12,7 +12,8 @@ use camera_screen::{ScreenAction, VideoAlert};
 use fasticamera::camera_screen_source::{ModeKind, ShutterActivity};
 use fasticamera::video_control::AppPresence;
 use raw_series::scene::{SceneCompletion, SceneEnding, SceneReader, SceneStream, verify_scene};
-use settings_contract::{LockCameraSetting, RawSceneSwitch, SettingChange};
+use render_loop::reference_frames::{ReferenceKey, ReferenceSelection, ReferenceSkip};
+use settings_contract::{LockCameraSetting, RawSceneSwitch, ReferenceFramesSwitch, SettingChange};
 use shell_contract::clock::MonotonicNanos;
 use video_contract::DualCamToggle;
 
@@ -359,4 +360,85 @@ fn a_pause_command_that_bypasses_the_screen_is_refused_by_the_driver_and_the_sce
         video_contract::RecordingState::Recording,
         "сцена не стала на паузу"
     );
+}
+
+/// Снимает сцену тапом по затвору и возвращает каталог сцены; `during` выполняется, пока сцена идёт.
+fn record_scene_by_shutter(
+    stand: &mut ScreenStand,
+    parts: &ScenePlatformParts,
+    during: impl FnOnce(&ScenePlatformParts),
+) -> std::path::PathBuf {
+    let shutter = stand.shutter_center_pt();
+    stand.tap(shutter);
+    stand.pump_until("сцена пошла", |s| s.report().state.video_recorder_recording);
+    let begun = std::time::Instant::now();
+    stand.pump_until("прошёл разгон сцены", |_| {
+        begun.elapsed() > std::time::Duration::from_millis(300)
+    });
+    during(parts);
+    stand.tap(shutter);
+    stand.pump_until("сцена закрылась", |s| {
+        !s.report().state.video_recorder_recording
+    });
+    parts.scene_directories().first().cloned().expect("каталог сцены")
+}
+
+#[test]
+fn reference_frames_toggle_opens_the_capture_for_the_scene_only_and_its_outcome_reaches_the_scene_files() {
+    let (mut stand, parts) = scene_stand("screen-references", |_| {});
+    stand
+        .store
+        .apply(SettingChange::DebugReferenceFrames(ReferenceFramesSwitch::On));
+    stand.ui_frames(4);
+    assert!(parts.reference.current().is_none(), "до записи ничего не снимается");
+
+    let directory = record_scene_by_shutter(&mut stand, &parts, |parts| {
+        let request = parts.reference.current().expect("на время сцены заявка открыта");
+        assert_eq!(request.buffers.get(), 3);
+        assert!(matches!(
+            request.selection,
+            ReferenceSelection::EveryPeriodFromSceneStart { period } if period == std::time::Duration::from_secs(1)
+        ));
+        // Рендера в стенде нет: пропуск называет сам тест тем же входом, каким назвал бы поток рендера.
+        let key = ReferenceKey {
+            sequence: 41,
+            sensor_ns: 42,
+        };
+        request.sink.skipped(key, ReferenceSkip::BuffersBusy);
+        // Копия, которая так и не вернулась с видеокарты до конца сцены.
+        request.sink.copy_started(ReferenceKey {
+            sequence: 43,
+            sensor_ns: 44,
+        });
+        // Срок на скрытом кадре, так и не дождавшийся показанного.
+        request.sink.deadline_waiting(ReferenceKey {
+            sequence: 45,
+            sensor_ns: 46,
+        });
+    });
+
+    assert!(parts.reference.current().is_none(), "после сцены заявка закрыта");
+    let index = std::fs::read_to_string(directory.join("reference-video.frames.jsonl")).expect("индекс эталонов");
+    assert!(
+        index.contains(r#""sequence":41,"sensor_ns":42,"reason":"buffers_busy""#),
+        "{index}"
+    );
+    assert!(
+        index.contains(r#""sequence":43,"sensor_ns":44,"reason":"scene_ended""#),
+        "кадр, летевший в конце сцены, назван: {index}"
+    );
+    assert!(
+        index.contains(r#""sequence":45,"sensor_ns":46,"reason":"no_picture""#),
+        "срок без картинки назван: {index}"
+    );
+    assert!(verify_scene(&directory).expect("сцена читается").is_usable());
+}
+
+#[test]
+fn with_reference_frames_off_the_scene_opens_no_capture_and_writes_no_reference_files() {
+    let (mut stand, parts) = scene_stand("screen-no-references", |_| {});
+    let directory = record_scene_by_shutter(&mut stand, &parts, |parts| {
+        assert!(parts.reference.current().is_none(), "тумблер выключен");
+    });
+    assert!(!directory.join("reference-video.frames.jsonl").exists());
 }

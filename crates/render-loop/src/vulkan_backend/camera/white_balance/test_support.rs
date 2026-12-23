@@ -179,6 +179,7 @@ pub(super) fn directive_of(
         white: setting_of(kelvin),
         transition,
         request,
+        from_answer: None,
     }
 }
 

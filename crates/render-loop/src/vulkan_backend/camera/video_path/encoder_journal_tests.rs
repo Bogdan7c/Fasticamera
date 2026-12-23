@@ -4,7 +4,9 @@
 
 use frame_journal::JournalSink;
 
-use super::present_tests::{BASE, PERIOD, evicted, plan, primary, record_primary, session, session_with, stats, step};
+use super::present_tests::{
+    BASE, PERIOD, evicted, evicted_sequence, plan, primary, record_primary, session, session_with, stats, step,
+};
 use super::*;
 use crate::vulkan_backend::camera::journal::test_probe::{JournalFile, JournalProbe};
 
@@ -108,10 +110,10 @@ fn a_failed_present_journals_the_lost_frame_as_an_encoder_error_with_its_file_ti
     assert_eq!(lost[0]["reason"], "encoder_error");
     assert_eq!(JournalFile::int(lost[0], "pts_ns"), BASE);
     assert_eq!(lost[0]["seq"], 0);
-    assert!(
-        lost[0].get("sensor_ns").is_none(),
-        "метки сенсора кодер здесь не знает: {}",
-        lost[0]
+    assert_eq!(
+        JournalFile::int(lost[0], "sensor_ns"),
+        BASE,
+        "метка сенсора своего кадра рядом с номером"
     );
 }
 
@@ -148,36 +150,38 @@ fn an_evicted_frame_is_journaled_by_its_sensor_time_and_the_reason_follows_the_e
     free.note_camera_frame_arrived();
     waiting.note_frame_evicted_from_queue(evicted(BASE + PERIOD, 0), &mut stats);
     free.note_frame_evicted_from_queue(evicted(BASE + 2 * PERIOD, 0), &mut stats);
-    // Кадр до границы старта записи потерей файла не считается и в журнал не идёт.
+    // Кадр до границы старта записи потерей файла не считается, но в журнале назван: до обработки он не дошёл.
     free.note_frame_evicted_from_queue(evicted(BASE - PERIOD, 0), &mut stats);
     // Потери камеры, которые нёс вытесненный кадр, журналом render-loop НЕ отдаются (их владелец — raw-frame-stream).
     free.note_frame_evicted_from_queue(evicted(BASE + 3 * PERIOD, 4), &mut stats);
     let file = probe.finish();
 
     let lost = file.events("frame_lost");
-    let summary: Vec<(String, i64)> = lost
+    let summary: Vec<(String, u64, i64)> = lost
         .iter()
         .map(|record| {
             (
                 record["reason"].as_str().expect("причина").to_owned(),
+                record["seq"].as_u64().expect("номер кадра"),
                 JournalFile::int(record, "sensor_ns"),
             )
         })
         .collect();
+    let expected = |reason: &str, sensor_ns: i64| (reason.to_owned(), evicted_sequence(sensor_ns), sensor_ns);
     assert_eq!(
         summary,
         vec![
-            ("encoder_busy".to_owned(), BASE + PERIOD),
-            ("queue_overflow".to_owned(), BASE + 2 * PERIOD),
-            ("queue_overflow".to_owned(), BASE + 3 * PERIOD),
+            expected("encoder_busy", BASE + PERIOD),
+            expected("queue_overflow", BASE + 2 * PERIOD),
+            expected("queue_overflow", BASE - PERIOD),
+            expected("queue_overflow", BASE + 3 * PERIOD),
         ],
         "{:?}",
         file.lines
     );
     assert!(
-        lost.iter()
-            .all(|record| record["reason"] != "camera_lost" && record.get("seq").is_none()),
-        "ни потери камеры, ни выдуманного seq"
+        lost.iter().all(|record| record["reason"] != "camera_lost"),
+        "потерю камеры render-loop не пишет"
     );
 }
 

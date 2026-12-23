@@ -15,7 +15,7 @@ use crate::layer::JournalLayer;
 use crate::loss::LossTally;
 use crate::ordinal::JournalOrdinal;
 use crate::outcome::{IoStage, JournalFailure, RecordingSummary};
-use crate::record::{LossLane, StampedRecord, append_json_line};
+use crate::record::{LossLane, PACE_RECORDS_VERSION, StampedRecord, append_json_line};
 use crate::recording::RecordingSubject;
 
 pub(crate) struct RecordingSession<W: Write> {
@@ -69,6 +69,7 @@ impl<W: Write> RecordingSession<W> {
             thermal_at_start: request.start.thermal_at_start,
             power_at_start: request.start.power_at_start,
             performance_hint: request.start.performance_hint,
+            pace_records: PACE_RECORDS_VERSION,
         };
         let mut header_line = serde_json::to_vec(&header).map_err(|error| {
             tracing::warn!(%error, "frame-journal: header is not serializable");

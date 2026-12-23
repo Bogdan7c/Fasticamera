@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use camera_android::{BackendDiagnostics, CpuAccessProbe};
 use camera_core::backend::{BackendFactory, BackendFailure};
+use camera_core::white::WhiteStart;
 use camera_source::{CameraSource, FrameMemory, SourceFrames};
 use fasticamera::app_assembly::{
     CameraPlatform, CameraPlatformParts, CameraPlatformRequest, DualCameraSupport, SceneCameraSupport,
@@ -43,6 +44,8 @@ pub enum DesktopCameraFeed {
         source: Arc<dyn CameraSource>,
         /// Буферы видеокарты под кадры.
         memory: Arc<dyn FrameMemory>,
+        /// Открывать белую или продолжать ту, что велась при записи.
+        white_start: WhiteStart,
     },
 }
 
@@ -62,10 +65,18 @@ impl DesktopCameraPlatform {
 impl CameraPlatform for DesktopCameraPlatform {
     fn backend_parts(self: Box<Self>, request: CameraPlatformRequest<'_>) -> CameraPlatformParts {
         let Self { journal, feed } = *self;
-        let (factory, dual_camera) = match feed {
+        let (factory, dual_camera, white_start) = match feed {
             // Потоки кадров сборки остаются без производителя: камеры, которая их наполняла бы, нет.
-            DesktopCameraFeed::Absent => (absent_backend_factory(journal), DualCameraSupport::Absent),
-            DesktopCameraFeed::Source { source, memory } => {
+            DesktopCameraFeed::Absent => (
+                absent_backend_factory(journal),
+                DualCameraSupport::Absent,
+                WhiteStart::AppLaunch,
+            ),
+            DesktopCameraFeed::Source {
+                source,
+                memory,
+                white_start,
+            } => {
                 journal.record(
                     StubService::Source,
                     "backend",
@@ -77,7 +88,7 @@ impl CameraPlatform for DesktopCameraPlatform {
                     secondary: request.secondary_frames,
                     memory,
                 };
-                (source.backend(frames), DualCameraSupport::Wired)
+                (source.backend(frames), DualCameraSupport::Wired, white_start)
             }
         };
         CameraPlatformParts {
@@ -86,6 +97,7 @@ impl CameraPlatform for DesktopCameraPlatform {
             // Проба чтения кадра процессором — сценарий телефона: на ПК она не взводится.
             cpu_access_probe: CpuAccessProbe::disarmed(),
             dual_camera,
+            white_start,
             // Записывать сцену с симулятора нечем и незачем: он сам играет записанное.
             scene: SceneCameraSupport::Absent,
         }

@@ -24,6 +24,7 @@ pub mod device;
 pub mod journal;
 pub mod library;
 pub mod material;
+mod phone_tempo;
 pub mod playback;
 pub mod scene_time;
 pub mod services;
@@ -32,4 +33,5 @@ mod stepped;
 pub mod timeline;
 
 pub use config::ReplayConfig;
+pub use phone_tempo::PhoneQueue;
 pub use source::{SourceError, open_scene_source};

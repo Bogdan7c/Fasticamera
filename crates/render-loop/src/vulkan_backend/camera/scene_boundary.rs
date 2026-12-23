@@ -13,11 +13,17 @@
 //!    меньше `S`; тогда ничего не взводится.
 //! 4. От приёма первого кадра сцены до `SceneFinished` сырые отсчёты гироскопа лежат в файлах сцены, а не в журнале (E80).
 
+use shell_contract::material_start::MaterialStart;
+
 use crate::viewfinder::{
     SceneFrameStamp, SceneMemoryOwner, SceneMemoryResetEvent, SceneOwnerReset, SceneRequestId, SceneStateMismatch,
     VideoProbeCommandKind, VideoProbeCommandOutcome, VideoProbeCommandRecord,
 };
 use crate::vulkan_backend::camera::video_stabilization::GyroSamplesJournaling;
+
+/// Номер запроса границы, которую взвёл не человек, а проигрыватель записанной сцены: приложение выдаёт номера с
+/// начала и до этого не доходит.
+const REPLAYED_SCENE: SceneRequestId = SceneRequestId(u64::MAX);
 
 /// Где граница сейчас.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +58,8 @@ pub(in crate::vulkan_backend::camera) struct SceneBoundaryTracker {
     last_received_sequence: Option<u64>,
     /// События, ещё не забранные потоком рендера (каждое выдаётся один раз).
     finished: Vec<VideoProbeCommandRecord>,
+    /// Только повтор на ПК: где у проигрывателя начинается материал. Граница на нём взводится сама.
+    material_start: Option<MaterialStart>,
 }
 
 impl Default for SceneBoundaryTracker {
@@ -60,6 +68,7 @@ impl Default for SceneBoundaryTracker {
             phase: ScenePhase::Idle,
             last_received_sequence: None,
             finished: Vec::new(),
+            material_start: None,
         }
     }
 }
@@ -72,7 +81,8 @@ impl SceneBoundaryTracker {
         request: SceneRequestId,
         from_sequence: u64,
     ) -> VideoProbeCommandOutcome {
-        if let Some(running) = self.running_request() {
+        // Сцену, начатую повтором, заменяет любой запрос приложения: файлов она не пишет.
+        if let Some(running) = self.running_request().filter(|running| *running != REPLAYED_SCENE) {
             return VideoProbeCommandOutcome::SceneStateMismatch(SceneStateMismatch::SceneAlreadyRunning { running });
         }
         if let Some(last_processed) = self.last_received_sequence
@@ -113,6 +123,13 @@ impl SceneBoundaryTracker {
         self.phase = ScenePhase::Idle;
     }
 
+    /// Сессия играет записанную сцену (только ПК): на первом кадре материала взводится та же граница, что у телефона
+    /// на старте сцены, — и на каждом новом витке снова.
+    #[cfg(not(target_os = "android"))]
+    pub(in crate::vulkan_backend::camera) fn follow_material_start(&mut self, start: MaterialStart) {
+        self.material_start = Some(start);
+    }
+
     /// Кадр принят в видеошаг. Возвращает кадр сцены, если это первый кадр с номером не меньше `S`: вызывающий обязан
     /// сделать сбросы приёма и сообщить их через [`Self::record_reset`].
     pub(in crate::vulkan_backend::camera) fn on_frame_received(
@@ -123,6 +140,16 @@ impl SceneBoundaryTracker {
             self.last_received_sequence
                 .map_or(frame.sequence, |last| last.max(frame.sequence)),
         );
+        if self
+            .material_start
+            .as_ref()
+            .is_some_and(|start| start.take_reached(frame.sensor_timestamp_ns))
+        {
+            self.phase = ScenePhase::Armed {
+                request: REPLAYED_SCENE,
+                from_sequence: frame.sequence,
+            };
+        }
         let ScenePhase::Armed { request, from_sequence } = self.phase else {
             return None;
         };
@@ -187,8 +214,12 @@ impl SceneBoundaryTracker {
     }
 
     /// Кто хранит сырые отсчёты гироскопа сейчас (E80): с приёма первого кадра сцены — файлы сцены.
+    /// У повтора сцены файлов нет — отсчёты остаются в журнале.
     pub(in crate::vulkan_backend::camera) fn gyro_samples_journaling(&self) -> GyroSamplesJournaling {
         match self.phase {
+            ScenePhase::Received { request, .. } | ScenePhase::Running { request, .. } if request == REPLAYED_SCENE => {
+                GyroSamplesJournaling::Written
+            }
             ScenePhase::Idle | ScenePhase::Armed { .. } => GyroSamplesJournaling::Written,
             ScenePhase::Received { .. } | ScenePhase::Running { .. } => GyroSamplesJournaling::KeptInSceneFiles,
         }
@@ -233,6 +264,37 @@ mod tests {
     }
 
     const REQUEST: SceneRequestId = SceneRequestId(7);
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_replayed_scene_arms_itself_on_the_first_material_frame_of_every_lap() {
+        let mut tracker = SceneBoundaryTracker::default();
+        let start = MaterialStart::default();
+        tracker.follow_material_start(start.clone());
+        assert_eq!(tracker.on_frame_received(stamp(1)), None, "стоп-кадр до материала");
+
+        start.announce(stamp(3).sensor_timestamp_ns);
+        assert_eq!(tracker.on_frame_received(stamp(2)), None, "кадр раньше объявленного");
+        assert_eq!(tracker.on_frame_received(stamp(3)), Some(stamp(3)), "сбросы приёма");
+        assert_eq!(tracker.on_frame_processed(stamp(3)), Some(stamp(3)), "сбросы выдачи");
+        tracker.complete_reset();
+        assert_eq!(tracker.gyro_samples_journaling(), GyroSamplesJournaling::Written);
+        assert!(tracker.is_before_scene(2), "итоги стоп-кадров в новую память не идут");
+        assert_eq!(tracker.on_frame_received(stamp(4)), None, "начало забрано один раз");
+
+        start.announce(stamp(9).sensor_timestamp_ns);
+        assert_eq!(tracker.on_frame_received(stamp(9)), Some(stamp(9)), "новый виток");
+        // Настоящая запись сцены из приложения повтор заменяет, а не получает отказ.
+        tracker.on_frame_processed(stamp(9));
+        tracker.complete_reset();
+        assert_eq!(
+            tracker.arm(REQUEST, 20),
+            VideoProbeCommandOutcome::SceneBoundaryArmed {
+                request: REQUEST,
+                from_sequence: 20,
+            }
+        );
+    }
 
     #[test]
     fn a_boundary_ahead_of_the_stream_is_armed_and_fires_on_the_first_frame_not_below_it() {

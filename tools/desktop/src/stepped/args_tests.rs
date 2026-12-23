@@ -22,19 +22,25 @@ fn a_bare_scene_plays_whole_at_full_speed_with_the_recorded_human() {
     assert_eq!(args.pace, StepPace::Unlimited);
     assert_eq!(args.actions, RecordedActions::All);
     assert_eq!(args.mode, RunMode::Video);
+    assert_eq!(
+        args.tempo,
+        PhoneTempo::Even,
+        "без флага результат тот же, что до появления темпа"
+    );
 }
 
 #[test]
 fn every_flag_reaches_its_field() {
     let args = play(
         "--device d.json --mode photo --frames 10..20 --pace 0.5 --set video.x=true --set look.y=\"a\" \
-         --actions without=torch,lens_intent --layers exposure,white --read-delay 7 --run-dir r",
+         --actions without=torch,lens_intent --layers exposure,white --read-delay 7 --run-dir r --tempo phone",
     )
     .unwrap();
     assert_eq!(args.selection, SceneSelection::DeviceFile(PathBuf::from("d.json")));
     assert_eq!(args.mode, RunMode::Photo);
     assert_eq!(args.segment, MaterialSegment::Frames { first: 10, last: 20 });
     assert_eq!(args.pace, StepPace::Paced(0.5));
+    assert_eq!(args.tempo, PhoneTempo::Phone);
     assert_eq!(
         args.overrides,
         [
@@ -69,6 +75,7 @@ fn a_wrong_call_is_named() {
         "--set a=не-json",
         "--actions only=",
         "--mode night",
+        "--tempo life",
         "--layers moon",
     ] {
         assert!(
@@ -101,4 +108,20 @@ fn verify_keeps_its_own_flags_and_checks_the_rest_at_once() {
         Err(CliError::FlagNotApplicable { .. })
     ));
     assert!(matches!(parse("--scene s --moon 1"), Err(CliError::UnknownArgument(_))));
+}
+
+#[test]
+fn reference_frames_need_a_video_run_that_does_not_record_the_whole_material() {
+    assert_eq!(play("--scene s").unwrap().reference_frames, ReferenceFrames::Off);
+    let args = play("--scene s --record scene --reference-frames like-scene").unwrap();
+    assert_eq!(args.reference_frames, ReferenceFrames::LikeScene);
+    for refused in [
+        "--scene s --reference-frames like-scene",
+        "--scene s --mode photo --record scene --reference-frames like-scene",
+    ] {
+        assert!(
+            matches!(play(refused), Err(CliError::FlagNotApplicable { ref flag, .. }) if flag == "--reference-frames"),
+            "{refused}"
+        );
+    }
 }

@@ -129,8 +129,17 @@ impl App {
 
 type Job = Box<dyn FnOnce(&mut App) + Send>;
 
+/// Как разыгрывается темп телефона (E51).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tempo {
+    #[default]
+    Even,
+    Phone,
+}
+
 /// Настройки прогона водителя.
 pub struct Run {
+    pub tempo: Tempo,
     pub segment: MaterialSegment,
     /// Искусственная медлительность диска.
     pub read_delay: Duration,
@@ -139,6 +148,7 @@ pub struct Run {
 impl Default for Run {
     fn default() -> Self {
         Self {
+            tempo: Tempo::Even,
             segment: MaterialSegment::Whole,
             read_delay: Duration::ZERO,
         }
@@ -165,6 +175,9 @@ impl Driver {
             open_scene_source(&VirtualDevicePlan::single(scene.directory()), config).expect("сцена открывается");
         let feed = source.stepped_feed().expect("проигрыватель умеет по шагам");
         feed.take_control(run.segment).expect("управление отдано");
+        if run.tempo == Tempo::Phone {
+            feed.follow_phone_tempo().expect("в сцене есть записи темпа");
+        }
         let time = source.time();
         let table = TurnTable::new(
             Arc::clone(&time),

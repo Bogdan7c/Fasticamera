@@ -10,6 +10,7 @@
 //! своих проходов. Переходы — intent-методы `record_*` (см. [`transitions`]).
 
 mod format;
+mod host_copy;
 pub(crate) mod readback;
 pub(crate) mod transitions;
 

@@ -171,12 +171,13 @@ class DenoiseJournalBuilder(base.JournalBuilder):
             "k": "denoise_align", "t": self.sensor_ns(index) + ALIGN_LATE_NS, "seq": seq_of(index), "sensor_ns": self.sensor_ns(index), "slot": index % 3,
             "status": "applied_image_fit", "model": "affine", "usable_tiles": 20, "inlier_tiles": 18, "attempted_tiles": TILE_COUNT, "required_inliers": 6,
             "residual_px": 0.1, "expected_error_px": 0.2, "soft_rebase": False, "promoted_keyframe": False,
+            "model_f_ratio": 4.5, "model_rss_perspective": 0.75,
             "frame_to_anchor": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "tile_grid": [6, 4], "tiles": tiles,
         }
         if gpu is not None:
             for number in range(10):
                 tiles[number] = {"status": "not_converged", "offset_px": [0.0, 0.0], "gain": 1.0, "bias": 0.0}
-            record.update({"status": "fallback_reset", "model": "none", **gpu})
+            record.update({"status": "fallback_reset", "model": "none", "model_f_ratio": None, "model_rss_perspective": None, **gpu})
         record.update(self.align_overrides.get(index, {}))
         return record
 

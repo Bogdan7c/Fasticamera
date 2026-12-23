@@ -84,6 +84,7 @@ fn white_of(kelvin: f64) -> WhiteDirective {
         },
         transition: WhiteTransition::Immediate,
         request: None,
+        from_answer: None,
     }
 }
 

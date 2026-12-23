@@ -119,3 +119,31 @@ fn every_embedded_profile_of_the_app_names_its_schema() {
         );
     }
 }
+
+#[test]
+fn the_algorithm_versions_written_into_the_scene_are_read_back_by_the_same_type() {
+    let text = versions_document(&build(Some("r")), &[]).to_string();
+
+    let read = AlgorithmVersions::from_versions_document(&text).expect("документ читается");
+
+    assert_eq!(read, Some(AlgorithmVersions::of_this_build()));
+    let document: Value = serde_json::from_str(&text).expect("текст — JSON");
+    assert_eq!(
+        document["algorithms"]["stabilizer"],
+        document["stabilizer"]["algorithm_version"]
+    );
+}
+
+#[test]
+fn a_scene_of_an_older_build_has_no_algorithm_versions_and_a_damaged_list_is_an_error() {
+    let older = r#"{"format":"fasticamera.scene-versions/1","journal_schema":3}"#;
+    assert_eq!(
+        AlgorithmVersions::from_versions_document(older).expect("документ читается"),
+        None
+    );
+    let damaged = r#"{"algorithms":{"denoise":1}}"#;
+    assert!(
+        AlgorithmVersions::from_versions_document(damaged).is_err(),
+        "неполный список — не «номеров нет»"
+    );
+}

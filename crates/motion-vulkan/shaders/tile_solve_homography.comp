@@ -55,6 +55,8 @@ struct SolveDiag {
     float residual_px;
     float expected_error_px;
     vec4 frame_to_anchor_row0; // w = uintBitsToFloat(diag_flags): bit0=soft_rebase, bit1=promote_kf
+    // w строк 1 и 2 — только для журнала: F-отношение и RSS гомографии (px²) того раунда дожима, по которому
+    // принято решение о модели. RSS < 0 — модель выбрана не F-тестом (тогда и F = −1).
     vec4 frame_to_anchor_row1;
     vec4 frame_to_anchor_row2;
 };
@@ -144,6 +146,10 @@ shared uint s_final_model;
 shared uint s_final_inliers;
 shared float s_final_res;
 shared float s_final_err;
+// Разбор решения «гомография или аффинная» для журнала: перезаписывается в каждом раунде дожима, поэтому после
+// цикла здесь числа последнего решения. Пишет и читает только поток 0; на подгонку они не влияют.
+shared float s_model_f_ratio;
+shared float s_model_rss_persp;
 
 // Оценивает остаток плитки i в пикселях для нормированной поправки 8 параметров (в s_sol[0..8]).
 // Единый `return` внизу: без ранних return glslc не генерит `OpSwitch %uint_0` внутри циклов (баг Adreno 740).
@@ -376,8 +382,8 @@ void write_diag_fallback(uint status, uint usable, uint inliers, uint attempted,
     diag_out.diag.residual_px = res_px;
     diag_out.diag.expected_error_px = err_px;
     diag_out.diag.frame_to_anchor_row0 = vec4(1.0, 0.0, 0.0, uintBitsToFloat(diag_flags));
-    diag_out.diag.frame_to_anchor_row1 = vec4(0.0, 1.0, 0.0, 0.0);
-    diag_out.diag.frame_to_anchor_row2 = vec4(0.0, 0.0, 1.0, 0.0);
+    diag_out.diag.frame_to_anchor_row1 = vec4(0.0, 1.0, 0.0, -1.0);
+    diag_out.diag.frame_to_anchor_row2 = vec4(0.0, 0.0, 1.0, -1.0);
 }
 
 // Запасной 2-DOF консенсус чистого переноса `(tx, ty)` в нормированных координатах (запускается на tid == 0).
@@ -615,6 +621,8 @@ void main() {
         s_final_inliers = 0u;
         s_final_res = 0.0;
         s_final_err = 0.0;
+        s_model_f_ratio = -1.0;
+        s_model_rss_persp = -1.0;
         s_full_stage_ok = 1u;
 
         if (usable > 0u) {
@@ -917,6 +925,8 @@ void main() {
                         float nvar = max(rss_persp / free_deg, 0.5 * noise_floor * noise_floor);
                         float f_ratio = 0.5 * (rss_aff - rss_persp) / nvar;
                         s_cur_model = (f_ratio >= sig_ratio) ? MODEL_PERSPECTIVE : MODEL_AFFINE;
+                        s_model_f_ratio = f_ratio;
+                        s_model_rss_persp = rss_persp;
                     }
                     barrier();
                     if (tid < 8u) {
@@ -925,6 +935,8 @@ void main() {
                 } else if (ok_aff) {
                     if (tid == 0u) {
                         s_cur_model = MODEL_AFFINE;
+                        s_model_f_ratio = -1.0;
+                        s_model_rss_persp = -1.0;
                     }
                     if (tid < 8u) {
                         s_sol[tid] = s_sol_aff[tid];
@@ -932,6 +944,8 @@ void main() {
                 } else {
                     if (tid == 0u) {
                         s_cur_model = MODEL_PERSPECTIVE;
+                        s_model_f_ratio = -1.0;
+                        s_model_rss_persp = -1.0;
                     }
                     if (tid < 8u) {
                         s_sol[tid] = s_sol_persp[tid];
@@ -1132,6 +1146,10 @@ void main() {
 
     uint out_status = has_image_fit ? SOLVE_STATUS_APPLIED : SOLVE_STATUS_FALLBACK_GYRO;
     uint out_model = has_image_fit ? s_final_model : MODEL_NONE;
+    // F и RSS относятся только к модели, выбранной F-тестом: у переноса и отказа их нет.
+    bool model_from_fit = out_model == MODEL_AFFINE || out_model == MODEL_PERSPECTIVE;
+    float diag_f_ratio = model_from_fit ? s_model_f_ratio : -1.0;
+    float diag_rss_persp = model_from_fit ? s_model_rss_persp : -1.0;
     if (!has_image_fit) {
         if (!normalize_homography_rows(seed_mat, f2k_rows, f2k_math)) {
             if (use_gpu_state) {
@@ -1195,8 +1213,8 @@ void main() {
         diag_out.diag.residual_px = s_final_res;
         diag_out.diag.expected_error_px = s_final_err;
         diag_out.diag.frame_to_anchor_row0 = vec4(f2a_r0, 0.0);
-        diag_out.diag.frame_to_anchor_row1 = vec4(f2a_r1, 0.0);
-        diag_out.diag.frame_to_anchor_row2 = vec4(f2a_r2, 0.0);
+        diag_out.diag.frame_to_anchor_row1 = vec4(f2a_r1, diag_f_ratio);
+        diag_out.diag.frame_to_anchor_row2 = vec4(f2a_r2, diag_rss_persp);
         return;
     }
 
@@ -1336,6 +1354,6 @@ void main() {
     diag_out.diag.residual_px = s_final_res;
     diag_out.diag.expected_error_px = s_final_err;
     diag_out.diag.frame_to_anchor_row0 = vec4(f2k_rows[0], uintBitsToFloat(diag_flags));
-    diag_out.diag.frame_to_anchor_row1 = vec4(f2k_rows[1], 0.0);
-    diag_out.diag.frame_to_anchor_row2 = vec4(f2k_rows[2], 0.0);
+    diag_out.diag.frame_to_anchor_row1 = vec4(f2k_rows[1], diag_f_ratio);
+    diag_out.diag.frame_to_anchor_row2 = vec4(f2k_rows[2], diag_rss_persp);
 }

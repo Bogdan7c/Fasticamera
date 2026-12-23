@@ -23,6 +23,10 @@
 //! нетронутый) и ошибка показа после принятого сабмита (GPU читал — возврат только по fence).
 
 mod acquired;
+mod answer_fate;
+mod answer_ledger;
+#[cfg(not(target_os = "android"))]
+mod answer_pace;
 mod camera_facing;
 mod collect;
 mod denoise;
@@ -57,6 +61,7 @@ mod video_filler_steps;
 mod video_gone_stream_stop;
 mod video_path;
 mod video_pre_isp;
+mod video_reference;
 mod video_step_meter;
 mod video_step_work_ledger;
 mod video_steps;
@@ -215,6 +220,8 @@ pub struct CameraSessionParts<'a> {
     pub video_path_switches: VideoPathSwitches,
     /// Часы порта: опрос очередей кадров, спаривание двух камер, видеофото и возраст кадров.
     pub time: SharedTimeSource,
+    /// Обмен кадрами-эталонами RAW-сцены; `None` — их некому заказать.
+    pub reference_frames: Option<crate::reference_frames::SharedReferenceExchange>,
 }
 
 /// Показ кадров камеры для одной surface.
@@ -255,6 +262,8 @@ pub struct CameraSession {
     /// Номер кадра потока, чьи команды записаны в слот (`None` — сабмита не было): по нему время
     /// кадра на GPU привязывается к кадру, когда метки слота собраны.
     slot_frame_indices: Vec<Option<u64>>,
+    /// Чьи ответы видеокарты ждут кадра-получателя (`answers_taken`, «время железа»).
+    answers: answer_ledger::AnswerLedger,
     /// Собранные времена кадров на GPU, ждущие потока рендера (`drain_frame_gpu_timings`).
     completed_gpu_timings: Vec<FrameGpuTiming>,
     /// Работа шагов видео для подсказки системе (ADPF): факты шага + время GPU (`drain_video_step_works`).
@@ -278,6 +287,8 @@ pub struct CameraSession {
     /// Граница RAW-сцены (sim-04): когда рендер начинает память алгоритмов заново. Живёт в сессии, а не в видеопути:
     /// сцена переживает перевзвод пути не должна (снятие взвода во время сцены её обрывает).
     scene: super::scene_boundary::SceneBoundaryTracker,
+    /// Кадры-эталоны (FR124): буферы и копии, летящие на видеокарте.
+    reference: super::reference_capture::ReferenceCapture,
     /// Уход потока, замеченный шагом видео, ждёт ближайшего тика показа (там начинается удержание).
     video_stream_went_inactive: bool,
     /// Пространство цвета и логический размер экрана для шагов видео (последний тик показа).
@@ -322,6 +333,7 @@ impl CameraSession {
             display_facts,
             video_path_switches,
             time,
+            reference_frames,
         } = parts;
         let importer = match make_importer.make(context) {
             Ok(importer) => importer,
@@ -422,6 +434,7 @@ impl CameraSession {
             screen_shown_sequence: None,
             slot_frames: Vec::new(),
             slot_frame_indices: Vec::new(),
+            answers: answer_ledger::AnswerLedger::default(),
             completed_gpu_timings: Vec::new(),
             video_step_works: video_step_work_ledger::VideoStepWorkLedger::default(),
             bench: HeadroomBenchRunner::new(context, headroom),
@@ -434,6 +447,7 @@ impl CameraSession {
             unchanged: UnchangedFrameGate::new(unchanged_frame),
             video_path: VideoPathController::with_switches(video_path_switches),
             scene: super::scene_boundary::SceneBoundaryTracker::default(),
+            reference: super::reference_capture::ReferenceCapture::new(reference_frames),
             video_stream_went_inactive: false,
             step_display: display_facts,
             dual_cam,
@@ -537,6 +551,8 @@ impl CameraSession {
         let slot = frame.ring_slot();
         // Видеофото из записи двигается и на тике показа (шаги видео могут не получить кадров, а тик — идти).
         self.poll_video_still_measured(pipelines);
+        // Сцена кончилась, а шагов видео может больше не быть: буферы эталонов отпускает тик показа.
+        self.reference.follow_exchange();
         // 1. Слот свободен: GPU закончил его прошлый сабмит и все до него. Придержанная картинка этот шаг уже прошла
         // (итоги слота выдаются один раз).
         if !slot_already_collected {

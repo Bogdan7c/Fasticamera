@@ -21,12 +21,12 @@ use denoise_model::{
 };
 use denoise_vulkan::{FusedOutcome, TemporalRefusal};
 use frame_journal::record::{
-    BaseRecord, DenoiseAlignModel, DenoiseAlignRecord, DenoiseAlignStatus, DenoiseAlignTile, DenoiseAlignTiles,
-    DenoiseAnchorMissing, DenoiseContext, DenoiseFold, DenoiseFoldAlignment, DenoiseFrameRecord, DenoiseHistory,
-    DenoiseKnobs, DenoiseLayersOn, DenoiseNoise, DenoiseNoiseSource, DenoiseOutcome, DenoisePlannedGpuMode,
-    DenoisePolicy, DenoisePolicyState, DenoiseRecord, DenoiseResetCause, DenoiseRestart, DenoiseRestartReason,
-    DenoiseSpatialKnobs, DenoiseSpatialMode, DenoiseStrength, DenoiseTemporalKnobs, DenoiseTileStatus, EventRecord,
-    ProcessingRecordError, StaticLabel,
+    AlignmentFate, BaseRecord, DenoiseAlignModel, DenoiseAlignRecord, DenoiseAlignStatus, DenoiseAlignTile,
+    DenoiseAlignTiles, DenoiseAnchorMissing, DenoiseContext, DenoiseFold, DenoiseFoldAlignment, DenoiseFrameRecord,
+    DenoiseHistory, DenoiseKnobs, DenoiseLayersOn, DenoiseNoise, DenoiseNoiseSource, DenoiseOutcome,
+    DenoisePlannedGpuMode, DenoisePolicy, DenoisePolicyState, DenoiseRecord, DenoiseResetCause, DenoiseRestart,
+    DenoiseRestartReason, DenoiseSpatialKnobs, DenoiseSpatialMode, DenoiseStrength, DenoiseTemporalKnobs,
+    DenoiseTileStatus, EventRecord, ProcessingRecordError, StaticLabel,
 };
 use motion_vulkan::{InlineAlignModel, InlineAlignStatus, InlineTileResult, InlineTileStatus};
 use noise_model::{NoModelReason, NoiseModelProvenance};
@@ -91,18 +91,21 @@ impl RenderJournal {
     /// Слот собран после fence: вердикт GPU-решателя совмещения этого слота (`None` — решатель не работал).
     /// Ключ шага слота забирается ВСЕГДА, иначе он дожил бы до чужого кадра.
     ///
-    /// GPU-сброс — событие основы (при любом наборе слоёв); запись `denoise_align` — слоя.
+    /// GPU-сброс — событие основы (при любом наборе слоёв); запись `denoise_align` — слоя. `fate` — что мост сделал с
+    /// вердиктом: сброс пишется только если он действительно выполнен (вердикт по уже снятой опоре ничего не
+    /// сбрасывает, хоть решатель и просил).
     pub(in crate::vulkan_backend::camera) fn note_denoise_align_collected(
         &mut self,
         resource_slot: usize,
         outcome: Option<AlignOutcome>,
+        fate: AlignmentFate,
     ) {
         let key = self.steps.claim_for_denoise_align(resource_slot);
         let (Some(key), Some(outcome)) = (key, outcome) else {
             return;
         };
         let verdict = outcome.verdict;
-        if verdict.status == InlineAlignStatus::FallbackReset {
+        if fate == AlignmentFate::AnchorReset {
             self.sink.emit_base(|| {
                 BaseRecord::Event(EventRecord::DenoiseGpuReset {
                     seq: key.sequence,
@@ -515,6 +518,8 @@ fn align_record(key: StepKey, outcome: &AlignOutcome) -> Result<DenoiseAlignReco
         expected_error_px: verdict.expected_error_px,
         soft_rebase: verdict.did_soft_rebase,
         promoted_keyframe: verdict.did_promote_kf,
+        model_f_ratio: verdict.model_f_test.map(|test| test.f_ratio),
+        model_rss_perspective: verdict.model_f_test.map(|test| test.rss_perspective_px2),
         frame_to_anchor: matrix.map(|row| row.map(|value| value as f32)),
         tile_grid,
         tiles,

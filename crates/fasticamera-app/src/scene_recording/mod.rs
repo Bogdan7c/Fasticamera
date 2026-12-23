@@ -26,6 +26,7 @@ mod config;
 mod facts;
 mod naming;
 mod ports;
+mod reference_frames;
 mod refusal;
 mod render_link;
 mod resources;
@@ -47,6 +48,7 @@ pub use ports::{
     SceneDenoiseMemorySource, ScenePlatform, SceneSensorSource, SceneStreamSource, SceneWhiteSource, SensorsRefusal,
     StreamAvailability, StreamHandoverRefusal,
 };
+pub use reference_frames::{reference_frame_info, reference_key};
 pub use refusal::StartRefusal;
 pub use render_link::{BoundaryAnswer, BoundaryTicket, RenderLinkError, RenderStatusLink, SceneRenderLink};
 pub use running::{RunningScene, SceneClosure, ScenePoll};

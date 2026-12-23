@@ -17,6 +17,7 @@
 //! конец разгона и счётчик объёма — `start_facts`.
 
 mod inputs;
+mod reference_track;
 mod start_facts;
 
 use std::collections::BTreeMap;
@@ -46,6 +47,7 @@ use crate::frame_bytes_writer::{FrameBytesWriteError, FrameBytesWriter, Recorded
 use crate::layout::{check_layout_matches_stream, resolve_regions};
 use crate::manifest::InterruptionCause;
 use crate::place::MANIFEST_FILE_NAME;
+use crate::reference::ReferenceWriter;
 use crate::staged_frame::{FrameStager, StagedFrame};
 use crate::stream_record::StreamPassportRecord;
 use crate::writer::FrameHeader;
@@ -91,6 +93,8 @@ pub struct SceneWriter<FramesSink: DurableWrite = File> {
     camera_files: Vec<WholeFile>,
     paused_at: Option<BoottimeNanos>,
     poisoned: bool,
+    /// Дорожка эталонов, отданная на печать перед закрытием.
+    reference: Option<ReferenceWriter>,
 }
 
 impl<FramesSink: DurableWrite> fmt::Debug for SceneWriter<FramesSink> {
@@ -131,6 +135,7 @@ impl<FramesSink: DurableWrite> SceneWriter<FramesSink> {
         let manifest = initial_manifest(start);
         write_manifest(directory, &manifest)?;
         Ok(Self {
+            reference: None,
             directory: directory.to_owned(),
             manifest,
             open_frames_sink: Box::new(open_frames_sink),
@@ -307,7 +312,8 @@ impl<FramesSink: DurableWrite> SceneWriter<FramesSink> {
         let record_bytes = track.current.frames().record_bytes();
         let segment_is_full = track.current.facts().frames > 0
             && track.current.facts().frames_file_bytes + record_bytes > self.manifest.limits.segment_bytes;
-        if self.manifest.counters.frames_file_bytes + record_bytes > self.manifest.limits.scene_bytes {
+        // Предел сцены — только кадры сенсора: эталоны пишутся сверх него и сцену не укорачивают (FR76).
+        if self.manifest.counters.frames_file_bytes.saturating_add(record_bytes) > self.manifest.limits.scene_bytes {
             return Ok(SceneFrameOutcome::SceneFull);
         }
         if segment_is_full {
@@ -442,6 +448,9 @@ impl<FramesSink: DurableWrite> SceneWriter<FramesSink> {
         }
         result = result.and(self.sensors.sync());
         result = result.and(self.audio.sync());
+        if let Some(reference) = &mut self.reference {
+            result = result.and(reference.sync());
+        }
         if let JournalLink::Linked { file } = &self.manifest.journal {
             // Журнал пишет другой хозяин и сам его на носитель не сбрасывает.
             result = result.and(File::open(self.directory.join(&file.name)).and_then(|journal| journal.sync_all()));
@@ -459,6 +468,7 @@ impl<FramesSink: DurableWrite> SceneWriter<FramesSink> {
         seals.push(self.audio.index_seal());
         seals.extend(self.config_files.iter().map(|file| file.seal.clone()));
         seals.extend(self.camera_files.iter().map(|file| file.seal.clone()));
+        seals.extend(self.reference.iter().map(ReferenceWriter::index_seal));
         if let JournalLink::Linked { file } = &self.manifest.journal {
             seals.push(file.clone());
         }

@@ -9,21 +9,28 @@
 //!   словаря, мусорные поля) не могут его уронить;
 //! - строка, которая вообще не JSON, считается и не роняет чтение: её отсутствие видно дырой в номерах `n`;
 //! - входная строка, которая не разбирается, — ошибка с номером строки: терять вход молча нельзя;
-//! - входы возвращаются по возрастанию номера `n`, а не в порядке строк файла (файл — слияние полос по времени).
+//! - входы возвращаются по возрастанию номера `n`, а не в порядке строк файла (файл — слияние полос по времени);
+//! - заголовок говорит, писала ли сборка набор «время железа» ([`PaceRecords`], sim-11): без него отсутствие потерь и
+//!   опозданий в журнале ничего не значит.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
+mod start_state;
+
+pub use start_state::read_white_transition_at_file_start;
+
 use crate::record::{
-    BatteryCurrentRecord, CameraFrameInput, ExposureBiasInput, ExposureTrackingPauseInput, InputAction, InputContext,
-    InputKind, LensIntentInput, LookRecipeInput, ManualExposureInput, MeteringPointInput, NoFields, PowerSampleRecord,
-    RecordBoundary, SensorDeliveryRecord, SettingsChangeInput, SettingsStateInput, ThermalChangedInput, TorchInput,
-    WhiteAdjustInput, WhiteFollowInput, WhiteFollowPauseInput, WhiteHeldInput, WhiteManualInput, WhiteTakeInput,
+    AnswersTakenRecord, BatteryCurrentRecord, CameraFrameInput, ExposureBiasInput, ExposureTrackingPauseInput,
+    InputAction, InputContext, InputKind, LensIntentInput, LookRecipeInput, LossPlaceField, ManualExposureInput,
+    MeteringPointInput, NoFields, PowerSampleRecord, QueueOverflowInput, RecordBoundary, ScreenColorInput,
+    SensorDeliveryRecord, SettingsChangeInput, SettingsStateInput, ThermalChangedInput, TorchInput, WhiteAdjustInput,
+    WhiteExchangeRecord, WhiteFollowInput, WhiteFollowPauseInput, WhiteHeldInput, WhiteManualInput, WhiteTakeInput,
 };
 
 /// Самая новая схема журнала, которую читатель знает.
@@ -39,6 +46,10 @@ pub enum JournalInput {
     BatteryCurrent(BatteryCurrentRecord),
     ThermalChanged(ThermalChangedInput),
     SensorDelivery(SensorDeliveryRecord),
+    AnswersTaken(AnswersTakenRecord),
+    WhiteExchange(WhiteExchangeRecord),
+    QueueOverflow(QueueOverflowInput),
+    ScreenColor(ScreenColorInput),
     RecordStart(InputAction<RecordBoundary>),
     RecordPause(InputAction<RecordBoundary>),
     RecordResume(InputAction<RecordBoundary>),
@@ -71,6 +82,10 @@ impl JournalInput {
             Self::BatteryCurrent(_) => InputKind::BatteryCurrent,
             Self::ThermalChanged(_) => InputKind::ThermalChanged,
             Self::SensorDelivery(_) => InputKind::SensorDelivery,
+            Self::AnswersTaken(_) => InputKind::AnswersTaken,
+            Self::WhiteExchange(_) => InputKind::WhiteExchange,
+            Self::QueueOverflow(_) => InputKind::QueueOverflow,
+            Self::ScreenColor(_) => InputKind::ScreenColor,
             Self::RecordStart(_) => InputKind::RecordStart,
             Self::RecordPause(_) => InputKind::RecordPause,
             Self::RecordResume(_) => InputKind::RecordResume,
@@ -120,6 +135,16 @@ impl OrdinalGap {
     }
 }
 
+/// Есть ли в журнале набор «время железа» (`header.pace_records`): `answers_taken`, `white_exchange`, `answer_fate`,
+/// `frame_skipped` и потери с полными ключами.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaceRecords {
+    /// Сборка набор писала; `version` — его версия ([`crate::record::PACE_RECORDS_VERSION`]).
+    Written { version: u32 },
+    /// Сборка набора ещё не писала: пустота в журнале не значит, что потерь и опозданий не было.
+    NotWritten,
+}
+
 /// Что журнал сказал о входах.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JournalInputs {
@@ -136,6 +161,8 @@ pub enum JournalInputs {
         unreadable_lines: u64,
         /// Последняя строка файла оборвана (процесс убит до закрытия журнала).
         truncated_tail: bool,
+        /// Писала ли сборка набор «время железа».
+        pace_records: PaceRecords,
     },
     /// Журнал схем 1–2: записей-входов в нём нет (E140). Кадры, датчики и снимки сцены при этом читаются в их файлах.
     PredatesInputs { schema: u32 },
@@ -211,7 +238,7 @@ pub fn parse_journal_inputs(text: &str) -> Result<JournalInputs, InputReadError>
             reason: "файл пуст"
         });
     };
-    let schema = read_schema(header_line)?;
+    let HeaderFacts { schema, pace_records } = read_header(header_line)?;
     if schema < FIRST_SCHEMA_WITH_INPUTS {
         return Ok(JournalInputs::PredatesInputs { schema });
     }
@@ -222,17 +249,25 @@ pub fn parse_journal_inputs(text: &str) -> Result<JournalInputs, InputReadError>
         let may_be_cut = position == last_index && !ends_with_newline;
         collected.read_line(*line_number, line, may_be_cut)?;
     }
-    Ok(collected.finish(schema))
+    Ok(collected.finish(schema, pace_records))
 }
 
-/// Версия схемы из заголовка; первая строка обязана быть заголовком.
-fn read_schema(header_line: &str) -> Result<u32, InputReadError> {
+/// То, что читателю нужно из заголовка.
+struct HeaderFacts {
+    schema: u32,
+    pace_records: PaceRecords,
+}
+
+/// Версия схемы и набор «время железа» из заголовка; первая строка обязана быть заголовком.
+fn read_header(header_line: &str) -> Result<HeaderFacts, InputReadError> {
     #[derive(Deserialize)]
     struct HeaderLine<'a> {
         #[serde(borrow)]
         k: Cow<'a, str>,
         #[serde(default)]
         schema: Option<u32>,
+        #[serde(default)]
+        pace_records: Option<u32>,
     }
     let header: HeaderLine<'_> = serde_json::from_str(header_line).map_err(|_| InputReadError::NotAJournal {
         reason: "первая строка не JSON-объект",
@@ -248,7 +283,10 @@ fn read_schema(header_line: &str) -> Result<u32, InputReadError> {
     if schema == 0 || schema > NEWEST_SUPPORTED_SCHEMA {
         return Err(InputReadError::UnsupportedSchema { found: schema });
     }
-    Ok(schema)
+    let pace_records = header
+        .pace_records
+        .map_or(PaceRecords::NotWritten, |version| PaceRecords::Written { version });
+    Ok(HeaderFacts { schema, pace_records })
 }
 
 /// Лёгкий разбор строки: только то, по чему определяется вид. Тело записи не разбирается.
@@ -275,6 +313,29 @@ impl Envelope<'_> {
             _ => None,
         }
     }
+
+    /// Поля строки, которые входят в имя вида (`frame_lost`). Тело читается только у этих строк: у прочих записей
+    /// поля `reason` и `place` значат своё и могут быть не строками. Нечитаемое тело — без причины, то есть не вход.
+    fn wire_loss(&self, line: &str) -> LossFields {
+        if self.subkind() != Some("frame_lost") {
+            return LossFields::default();
+        }
+        serde_json::from_str::<LossFields>(line).unwrap_or_default()
+    }
+}
+
+/// Поля потери, по которым читатель отличает вход.
+#[derive(Default, Deserialize)]
+struct LossFields {
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default, deserialize_with = "named_place")]
+    place: LossPlaceField,
+}
+
+/// Поле есть — место названо; само значение не разбирается (незнакомое и испорченное — тоже названное место).
+fn named_place<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LossPlaceField, D::Error> {
+    IgnoredAny::deserialize(deserializer).map(|_| LossPlaceField::Present)
 }
 
 /// Накопитель чтения: входы, номера всех строк, счётчики пропущенного.
@@ -309,7 +370,8 @@ impl Collected {
             return Ok(());
         }
         let subkind = envelope.subkind();
-        let Some(kind) = InputKind::from_wire(&envelope.k, subkind) else {
+        let loss = envelope.wire_loss(line);
+        let Some(kind) = InputKind::from_wire(&envelope.k, subkind, loss.reason.as_deref(), loss.place) else {
             let key = match subkind {
                 Some(subkind) => format!("{}/{subkind}", envelope.k),
                 None => envelope.k.to_string(),
@@ -330,7 +392,7 @@ impl Collected {
         Ok(())
     }
 
-    fn finish(mut self, schema: u32) -> JournalInputs {
+    fn finish(mut self, schema: u32, pace_records: PaceRecords) -> JournalInputs {
         self.lines.sort_by_key(|line| line.n);
         self.seen_ordinals.sort_unstable();
         self.seen_ordinals.dedup();
@@ -341,6 +403,7 @@ impl Collected {
             skipped_by_kind: self.skipped_by_kind,
             unreadable_lines: self.unreadable_lines,
             truncated_tail: self.truncated_tail,
+            pace_records,
         }
     }
 }
@@ -372,6 +435,10 @@ fn parse_input(kind: InputKind, line: &str) -> Result<JournalInput, serde_json::
         InputKind::BatteryCurrent => JournalInput::BatteryCurrent(parse_body(line)?),
         InputKind::ThermalChanged => JournalInput::ThermalChanged(parse_body(line)?),
         InputKind::SensorDelivery => JournalInput::SensorDelivery(parse_body(line)?),
+        InputKind::AnswersTaken => JournalInput::AnswersTaken(parse_body(line)?),
+        InputKind::WhiteExchange => JournalInput::WhiteExchange(parse_body(line)?),
+        InputKind::QueueOverflow => JournalInput::QueueOverflow(parse_body(line)?),
+        InputKind::ScreenColor => JournalInput::ScreenColor(parse_body(line)?),
         InputKind::RecordStart => JournalInput::RecordStart(parse_action(line)?),
         InputKind::RecordPause => JournalInput::RecordPause(parse_action(line)?),
         InputKind::RecordResume => JournalInput::RecordResume(parse_action(line)?),

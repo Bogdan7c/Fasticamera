@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
+use camera_contract::white::WhiteTransition;
 use camera_core::backend::BackendFactory;
 use raw_frame_stream::RawFrameProducer;
 use shell_contract::audio_capture::AudioCaptureService;
+use shell_contract::material_start::MaterialStart;
 use shell_contract::motion::MotionSource;
 use shell_contract::orientation::DeviceOrientation;
 use shell_contract::thermal::{ThermalSource, ThermalStatus};
@@ -73,6 +75,20 @@ pub struct SourceFrames {
     pub memory: Arc<dyn FrameMemory>,
 }
 
+/// Что стояло за источником до первого кадра.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StreamHistory {
+    /// Камеру только открыли: живой источник.
+    #[default]
+    JustOpened,
+    /// Камера давно шла: материал — запись середины её работы, и то, что алгоритмы уже вели (белая), продолжается,
+    /// а не начинается заново.
+    AlreadyRunning {
+        /// Переход последнего указания белой до начала материала.
+        white_transition: WhiteTransition,
+    },
+}
+
 /// Источник кадров настольной сборки.
 ///
 /// Порядок вызовов: часы, описание, устройство, настройки и службы нужны до сборки приложения; [`Self::backend`] — один
@@ -97,5 +113,13 @@ pub trait CameraSource: Send + Sync {
     /// Подача по шагам; `None` — источник живой, ждать водителя его кадры не могут.
     fn stepped_feed(&self) -> Option<Arc<dyn SteppedFeed>> {
         None
+    }
+    /// Где у источника начинается записанный материал; `None` — записи за источником нет.
+    fn material_start(&self) -> Option<MaterialStart> {
+        None
+    }
+    /// Что было до первого кадра источника.
+    fn stream_history(&self) -> StreamHistory {
+        StreamHistory::JustOpened
     }
 }

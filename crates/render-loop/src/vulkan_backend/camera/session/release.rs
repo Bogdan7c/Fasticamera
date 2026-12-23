@@ -1,5 +1,6 @@
 //! Завершение сабмита, учёт показанных кадров и освобождение release-fence (вынесено из `session.rs`).
 
+use frame_journal::record::FrameKey;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::hardware_buffer_cache::SubmissionSerial;
 use gpu_vulkan::swapchain::{PresentOutcome as GpuPresentOutcome, SwapchainError};
@@ -9,6 +10,7 @@ use raw_frame_stream::RawFrameLease;
 use super::super::export_recovery::RecoveryStep;
 use super::super::lease::FrameChange;
 use super::super::pipelines::IspPresentation;
+use super::answer_ledger::AnswerSource;
 use super::slot::SlotFrame;
 use super::{CameraSession, Content, LOG_TARGET, Recorded};
 use crate::camera_diagnostics::PresentedCameraFrame;
@@ -51,6 +53,23 @@ impl CameraSession {
             _ => None,
         };
         self.note_slot_frame(slot, slot_frame);
+        // «Время железа»: ответы этой отправки (замер, вердикт, времена) принадлежат её кадру, был ли он обработан или
+        // нет. Без новой работы кадра в отправке отвечать нечем.
+        let answer_source = match (content, recorded) {
+            (Content::IspNew { identity, .. }, Recorded::IspNew { .. })
+                if self.viewfinder.journal().is_active() || self.answers.follows_schedule() =>
+            {
+                Some(AnswerSource {
+                    frame: FrameKey {
+                        seq: identity.sequence,
+                        sensor_ns: identity.sensor_timestamp_nanos,
+                    },
+                    generation: self.stream_generation,
+                })
+            }
+            _ => None,
+        };
+        self.answers.note_submitted(slot, answer_source);
         let counters = self.viewfinder.counters_mut();
         match recorded {
             Recorded::IspNew { processed, shown } => {

@@ -189,6 +189,11 @@ impl LookService {
             LookIntent::DeletePreset(preset) => Some(*preset),
             _ => None,
         };
+        // Вид только на прогон: прежнее состояние запоминается ДО правки, а записи файла правка не просит.
+        let for_this_run = matches!(intent, LookIntent::ShowForThisRun(_));
+        if for_this_run {
+            self.kept_for_owner.get_or_insert_with(|| self.library.clone());
+        }
         let change = self.library.apply(intent)?;
         if let Some(preset) = deleted {
             self.delete_from_kept_view(preset);
@@ -200,9 +205,8 @@ impl LookService {
         let look_for_render = change
             .look_changed()
             .then(|| Arc::new(self.library.active_look().recipe.settings));
-        let save_request = change
-            .needs_save()
-            .then(|| self.persistence.request_save(self.snapshot_to_store()));
+        let save_request =
+            (change.needs_save() && !for_this_run).then(|| self.persistence.request_save(self.snapshot_to_store()));
         Ok(LookApplied {
             change,
             look_for_render,
@@ -254,13 +258,13 @@ impl LookService {
     /// конца процесса в файл пишется прежний активный вид, что бы человек ни крутил и ни выбирал; пресеты, которые
     /// он создал, переименовал или удалил, сохраняются как обычно.
     pub fn show_for_this_run(&mut self, recipe: LookRecipe) -> Result<(), PresetError> {
-        self.kept_for_owner.get_or_insert_with(|| self.library.clone());
-        let base = self.library.set_tone_base(recipe.base)?;
-        let settings = self.library.set_look(recipe.settings)?;
-        if base.needs_save() || settings.needs_save() {
-            self.revision += 1;
-        }
-        Ok(())
+        self.apply(LookIntent::ShowForThisRun(recipe)).map(|_applied| ())
+    }
+
+    /// Примет ли библиотека этот вид на прогон; сама ничего не меняет. Нужна тому, кто подаёт вид из чужого потока и
+    /// обязан ответить отказом сразу, а применяет его исполнитель намерений на своём.
+    pub fn check_for_this_run(&self, recipe: &LookRecipe) -> Result<(), PresetError> {
+        self.library.clone().set_recipe(recipe.clone()).map(|_change| ())
     }
 
     /// Текущий вид: активный пресет, итоговые значения и признак правок поверх.
@@ -359,6 +363,11 @@ impl LookHandle {
     /// См. [`LookService::show_for_this_run`].
     pub fn show_for_this_run(&self, recipe: LookRecipe) -> Result<(), PresetError> {
         self.lock().show_for_this_run(recipe)
+    }
+
+    /// См. [`LookService::check_for_this_run`].
+    pub fn check_for_this_run(&self, recipe: &LookRecipe) -> Result<(), PresetError> {
+        self.lock().check_for_this_run(recipe)
     }
 
     /// См. [`LookService::active_look`].

@@ -10,6 +10,8 @@
 //! Раскладка:
 //! * [`clock`] — две шкалы времени Android как разные типы;
 //! * [`time_source`] — порт часов: откуда приложение узнаёт «сейчас»;
+//! * [`answer_schedule`] — темп «как на телефоне»: когда учесть ответ видеокарты (пошаговый прогон на ПК);
+//! * [`white_schedule`] — тот же темп для обмена «вопрос о белой — ответ — указание»;
 //! * [`event`] и [`event_queue`] — события оболочки и ограниченная очередь с учётом потерь;
 //! * [`surface`] — surface экрана и квитанция её освобождения;
 //! * [`hardware_key`] — аппаратные клавиши (громкость как затвор);
@@ -31,6 +33,7 @@
 //! * [`power`] — показания батареи (ток, заряд, температура) для замера цены стадий ISP;
 //! * [`still_media`] — сервисы снимка: хранилище фото, кодер HEIF с поверхностью, JPEG, звук затвора.
 
+pub mod answer_schedule;
 pub mod audio_capture;
 pub mod clock;
 pub mod commands;
@@ -42,6 +45,7 @@ pub mod gravity;
 pub mod haptics;
 pub mod hardware_buffer;
 pub mod hardware_key;
+pub mod material_start;
 pub mod motion;
 pub mod operator_prompt;
 pub mod orientation;
@@ -67,3 +71,4 @@ pub mod turns;
 pub mod video_probe;
 pub mod video_recorder;
 pub mod vsync;
+pub mod white_schedule;

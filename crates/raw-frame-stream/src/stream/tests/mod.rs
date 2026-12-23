@@ -16,6 +16,8 @@ mod journal_layers;
 mod lock_timing;
 mod lossless_intake;
 mod pairing;
+#[cfg(not(target_os = "android"))]
+mod phone_overflow;
 mod pool_and_flow;
 mod reader_pool;
 mod release;

@@ -96,6 +96,9 @@ pub struct PlaybackTimeline {
 struct TimelineState {
     legs_started: u64,
     current: Option<Leg>,
+    /// Последний отрезок, в котором сцена ИГРАЛА: по нему кадр, ещё идущий по конвейеру, узнаёт своё время и после
+    /// того, как начался стоп-кадр конца материала.
+    last_played: Option<Leg>,
     /// Насосы живых подписок датчиков; умершие вычищаются при прокачке.
     pumps: Vec<Weak<SensorPump>>,
 }
@@ -111,6 +114,9 @@ impl TimelineState {
             pc_end_ns: None,
             kind,
         };
+        if !matches!(leg.kind, LegKind::Still { .. }) {
+            self.last_played = Some(leg.clone());
+        }
         self.current = Some(leg.clone());
         leg
     }
@@ -172,6 +178,14 @@ impl PlaybackTimeline {
         }
     }
 
+    /// Метка сцены кадра с меткой прогона `pc_ns` по последнему игравшему отрезку; `None` — сцена ещё не играла
+    /// или кадр старше этого отрезка.
+    pub fn played_scene_time(&self, pc_ns: i64) -> Option<i64> {
+        let state = self.lock();
+        let leg = state.last_played.as_ref()?;
+        (pc_ns >= leg.pc_start_ns).then(|| leg.to_scene(pc_ns))
+    }
+
     /// Последний отрезок, в том числе уже законченный; `None` — ничего ещё не играло.
     pub fn current(&self) -> Option<Leg> {
         self.lock().current.clone()
@@ -207,6 +221,27 @@ mod tests {
 
     fn scene() -> SceneName {
         SceneName(Arc::from("20261219T064114Z"))
+    }
+
+    #[test]
+    fn a_frame_still_in_the_pipeline_learns_its_scene_time_after_the_still_has_begun() {
+        let timeline = PlaybackTimeline::default();
+        assert_eq!(timeline.played_scene_time(10), None, "ничего ещё не играло");
+        let preparation = timeline.begin_still(scene(), 1_000, 100, 100);
+        assert_eq!(
+            timeline.played_scene_time(preparation.pc_start_ns),
+            None,
+            "стоп-кадр не игра"
+        );
+        let running = timeline.begin_leg(scene(), 1_000, 50_000);
+        assert_eq!(timeline.played_scene_time(running.to_pc(1_033)), Some(1_033));
+        timeline.begin_still(scene(), 1_066, running.to_pc(1_100), running.to_pc(1_066));
+        assert_eq!(timeline.played_scene_time(running.to_pc(1_033)), Some(1_033));
+        assert_eq!(
+            timeline.played_scene_time(running.pc_start_ns - 1),
+            None,
+            "кадр старше отрезка"
+        );
     }
 
     #[test]

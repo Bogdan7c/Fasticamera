@@ -79,6 +79,7 @@ impl WhiteTestEngine {
             white: self.current,
             transition,
             request: self.request,
+            from_answer: None,
         });
     }
 
@@ -289,6 +290,7 @@ pub fn held_setting(setting: WhiteBalanceSetting) -> WhiteLinks {
         white: setting,
         transition: WhiteTransition::Immediate,
         request: None,
+        from_answer: None,
     });
     links
 }

@@ -94,6 +94,7 @@ use recovery::RecoveryTracker;
 use standby::StandbyEngine;
 use three_a::ThreeAEngine;
 use video_torch::VideoTorchController;
+pub use white::ALGORITHM_VERSION as WHITE_ALGORITHM_VERSION;
 use white::WhiteEngine;
 pub(crate) use white::initial_white_status;
 

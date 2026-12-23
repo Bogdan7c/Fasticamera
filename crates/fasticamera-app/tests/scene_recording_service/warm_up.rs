@@ -89,6 +89,7 @@ fn at_60_fps_the_warm_up_is_the_one_second_minimum_everywhere() {
     assert_eq!(settings["warm_up_frame_rate_hz"], 60, "{settings}");
     assert_eq!(settings["warm_up_denoise_memory_frames"], 24, "{settings}");
     assert_eq!(settings["warm_up_min_ms"], 1_000, "{settings}");
+    assert_eq!(settings["denoise_model_f_threshold"], 10.0, "{settings}");
     assert_eq!(settings["warm_up_denoise_margin_frames"], 4, "{settings}");
 }
 

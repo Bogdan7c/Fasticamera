@@ -57,6 +57,16 @@ impl HubState {
 
     /// Доля видоискателю: что с ней делать, решает ячейка по действующей политике.
     fn give_to_viewfinder(&mut self, lease: &RawFrameLease, deferred: &mut Deferred) {
+        #[cfg(not(target_os = "android"))]
+        if self
+            .phone_overflow
+            .take_if(|expected| *expected == lease.passport().sensor_timestamp)
+            .is_some()
+        {
+            self.viewfinder
+                .accept_as_overflowed(lease.share(), &self.accounting, deferred);
+            return;
+        }
         self.viewfinder.accept(lease.share(), &self.accounting, deferred);
     }
 

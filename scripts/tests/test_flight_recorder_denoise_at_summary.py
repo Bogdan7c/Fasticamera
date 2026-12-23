@@ -66,6 +66,35 @@ class AtDenoiseSectionTests(base.JournalTestCase):
         code, out, _ = base.run_tool(["at", str(journal), "--file-time", f"{base.file_pts_us(20) / 1e6:.6f}"])
         self.assertIn("сошедшихся плиток нет", out)
 
+    def test_at_shows_how_the_model_was_chosen_and_flags_a_model_that_contradicts_its_own_f(self) -> None:
+        def at_text(builder: DenoiseJournalBuilder, index: int) -> str:
+            journal = self.write(builder)
+            code, out, _ = base.run_tool(["at", str(journal), "--file-time", f"{base.file_pts_us(index) / 1e6:.6f}"])
+            self.assertEqual(code, 0)
+            return out
+
+        builder = DenoiseJournalBuilder()
+        builder.header["settings"] = {"denoise_model_f_threshold": 10.0}
+        builder.align(21, model="perspective", model_f_ratio=6.4, model_rss_perspective=2.5)
+        builder.align(22, model="translation", model_f_ratio=None, model_rss_perspective=None)
+
+        consistent = at_text(builder, 20)
+        self.assertIn("выбор модели: F 4.50 при пороге 10.0, сумма квадратов остатков гомографии 0.75 px²", consistent)
+        self.assertNotIn("НЕ СОГЛАСНА", consistent)
+        self.assertIn("F 6.40 при пороге 10.0, сумма квадратов остатков гомографии 2.5 px² — МОДЕЛЬ НЕ СОГЛАСНА С F", at_text(builder, 21))
+        self.assertIn("выбор модели: F-тест не считался", at_text(builder, 22))
+
+        # Журнал до появления полей: строки о выборе модели нет вовсе, а не «не считался».
+        legacy = self.write(DenoiseJournalBuilder(), "legacy.journal.jsonl")
+        records = [json.loads(line) for line in legacy.read_text(encoding="utf-8").splitlines()]
+        for record in records:
+            record.pop("model_f_ratio", None)
+            record.pop("model_rss_perspective", None)
+        legacy.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        _, out, _ = base.run_tool(["at", str(legacy), "--file-time", f"{base.file_pts_us(20) / 1e6:.6f}"])
+        self.assertIn("denoise_align:", out)
+        self.assertNotIn("выбор модели", out)
+
     def test_text_names_the_real_reset_frame_for_the_echo(self) -> None:
         builder = DenoiseJournalBuilder()
         builder.gpu_reset(20)

@@ -210,6 +210,7 @@ impl CameraSession {
                                 CardOverFrame {
                                     pts_ns: plan.primary_pts_ns,
                                     sequence: frame.identity.sequence,
+                                    sensor_ns: frame.identity.sensor_timestamp_nanos,
                                 },
                                 &mut self.viewfinder,
                             ) {

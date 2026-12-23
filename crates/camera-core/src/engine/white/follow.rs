@@ -18,8 +18,8 @@ use camera_contract::three_a::AeAfLock;
 use camera_contract::white::{HeldWhite, WhiteOrigin, WhiteSourceId};
 
 use crate::white::{
-    WhiteFollowConfig, WhiteFollowPause, WhiteFollowRecord, WhiteFollowSpeed, WhiteFollowState, WhiteFollowStatus,
-    WhiteKeeping, WhiteRequestOutcome,
+    WhiteFollowConfig, WhiteFollowPacing, WhiteFollowPause, WhiteFollowRecord, WhiteFollowSpeed, WhiteFollowState,
+    WhiteFollowStatus, WhiteKeeping, WhiteRequestOutcome,
 };
 
 /// Можно ли этим кадром спрашивать источник ради слежения.
@@ -66,6 +66,8 @@ pub(super) struct WhiteFollow {
     config: WhiteFollowConfig,
     /// За кем следим; `None` — слежение выключено.
     source: Option<WhiteSourceId>,
+    /// Темп вопросов: задаётся один раз при сборке движка.
+    pacing: WhiteFollowPacing,
     /// Скорость, выбранная человеком.
     chosen_speed: Option<WhiteFollowSpeed>,
     lock: AeAfLock,
@@ -93,6 +95,7 @@ impl WhiteFollow {
                 WhiteKeeping::Hold => None,
             },
             chosen_speed: remembered.speed,
+            pacing: WhiteFollowPacing::ByInterval,
             lock: AeAfLock::Unlocked,
             pause: WhiteFollowPause::Running,
             last_ask: None,
@@ -101,6 +104,12 @@ impl WhiteFollow {
             moved: 0,
             last_refusal: None,
         }
+    }
+
+    /// Темп вопросов этого слежения.
+    pub(super) fn paced(mut self, pacing: WhiteFollowPacing) -> Self {
+        self.pacing = pacing;
+        self
     }
 
     // ---- Просьбы ----
@@ -226,7 +235,10 @@ impl WhiteFollow {
         if self.is_frozen() || self.flash != FlashPause::None {
             return None;
         }
-        let interval = Duration::from_millis(self.config.ask_interval_ms);
+        let interval = match self.pacing {
+            WhiteFollowPacing::ByInterval => Duration::from_millis(self.config.ask_interval_ms),
+            WhiteFollowPacing::AsSoonAsAnswered => Duration::ZERO,
+        };
         self.elapsed_since_ask(frame)
             .is_none_or(|elapsed| elapsed >= interval)
             .then_some(self.source)

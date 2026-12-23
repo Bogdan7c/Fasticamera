@@ -3,7 +3,7 @@
 //! Пишут потоки рекордера (атомарные счётчики, без замков на горячем пути), читает ручка приложения
 //! ([`SceneSnapshot`]). Экран только показывает то, что здесь сказано: фазу, полезный остаток, причину конца.
 
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -131,6 +131,8 @@ pub(crate) struct SharedStatus {
     secondary: Option<StreamCells>,
     limit_bytes: u64,
     used_bytes: AtomicU64,
+    /// Кадры, отправленные писателю и ещё не взятые им: по ним эталоны уступают накопитель кадрам сенсора.
+    frames_awaiting_writer: AtomicUsize,
     bytes_per_second: u64,
     warm_up: Duration,
     first_main_timestamp: AtomicI64,
@@ -155,6 +157,7 @@ impl SharedStatus {
             secondary: has_secondary_stream.then(StreamCells::default),
             limit_bytes,
             used_bytes: AtomicU64::new(0),
+            frames_awaiting_writer: AtomicUsize::new(0),
             bytes_per_second,
             warm_up,
             first_main_timestamp: AtomicI64::new(NO_TIMESTAMP),
@@ -191,6 +194,21 @@ impl SharedStatus {
             );
             self.last_main_timestamp.store(timestamp.as_nanos(), Ordering::Release);
         }
+    }
+
+    /// Кадр поставлен в очередь писателя.
+    pub(crate) fn note_frame_queued(&self) {
+        self.frames_awaiting_writer.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Писатель взял кадр из очереди.
+    pub(crate) fn note_frame_taken_by_writer(&self) {
+        self.frames_awaiting_writer.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Сколько кадров ждёт писателя.
+    pub(crate) fn frames_awaiting_writer(&self) -> usize {
+        self.frames_awaiting_writer.load(Ordering::Acquire)
     }
 
     pub(crate) fn note_warm_up_end(&self, frame: SceneFrameRef) {

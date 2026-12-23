@@ -16,7 +16,7 @@ use camera_contract::three_a::{
 use frame_journal::{JournalLayer, LayerSet};
 use serde_json::Value;
 
-use super::journal::{FIRST, RecordingJournal, STEP, TempDirectory, lines_of_kind};
+use super::journal::{FIRST, RecordingJournal, STEP, TempDirectory, events_beyond_skips, lines_of_kind};
 use super::support::{Rig, latest_wins_config, result_for, result_with_origin};
 use crate::stream::journal::tests_probe;
 
@@ -201,7 +201,7 @@ fn a_lost_stamp_raises_a_base_event_with_the_origin_that_tells_why() {
     publish_details(&rig, unknown_at, result_with_origin(unknown_at, RequestOrigin::Unknown));
     let lines = journal.finish();
 
-    let events = lines_of_kind(&lines, "event");
+    let events = events_beyond_skips(&lines);
     assert_eq!(
         events.len(),
         2,
@@ -344,8 +344,9 @@ fn only_enabled_layers_write_and_a_disabled_layer_never_builds_its_record() {
     assert_eq!(lines_of_kind(&lines, "focus_frame").len(), 3);
     assert!(lines_of_kind(&lines, "exposure_frame").is_empty());
     assert!(lines_of_kind(&lines, "white_hint").is_empty());
-    // Крючок срабатывает в момент сборки записи: три кадра основы + три записи единственного слоя.
-    assert_eq!(*built.borrow(), 3 + 3, "выключенные слои записей не собирали");
+    // Крючок срабатывает в момент сборки записи: три кадра основы, два замещения (кадры никто не забирает) и три
+    // записи единственного слоя.
+    assert_eq!(*built.borrow(), 3 + 2 + 3, "выключенные слои записей не собирали");
 }
 
 #[test]

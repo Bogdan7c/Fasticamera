@@ -154,6 +154,7 @@ fn denoise_align_line_is_exact_with_and_without_the_tile_copy() {
             r#"{"k":"denoise_align","seq":5,"sensor_ns":5000,"slot":1,"status":"applied_image_fit","model":"affine","#,
             r#""usable_tiles":20,"inlier_tiles":18,"attempted_tiles":24,"required_inliers":8,"residual_px":0.125,"#,
             r#""expected_error_px":0.25,"soft_rebase":false,"promoted_keyframe":false,"#,
+            r#""model_f_ratio":4.5,"model_rss_perspective":0.75,"#,
             r#""frame_to_anchor":[[1.0,0.0,2.5],[0.0,1.0,-1.5],[0.0,0.0,1.0]],"tile_grid":[6,4],"#,
             r#""tiles":[{"status":"converged","offset_px":[0.0,-0.5],"gain":1.0,"bias":0.0},"#,
             r#"{"status":"no_texture_target","offset_px":[1.0,-1.5],"gain":1.0,"bias":0.0},"#,
@@ -166,6 +167,15 @@ fn denoise_align_line_is_exact_with_and_without_the_tile_copy() {
         "копию плиток не снимали — поля нет: {without}"
     );
     assert!(without.ends_with(r#""tile_grid":[6,4]}"#), "{without}");
+
+    // F-тест не считался (чистый перенос, отказ): поля остаются в строке и равны null, а не пропадают.
+    let mut skipped = sample::align(5, 0);
+    skipped.model_f_ratio = None;
+    skipped.model_rss_perspective = None;
+    let value: Value = serde_json::from_str(&denoise_line(DenoiseRecord::DenoiseAlign(skipped))).unwrap();
+    let fields = value.as_object().unwrap();
+    assert_eq!(fields.get("model_f_ratio"), Some(&Value::Null));
+    assert_eq!(fields.get("model_rss_perspective"), Some(&Value::Null));
 }
 
 #[test]

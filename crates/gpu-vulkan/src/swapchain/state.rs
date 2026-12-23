@@ -13,7 +13,7 @@ use ash::vk;
 use shell_contract::surface::SurfaceSize;
 
 use super::SwapchainError;
-use super::config::{DisplayColorPreference, DisplayTargetConfig};
+use super::config::{DisplayColorPreference, DisplayColorReport, DisplayTargetConfig};
 use super::display_timing;
 use super::fault_injection::{FaultPlan, InjectedFault};
 use super::frame::{
@@ -36,6 +36,12 @@ mod deferred_present;
 mod screen_copy;
 
 use self::deferred_present::{PendingPresent, PresentedImage};
+
+/// План с пространством, которым цель называет кадры приложению (формат swapchain не трогается).
+fn reported_plan(report: DisplayColorReport, mut plan: SwapchainPlan) -> SwapchainPlan {
+    plan.display_color_space = report.reported(plan.display_color_space);
+    plan
+}
 
 /// Какое предпочтение цвета можно реально передать политике: Display P3 без включённого расширения
 /// instance `VK_EXT_swapchain_colorspace` использовать нельзя (пространство не определено), поэтому
@@ -142,6 +148,7 @@ impl TargetState {
             PlanOutcome::Ready(plan) => plan,
             PlanOutcome::ZeroExtent => return Err(SwapchainError::ZeroExtent),
         };
+        let plan = reported_plan(config.color_report, plan);
         let resources = SwapchainResources::create(context, &surface, &plan, None)?;
         let ring = FrameRing::new(context, config.frames_in_flight, resources.image_count())?;
         Ok(BuiltParts {
@@ -613,6 +620,7 @@ impl TargetState {
             PlanOutcome::Ready(plan) => plan,
             PlanOutcome::ZeroExtent => return Ok(RecreateOutcome::Deferred(ZeroExtentReason::ZeroExtent)),
         };
+        let plan = reported_plan(self.config.color_report, plan);
 
         // Формат поверхности Vulkan — это пара «формат картинок + цветовое пространство» (`VkSurfaceFormatKHR`).
         // Смена любой половины требует пересоздать рисование: UI зашивает основные цвета экрана в конвейер (14g).

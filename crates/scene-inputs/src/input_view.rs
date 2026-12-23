@@ -3,8 +3,10 @@
 //! Все `match` здесь исчерпывающие и без `_ =>`: когда владелец входа добавит вид записи, этот crate не соберётся,
 //! пока для нового вида не решено, к какому кадру он привязан (E133). Тихо отнести новый вид «к остальным» нельзя.
 
-use frame_journal::input_reader::JournalInput;
-use frame_journal::record::{FrameAnchor, InputAction, InputCause, InputKind};
+use std::collections::BTreeMap;
+
+use frame_journal::input_reader::{InputLine, JournalInput};
+use frame_journal::record::{FrameAnchor, InputAction, InputCause, InputKind, SensorConsumer};
 
 /// Подпись вида входа, как он назван в журнале: подвид (`record_start`), а у видов без подвида — сам `k`.
 pub fn kind_label(kind: InputKind) -> &'static str {
@@ -19,7 +21,11 @@ pub fn is_human_action(kind: InputKind) -> bool {
         | InputKind::PowerSample
         | InputKind::BatteryCurrent
         | InputKind::ThermalChanged
-        | InputKind::SensorDelivery => false,
+        | InputKind::SensorDelivery
+        | InputKind::AnswersTaken
+        | InputKind::WhiteExchange
+        | InputKind::QueueOverflow
+        | InputKind::ScreenColor => false,
         InputKind::RecordStart
         | InputKind::RecordPause
         | InputKind::RecordResume
@@ -42,6 +48,29 @@ pub fn is_human_action(kind: InputKind) -> bool {
         | InputKind::SettingsState
         | InputKind::LookRecipe => true,
     }
+}
+
+/// Отметки доставки гироскопа по записям `sensor_delivery`; правило — в `SceneInputs::gyro_delivery_marks`.
+pub(crate) fn gyro_delivery_marks(lines: &[InputLine]) -> BTreeMap<i64, i64> {
+    let mut stabilizer = BTreeMap::new();
+    let mut marks = BTreeMap::new();
+    for line in lines {
+        let JournalInput::SensorDelivery(delivery) = &line.input else {
+            continue;
+        };
+        let Some(until_ns) = delivery.gyro_until_ns else {
+            continue;
+        };
+        let consumer = match delivery.consumer {
+            SensorConsumer::Stabilizer => &mut stabilizer,
+            SensorConsumer::Denoise => &mut marks,
+        };
+        let mark = consumer.entry(delivery.sensor_ns).or_insert(until_ns);
+        *mark = until_ns.max(*mark);
+    }
+    // Стабилизатор перекрывает шумодав: по шумодаву отдаётся только кадр, которого стабилизатор не читал.
+    marks.extend(stabilizer);
+    marks
 }
 
 /// Откуда у записи ключ кадра.
@@ -82,6 +111,44 @@ pub(crate) fn frame_binding_of(input: &JournalInput) -> FrameBinding {
                 frame_number: None,
             },
             source: FrameKeySource::RecordItself,
+        },
+        JournalInput::ScreenColor(color) => FrameBinding::Keyed {
+            key: FrameAnchor {
+                sensor_ns: color.sensor_ns,
+                seq: Some(color.seq),
+                frame_number: None,
+            },
+            source: FrameKeySource::RecordItself,
+        },
+        // Ответы видеокарты привязаны к кадру, который их получил: с него они и действуют.
+        JournalInput::AnswersTaken(answers) => FrameBinding::Keyed {
+            key: FrameAnchor {
+                sensor_ns: answers.taken_on.sensor_ns,
+                seq: Some(answers.taken_on.seq),
+                frame_number: None,
+            },
+            source: FrameKeySource::RecordItself,
+        },
+        // Обмен о белой действует с кадра, на котором указание увидел рендер.
+        JournalInput::WhiteExchange(exchange) => FrameBinding::Keyed {
+            key: FrameAnchor {
+                sensor_ns: exchange.seen_on.sensor_ns,
+                seq: Some(exchange.seen_on.seq),
+                frame_number: None,
+            },
+            source: FrameKeySource::RecordItself,
+        },
+        // Потеря из очереди называет сам потерянный кадр; без метки (старая сборка без набора) — только по порядку.
+        JournalInput::QueueOverflow(loss) => match loss.sensor_ns {
+            Some(sensor_ns) => FrameBinding::Keyed {
+                key: FrameAnchor {
+                    sensor_ns,
+                    seq: loss.seq,
+                    frame_number: None,
+                },
+                source: FrameKeySource::RecordItself,
+            },
+            None => FrameBinding::ByOrder,
         },
         JournalInput::RecordStart(action)
         | JournalInput::RecordPause(action)
@@ -141,11 +208,15 @@ pub fn cause_of(input: &JournalInput) -> InputCause {
         JournalInput::ExposureTrackingPause(action) => action.context.cause,
         JournalInput::SettingsState(state) => state.cause,
         JournalInput::LookRecipe(recipe) => recipe.cause,
+        JournalInput::ScreenColor(color) => color.cause,
         JournalInput::CameraFrame(_)
         | JournalInput::PowerSample(_)
         | JournalInput::BatteryCurrent(_)
         | JournalInput::ThermalChanged(_)
         | JournalInput::SensorDelivery(_)
+        | JournalInput::AnswersTaken(_)
+        | JournalInput::WhiteExchange(_)
+        | JournalInput::QueueOverflow(_)
         | JournalInput::SettingsChange(_) => InputCause::Command,
     }
 }

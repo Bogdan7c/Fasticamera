@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Доказывает, что в сборке телефона НЕТ пошагового режима (`shell_contract::turns`, sim-10).
+"""Доказывает, что в сборке телефона НЕТ пошагового режима (`shell_contract::turns`, sim-10) и темпа по записи (sim-11).
 
     check-apk-composition.py АРТЕФАКТ БИНАРЬ_ПК
 
@@ -46,6 +46,10 @@ MARKERS = (
     Marker("5turns5table", "символы модуля turns::table (стол ходов)", True, True),
     Marker("5turns4seat", "символы модуля turns::seat (место потока)", True, True),
     Marker("создан потоком ", "имя места дочернего потока (turns/seat.rs)", False, True),
+    # Темп «как на телефоне» (sim-11): телефон не придерживает ответы видеокарты и не выбрасывает кадры по записи.
+    Marker("collect_scheduled_steps", "сбор ответов видеокарты по расписанию (render-loop, answer_pace.rs)", True, True),
+    Marker("expect_viewfinder_overflow", "вытеснение кадра по записи (raw-frame-stream)", True, True),
+    Marker("11replay_gate", "придержка указаний белой по записи (render-loop, white_balance/replay_gate.rs)", True, True),
     # Тексты ошибок водителя (turns/table.rs). Компоновщик выбрасывает их из бинаря, где ошибку никто не печатает,
     # поэтому в бинаре ПК они не обязательны.
     Marker("пошаговый водитель", "тексты ошибок водителя (turns/table.rs)", False, False),

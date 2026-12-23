@@ -20,10 +20,11 @@ use camera_motion::{
 };
 use denoise_model::{FrameAlignment, PlaneTransform};
 use denoise_vulkan::{InlineAlignPatch, InlineAlignmentStage};
+use frame_journal::record::AlignmentFate;
 use gpu_vulkan::context::GpuContext;
 use isp_vulkan::quality::{QualityError, StreamGeneration};
 use isp_vulkan::viewfinder::PreviewGridPlan;
-use motion_vulkan::{InlineAlignRequest, InlineAlignStatus, InlineAlignmentSession, InlineAnchorMode};
+use motion_vulkan::{InlineAlignRequest, InlineAlignmentSession, InlineAnchorMode};
 use shell_contract::motion::{GyroRequest, GyroSubscription, MotionRing, MotionSource, SensorRate};
 
 #[path = "motion_bridge_journal.rs"]
@@ -32,6 +33,8 @@ mod journal;
 mod mapping;
 #[path = "motion_bridge_sliding.rs"]
 mod sliding;
+#[path = "motion_bridge_verdict.rs"]
+mod verdict;
 
 pub(in crate::vulkan_backend::camera) use journal::{AlignOutcome, AnchorGap};
 pub use mapping::transform_sensor_to_preview;
@@ -600,24 +603,6 @@ impl MotionBridge {
         }
     }
 
-    fn apply_confirmed_gpu_fit(&mut self, meta: &SlotAlignMeta, frame_to_anchor_preview: [[f64; 3]; 3]) {
-        let Some(to_anchor) =
-            recover_sensor_transform_from_gpu_fit(frame_to_anchor_preview, meta.anchor_origin_cells, meta.mapping)
-        else {
-            return;
-        };
-        let is_newer = self
-            .confirmed_base
-            .as_ref()
-            .is_none_or(|prev| meta.stamp.timing.exposure_start() > prev.stamp.timing.exposure_start());
-        if is_newer {
-            self.confirmed_base = Some(GyroBase {
-                stamp: meta.stamp.clone(),
-                to_anchor,
-            });
-        }
-    }
-
     /// Собирает GPU-тайминги и диагностику решателя после завершения fence слота, освобождая уходящие наборы.
     pub(in crate::vulkan_backend::camera) fn collect_slot(&mut self, slot: usize, stats: &mut DenoiseStats) {
         self.collect_slot_inner(slot, Some(stats));
@@ -629,8 +614,16 @@ impl MotionBridge {
     }
 
     fn collect_slot_inner(&mut self, slot: usize, stats: Option<&mut DenoiseStats>) {
+        // Слот, чью работу записал уже убранный набор: его вердикт не читается никем.
+        let retired = self
+            .retiring_align
+            .iter()
+            .any(|set| set.slots_in_use.get(slot) == Some(&true));
         sliding::collect_retiring_sets(&mut self.retiring_align, slot);
         self.journal.clear_verdict(slot);
+        if retired {
+            self.journal.store_fate(slot, AlignmentFate::SetRetired);
+        }
 
         let meta = self.slot_meta.get_mut(slot).and_then(Option::take);
         let collect_res = {
@@ -655,35 +648,13 @@ impl MotionBridge {
                         sliding::record_solver_stats(stats, diag);
                     }
                 }
-                if let (Some(diag), Some(meta)) = (report.solver, meta)
-                    && meta.anchor_generation == self.anchor_generation
-                {
-                    match diag.status {
-                        InlineAlignStatus::AppliedImageFit => {
-                            if meta.keyframe_generation == self.keyframe_generation {
-                                self.apply_confirmed_gpu_fit(&meta, diag.frame_to_anchor);
-                            }
-                        }
-                        InlineAlignStatus::FallbackReset => {
-                            tracing::debug!(
-                                target: LOG_TARGET,
-                                stage_ms = ?report.stage_times_ms,
-                                usable = diag.usable_tiles,
-                                inliers = diag.inlier_tiles,
-                                attempted = diag.attempted_tiles,
-                                req = diag.required_inliers,
-                                res_px = diag.residual_px,
-                                err_px = diag.expected_error_px,
-                                "GPU FallbackReset, перестроим опору на следующем кадре"
-                            );
-                            self.invalidate_anchor();
-                            self.journal.note_gpu_fallback_reset();
-                        }
-                        InlineAlignStatus::FallbackGyro => {}
-                    }
-                }
+                let fate = self.apply_verdict(report.solver, meta, &report.stage_times_ms);
+                self.journal.store_fate(slot, fate);
             }
-            Err(error) => self.journal.log_slot_collect_failure(&error),
+            Err(error) => {
+                self.journal.log_slot_collect_failure(&error);
+                self.journal.store_fate(slot, AlignmentFate::CollectFailed);
+            }
         }
     }
 

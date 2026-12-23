@@ -58,6 +58,23 @@ impl InlineAlignModel {
     }
 }
 
+/// Числа, по которым решатель в последнем раунде дожима выбрал между аффинной моделью и гомографией. Только для
+/// журнала: рендер по ним ничего не решает.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InlineModelFTest {
+    /// F-отношение; гомография принята, когда оно не меньше [`inline_model_f_threshold`]. Бывает и отрицательным:
+    /// подгонки взвешенные, а суммы квадратов остатков — нет.
+    pub f_ratio: f32,
+    /// Невзвешенная сумма квадратов остатков гомографии по согласным плиткам, px².
+    pub rss_perspective_px2: f32,
+}
+
+/// Порог F-отношения, с которым работает встроенный решатель (`thresholds.z` его uniform-блока): журнал пишет его в
+/// заголовок записи, чтобы по числам [`InlineModelFTest`] было видно, верно ли выбрана модель.
+pub fn inline_model_f_threshold() -> f64 {
+    MotionConfig::default().image.perspective_significance_ratio
+}
+
 /// Диагностика GPU-решателя, собираемая асинхронно ПОСЛЕ fence слота.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InlineAlignDiagnostics {
@@ -69,6 +86,9 @@ pub struct InlineAlignDiagnostics {
     pub required_inliers: u32,
     pub residual_px: f32,
     pub expected_error_px: f32,
+    /// Разбор выбора модели; `None` — F не считался (отказ, чистый перенос, согласных мало для гомографии или одна из
+    /// двух систем вырождена).
+    pub model_f_test: Option<InlineModelFTest>,
     /// В `LegacyCpuOrigin`: `frame -> anchor` со сдвигом `anchor_origin_cells`;
     /// В `GpuSlidingKeyframe`: `frame -> active_keyframe` для обновления подтверждённой базы.
     pub frame_to_anchor: [[f64; 3]; 3],
@@ -223,6 +243,13 @@ pub(crate) fn decode_solve_diagnostics(bytes: &[u8]) -> Result<InlineAlignDiagno
     };
 
     let diag_flags = read_u32(44);
+    // Свободные `w` строк 1 и 2 матрицы: F и RSS гомографии. Отрицательный RSS — шейдер их не считал (само F может
+    // быть отрицательным, поэтому признаком служит именно сумма квадратов).
+    let rss_perspective_px2 = read_f32(76);
+    let model_f_test = (rss_perspective_px2 >= 0.0).then(|| InlineModelFTest {
+        f_ratio: read_f32(60),
+        rss_perspective_px2,
+    });
     Ok(InlineAlignDiagnostics {
         status: InlineAlignStatus::from_u32(read_u32(0)),
         model: InlineAlignModel::from_u32(read_u32(4)),
@@ -232,6 +259,7 @@ pub(crate) fn decode_solve_diagnostics(bytes: &[u8]) -> Result<InlineAlignDiagno
         required_inliers: read_u32(20),
         residual_px: read_f32(24),
         expected_error_px: read_f32(28),
+        model_f_test,
         frame_to_anchor: [read_row(32), read_row(48), read_row(64)],
         did_soft_rebase: (diag_flags & 1) != 0,
         did_promote_kf: (diag_flags & 2) != 0,
@@ -302,7 +330,17 @@ mod tests {
         diag_raw[32..36].copy_from_slice(&1.0_f32.to_le_bytes());
         diag_raw[52..56].copy_from_slice(&1.0_f32.to_le_bytes());
         diag_raw[72..76].copy_from_slice(&1.0_f32.to_le_bytes());
+        diag_raw[60..64].copy_from_slice(&(-0.5_f32).to_le_bytes());
+        diag_raw[76..80].copy_from_slice(&3.25_f32.to_le_bytes());
         let decoded = decode_solve_diagnostics(&diag_raw).unwrap();
+        assert_eq!(
+            decoded.model_f_test,
+            Some(InlineModelFTest {
+                f_ratio: -0.5,
+                rss_perspective_px2: 3.25
+            }),
+            "отрицательное F — тоже посчитанное F"
+        );
         assert_eq!(decoded.status, InlineAlignStatus::AppliedImageFit);
         assert_eq!(decoded.model, InlineAlignModel::Perspective);
         assert_eq!(decoded.inlier_tiles, 34);
@@ -310,5 +348,12 @@ mod tests {
             decoded.frame_to_anchor,
             [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         );
+
+        // «Не считался»: шейдер пишет −1 в обе свободные ячейки, матрицы это не задевает.
+        diag_raw[60..64].copy_from_slice(&(-1.0_f32).to_le_bytes());
+        diag_raw[76..80].copy_from_slice(&(-1.0_f32).to_le_bytes());
+        let skipped = decode_solve_diagnostics(&diag_raw).unwrap();
+        assert_eq!(skipped.model_f_test, None);
+        assert_eq!(skipped.frame_to_anchor, decoded.frame_to_anchor);
     }
 }

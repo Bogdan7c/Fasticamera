@@ -47,8 +47,9 @@ use render_loop::viewfinder::{AutoExposureLinks, ViewfinderDiagnostics, WhiteLin
 use render_loop::vulkan_backend::{
     CameraFrameImporter, CameraImportError, SubmissionSerial, ViewfinderReadback, VulkanDisplayBackend,
 };
-use shell_contract::clock::MonotonicNanos;
+use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
 use shell_contract::surface::SurfaceSize;
+use shell_contract::time_source::fake::ManualTimeSource;
 
 pub const SURFACE_SIZE: SurfaceSize = SurfaceSize {
     width_px: 96,
@@ -57,6 +58,8 @@ pub const SURFACE_SIZE: SurfaceSize = SurfaceSize {
 pub const FIRST_TS: i64 = 1_000_000_000;
 pub const FRAME_NANOS: i64 = 16_666_667;
 pub const BRACKET_TS_BASE: i64 = 9_000_000_000;
+/// «Сейчас» рендера на старте стенда: час после загрузки, то есть заметно позже всех меток кадров и сроков показа.
+const STAND_START_NANOS: i64 = 3_600_000_000_000;
 /// Через сколько кадров новая экспозиция запроса видна на кадрах (задержка конвейера сенсора: 7–8 кадров).
 pub const SENSOR_DELAY_FRAMES: i64 = 8;
 /// Белая плитка ColorChecker в кадре лампы 2800 К: её центр в фикстуре.
@@ -185,6 +188,9 @@ pub struct AeRig {
     pub metering: PointOfInterest,
     pub frame: i64,
     pub render_index: u64,
+    /// Часы рендера: идут на период кадра за тик, а не по настоящему времени. Политика шумодава держит паузы по часам,
+    /// и на загруженной машине настоящее время переключало её на другом кадре — картинка прогонов расходилась.
+    pub time: Arc<ManualTimeSource>,
     pub sequence: i64,
     pub history: Vec<Shot>,
     /// Кадр, на котором камера впервые увидела предложение (и опубликовала `applied`).
@@ -339,6 +345,11 @@ pub fn rig_with_links_journaled(
         Some(sink) => backend.with_journal(sink),
         None => backend,
     };
+    let time = ManualTimeSource::starting_at(
+        MonotonicNanos::from_nanos(STAND_START_NANOS),
+        BoottimeNanos::from_nanos(STAND_START_NANOS),
+    );
+    backend.attach_time(Arc::clone(&time) as _);
     backend
         .attach(fake_surface(&journal, 1), SURFACE_SIZE)
         .expect("surface присоединяется");
@@ -379,6 +390,7 @@ pub fn rig_with_links_journaled(
             metering: PointOfInterest::WholeFrame,
             frame: 0,
             render_index: 0,
+            time,
             sequence: 1,
             history: Vec::new(),
             first_applied_at: None,
@@ -498,6 +510,7 @@ impl AeRig {
         let before = self.presented();
         assert_presented_or_skipped(self.backend.render_and_present(timing(self.render_index)));
         self.render_index += 1;
+        self.time.advance(Duration::from_nanos(FRAME_NANOS.unsigned_abs()));
         self.presented() > before
     }
 

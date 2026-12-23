@@ -14,10 +14,11 @@ use std::sync::Arc;
 use camera_contract::capture_result::CaptureResultMeta;
 use camera_contract::frame_passport::{CaptureColorHints, FrameSequence, StreamPassport};
 use camera_contract::ids::CameraId;
+use camera_contract::white::WhiteTransition;
 use camera_source::{FrameMemoryLayout, SourceDevice, SourceSettings};
 use raw_series::FrameIndex;
 use raw_series::scene::{FrameBytes, RawResultBlob};
-use scene_inputs::{SceneBrief, SceneCompletion, SceneStream, WarmUpBoundary};
+use scene_inputs::{PhoneTempoInputs, SceneBrief, SceneCompletion, SceneStream, WarmUpBoundary};
 
 use crate::timeline::SceneName;
 
@@ -102,9 +103,13 @@ pub struct SceneMaterial {
     secondary: Vec<SceneRun>,
     device: Option<SourceDevice>,
     settings: SourceSettings,
+    /// Переход указания белой на старте записи.
+    white_transition: WhiteTransition,
     descriptions: BTreeMap<CameraId, Arc<[u8]>>,
     has_audio: bool,
     warnings: Vec<String>,
+    /// Темп телефона из журнала; `None` — записей «время железа» нет.
+    phone_tempo: Option<PhoneTempoInputs>,
 }
 
 impl SceneMaterial {
@@ -129,6 +134,11 @@ impl SceneMaterial {
             SceneStream::Main => &self.main,
             SceneStream::Secondary => &self.secondary,
         }
+    }
+
+    /// С каким переходом белая была опубликована, когда началась запись; у сцены без такой записи — «скачком».
+    pub fn white_transition(&self) -> WhiteTransition {
+        self.white_transition
     }
 
     pub fn brief(&self) -> &SceneBrief {
@@ -174,6 +184,11 @@ impl SceneMaterial {
 
     pub fn has_audio(&self) -> bool {
         self.has_audio
+    }
+
+    /// Что телефон записал о своём темпе (E51); `None` — записей «время железа» нет.
+    pub fn phone_tempo(&self) -> Option<&PhoneTempoInputs> {
+        self.phone_tempo.as_ref()
     }
 
     /// Что при открытии пошло не так, но играть не мешает.

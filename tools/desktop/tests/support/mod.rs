@@ -13,6 +13,7 @@ pub mod nested_kwin;
 pub mod picture;
 pub mod scene_app;
 pub mod scenes;
+pub mod stepped;
 pub mod video_tap;
 
 use std::path::{Path, PathBuf};

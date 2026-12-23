@@ -200,6 +200,11 @@ impl MosaicPathState {
         self.denoise.take_align_outcome(slot)
     }
 
+    /// Журнал: что мост сделал с вердиктом слота, собранного последним `collect_slot` (отдаётся один раз).
+    pub(super) fn take_denoise_align_fate(&mut self, slot: usize) -> frame_journal::record::AlignmentFate {
+        self.denoise.take_align_fate(slot)
+    }
+
     /// Записывает кадр видоискателя выбранным путём (`Fused`, `CleanedMosaic` или `CleanedMosaic + Denoise`).
     pub(super) fn record_frame(
         &mut self,

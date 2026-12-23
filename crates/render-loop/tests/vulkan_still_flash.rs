@@ -293,6 +293,7 @@ fn flash_picture(viewfinder_kelvin: f64, led_kelvin: f64) -> Option<Vec<u8>> {
         white: led_setting(viewfinder_kelvin),
         transition: WhiteTransition::Immediate,
         request: None,
+        from_answer: None,
     });
     let stream = Arc::new(passport(MAIN, SIZE_A));
     let epoch = rig.begin(&stream);

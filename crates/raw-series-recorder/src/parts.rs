@@ -32,6 +32,16 @@ pub struct ConfigSnapshot {
     pub json_text: String,
 }
 
+/// Писать ли в сцену кадры-эталоны (FR124).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReferenceTrackRequest {
+    /// Тумблер выключен: ни файлов, ни потока.
+    #[default]
+    Off,
+    /// Открыть дорожку эталонов и отдать её вход приложению.
+    Record,
+}
+
 /// Всё, что нужно собрать сцену. Каталог сцены приложение уже создало (журнал начат внутри него).
 pub struct SceneParts {
     pub scene_id: SceneId,
@@ -49,6 +59,8 @@ pub struct SceneParts {
     pub config_snapshots: Vec<ConfigSnapshot>,
     /// Журнал сцены: рекордер пишет в него четыре события сцены. Отключённый приёмник допустим.
     pub journal: JournalSink,
+    /// Дорожка кадров-эталонов.
+    pub reference_frames: ReferenceTrackRequest,
 }
 
 /// Порты платформы. Android-реализации живут в приложении, на ПК и в тестах — подставные.

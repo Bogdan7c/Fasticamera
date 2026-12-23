@@ -90,6 +90,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::Haptics => &items.haptics,
         SettingItem::FlightRecorder => &text.debug.flight_recorder,
         SettingItem::DebugRawScene => &text.debug.raw_scene,
+        SettingItem::DebugReferenceFrames => &text.debug.reference_frames,
         SettingItem::DebugPausePreview => &text.debug.pause_preview,
         SettingItem::DebugAllLayers => &text.debug.all_layers,
         SettingItem::DebugSummaryGrid => &text.debug.summary_grid,

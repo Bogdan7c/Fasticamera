@@ -22,6 +22,7 @@ use shell_contract::clock::BoottimeNanos;
 use crate::gate::{GateError, PauseError};
 use crate::parts::ScenePorts;
 use crate::ports::StreamLossTotals;
+use crate::reference_lane::{ReferenceInput, ReferenceLane, ReferenceTally};
 use crate::run_report::{RecorderCosts, RecorderRunReport, StageCosts};
 use crate::shared::SceneShared;
 use crate::status::SceneSnapshot;
@@ -58,12 +59,15 @@ pub(crate) struct SceneLaunch {
     pub(crate) frame_threads: Vec<(SceneStream, JoinHandle<StageCosts>)>,
     pub(crate) scenes_ports: ScenePorts,
     pub(crate) losses_at_start: StreamLossTotals,
+    pub(crate) reference_lane: Option<ReferenceLane>,
 }
 
 /// Что остаётся после остановки потоков: писатель и итог их работы.
 pub(crate) struct JoinedScene {
     pub(crate) writer: FramesWriter,
     pub(crate) run_report: RecorderRunReport,
+    /// `None` — дорожки эталонов в сцене не было.
+    pub(crate) reference_tally: Option<ReferenceTally>,
 }
 
 /// Подготовленная и идущая сцена.
@@ -79,6 +83,7 @@ pub struct PreparedScene {
     frame_threads: Vec<(SceneStream, JoinHandle<StageCosts>)>,
     ports: ScenePorts,
     losses_at_start: StreamLossTotals,
+    reference_lane: Option<ReferenceLane>,
 }
 
 impl PreparedScene {
@@ -95,6 +100,7 @@ impl PreparedScene {
             frame_threads: launch.frame_threads,
             ports: launch.scenes_ports,
             losses_at_start: launch.losses_at_start,
+            reference_lane: launch.reference_lane,
         }
     }
 
@@ -170,6 +176,11 @@ impl PreparedScene {
         ))
     }
 
+    /// Вход дорожки кадров-эталонов; `None` — дорожку не просили или она не открылась.
+    pub fn reference_input(&self) -> Option<ReferenceInput> {
+        self.reference_lane.as_ref().map(ReferenceLane::input)
+    }
+
     /// Запись сброса памяти алгоритма на кадре (E99). Строка встаёт в тот же упорядоченный канал, что и кадры.
     pub fn record_memory_reset(&self, reset: MemoryReset) -> Result<(), SceneClosed> {
         self.send(WriterCommand::MemoryReset(reset))
@@ -211,12 +222,19 @@ impl PreparedScene {
                 Err(_) => tracing::error!(%stream, "рекордер сцены: поток кадров упал при закрытии"),
             }
         }
+        // Дорожка эталонов дописывает присланное и отдаёт писателя на печать.
+        let reference = self.reference_lane.take().and_then(ReferenceLane::close);
         let handle = self.writer_thread.take()?;
         match handle.join() {
-            Ok(exit) => {
+            Ok(mut exit) => {
+                let reference_tally = reference.map(|lane| {
+                    exit.writer.adopt_reference_track(lane.writer);
+                    lane.tally
+                });
                 costs.writer = exit.report.costs;
                 Some(JoinedScene {
                     writer: exit.writer,
+                    reference_tally,
                     run_report: RecorderRunReport {
                         costs,
                         sensors: exit.report.sensors,
