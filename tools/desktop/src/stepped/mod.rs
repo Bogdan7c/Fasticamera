@@ -8,11 +8,13 @@
 //!
 //! Части: [`args`] — разбор команд, [`commands`] — команда целиком, [`config`] — пределы из `tool.json`, [`sums_file`] — суммы кадров в файлы,
 //! [`play`] — прогон целиком,
+//! [`export`] — выгрузка отдельных кадров без потерь,
 //! [`preparation`] — вход в режим, журнал и запись, [`human`] — действия человека сцены, [`reference_dump`] — кадры порта на метках эталонов телефона, [`session`] — приложение под водителем, [`interference`] — помехи, [`verify`] — «дважды и сравнить».
 
 pub mod args;
 pub mod commands;
 pub mod config;
+pub mod export;
 pub mod human;
 pub mod interactive;
 pub mod interference;

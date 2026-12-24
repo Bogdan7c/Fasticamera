@@ -94,6 +94,17 @@ pub trait VideoProbeSinkBackend: Send {
         let _ = (command_buffer, acquired);
         Ok(())
     }
+    /// Готовый кадр для приёмника (только ПК, `sim-12`): дописывает в буфер шага перевод картинки `acquired` в байты —
+    /// после всего, что в неё пишет. Приёмник, которому кадры байтами не нужны, не делает ничего.
+    #[cfg(not(target_os = "android"))]
+    fn record_ready_frame(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+    ) -> Result<(), GpuError> {
+        let _ = (command_buffer, acquired);
+        Ok(())
+    }
     /// Суммы кадров (только ПК): GPU закончил шаг, кадр отдаётся кодеру — считает сумму записанной копии и отдаёт её
     /// приёмнику сумм. `sequence` — номер кадра камеры (`None` у заполнителя).
     #[cfg(not(target_os = "android"))]

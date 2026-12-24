@@ -144,7 +144,8 @@ impl ObservingScenario for VideoColorProfilesScenario {
         .with_camera(running.handle().clone())
         // Журнал «чёрный ящик» (E16): запуск сценария с `-e flight_recorder on` снимает журнал без нажатий.
         .with_recording_journal(context.recording_journal())
-        .with_video_pool_plan(camera.video_pool_plan());
+        .with_video_pool_plan(camera.video_pool_plan())
+        .with_audio_capture_without_system_muxer(context.services.audio_capture.clone());
 
         let jobs = build_color_jobs();
         let (viewfinder, phase) = if !rec_service.has_audio_permission() {

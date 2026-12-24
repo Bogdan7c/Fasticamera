@@ -21,6 +21,7 @@ use std::time::Instant;
 use super::support::{Journal, fake_surface};
 use super::vulkan_support::{
     assert_no_validation_errors, assert_presented_or_skipped, headless_camera_backend_with_white_or_skip, held_white,
+    repeat_pass_while_previous_screen_frame_is_pending,
 };
 use camera_contract::capabilities::{LensShading, Rational, RawSupport, SensorLevels, VendorProcessingFlags};
 use camera_contract::capture_result::{CaptureResultMeta, FrameNumber, SensorTimestamp};
@@ -605,13 +606,17 @@ impl Rig {
     pub fn tick(&mut self) -> Tick {
         // Поток рендера в бою сам гонит шаги видео перед кадром показа: стенд делает один такой проход.
         let frame_timing = timing(self.next_tick);
-        let steps_now = if self.simulated_video_clock {
-            frame_timing.target.expected_present
-        } else {
-            SystemTimeSource.monotonic().expect("часы читаются")
-        };
-        self.backend.run_video_steps(steps_now);
-        assert_presented_or_skipped(self.backend.render_and_present(frame_timing));
+        let simulated_video_clock = self.simulated_video_clock;
+        let outcome = repeat_pass_while_previous_screen_frame_is_pending(&mut self.backend, |backend| {
+            let steps_now = if simulated_video_clock {
+                frame_timing.target.expected_present
+            } else {
+                SystemTimeSource.monotonic().expect("часы читаются")
+            };
+            backend.run_video_steps(steps_now);
+            backend.render_and_present(frame_timing)
+        });
+        assert_presented_or_skipped(outcome);
         self.next_tick += 1;
         let viewfinder = self.backend.diagnostics().viewfinder.expect("диагностика видоискателя");
         let record = viewfinder

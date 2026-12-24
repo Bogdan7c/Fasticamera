@@ -12,23 +12,17 @@
 //!
 //! Уборка брошенных черновиков после падения — [`sweep_orphan_drafts`].
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use shell_contract::still_media::{
     MediaStoreError, MediaStoreService, PendingMedia, PendingMediaRequest, PublishedMedia,
 };
 
+use crate::draft_file::{DRAFT_PREFIX, DRAFT_SUFFIX, DraftError, DraftFile};
 use crate::run_journal::{RunJournal, StubOutcome, StubService};
-
-/// Префикс имени черновика.
-const DRAFT_PREFIX: &str = ".";
-/// Суффикс имени черновика.
-const DRAFT_SUFFIX: &str = ".draft";
-/// Предел длины имени файла в Linux (байт) за вычетом префикса и суффикса черновика.
-const MAX_DISPLAY_NAME_BYTES: usize = 255 - DRAFT_PREFIX.len() - DRAFT_SUFFIX.len();
 
 /// Файловый склад снимков.
 pub struct DesktopMediaStore {
@@ -62,55 +56,25 @@ impl MediaStoreService for DesktopMediaStore {
 
 impl DesktopMediaStore {
     fn open_draft(&self, request: &PendingMediaRequest) -> Result<Box<dyn PendingMedia>, MediaStoreError> {
-        validate_display_name(&request.display_name)?;
-        let relative = validate_relative_dir(&request.relative_path)?;
-        let target_dir = self.photos_dir.join(relative);
-        std::fs::create_dir_all(&target_dir).map_err(|error| io_error(&target_dir, &error))?;
-        let final_path = target_dir.join(&request.display_name);
-        let draft_path = target_dir.join(draft_file_name(&request.display_name));
-        // create_new: два снимка с одним именем не пишут в один черновик одновременно.
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&draft_path)
-            .map_err(|error| io_error(&draft_path, &error))?;
+        let (draft, file) =
+            DraftFile::create(&self.photos_dir, &request.relative_path, &request.display_name).map_err(media_error)?;
         Ok(Box::new(PendingFile {
             file,
-            draft_uri: file_uri(&draft_path),
-            draft_path,
-            final_path,
+            draft_uri: file_uri(draft.draft_path()),
+            draft: Some(draft),
             journal: self.journal.clone(),
-            settled: false,
         }))
     }
 }
 
-/// Открытый черновик. Либо публикуется, либо удаляется; `Drop` без итога удаляет.
+/// Открытый черновик снимка. Либо публикуется, либо удаляется; `Drop` без итога удаляет.
 struct PendingFile {
     file: File,
-    draft_path: PathBuf,
+    /// `None` — итог уже принят (опубликован или удалён).
+    draft: Option<DraftFile>,
     /// Адрес черновика (`file://…`) для `uri()`: кодер открывает файл по нему.
     draft_uri: String,
-    final_path: PathBuf,
     journal: RunJournal,
-    /// Итог уже принят (опубликован или удалён): `Drop` больше ничего не делает.
-    settled: bool,
-}
-
-impl PendingFile {
-    /// Удаляет файл черновика. Отсутствие файла — не ошибка (уже убран), прочее — в лог.
-    fn remove_draft(&self) {
-        match std::fs::remove_file(&self.draft_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!(
-                target: "desktop_platform::media_store",
-                path = %self.draft_path.display(),
-                %error,
-                "черновик снимка не удалён"
-            ),
-        }
-    }
 }
 
 impl PendingMedia for PendingFile {
@@ -119,17 +83,19 @@ impl PendingMedia for PendingFile {
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> Result<(), MediaStoreError> {
-        self.file
-            .write_all(bytes)
-            .map_err(|error| io_error(&self.draft_path, &error))
+        let path = self.draft.as_ref().map(DraftFile::draft_path).unwrap_or(Path::new(""));
+        self.file.write_all(bytes).map_err(|error| io_error(path, &error))
     }
 
     fn publish(mut self: Box<Self>) -> Result<PublishedMedia, MediaStoreError> {
-        let outcome = publish_draft(&self);
-        // Что бы ни случилось, итог принят: при ошибке черновик убирается (так требует контракт).
-        self.settled = true;
-        self.remove_draft();
-        let detail = self.final_path.display().to_string();
+        let Some(draft) = self.draft.take() else {
+            return Err(MediaStoreError::Platform("черновик уже закрыт".to_owned()));
+        };
+        let detail = draft.final_path().display().to_string();
+        let outcome = draft
+            .publish()
+            .map(|path| PublishedMedia { uri: file_uri(&path) })
+            .map_err(media_error);
         match &outcome {
             Ok(_) => self
                 .journal
@@ -144,9 +110,11 @@ impl PendingMedia for PendingFile {
     }
 
     fn discard(mut self: Box<Self>) {
-        self.settled = true;
-        self.remove_draft();
-        let detail = self.draft_path.display().to_string();
+        let Some(draft) = self.draft.take() else {
+            return;
+        };
+        let detail = draft.draft_path().display().to_string();
+        draft.discard();
         self.journal
             .record(StubService::MediaStore, "discard", &detail, StubOutcome::Done);
     }
@@ -154,10 +122,10 @@ impl PendingMedia for PendingFile {
 
 impl Drop for PendingFile {
     fn drop(&mut self) {
-        if !self.settled {
+        if let Some(draft) = self.draft.take() {
             // Выброшен без итога (снимок сорвался, паника): недописанный файл не должен остаться.
-            self.remove_draft();
-            let detail = self.draft_path.display().to_string();
+            let detail = draft.draft_path().display().to_string();
+            draft.discard();
             self.journal.record(
                 StubService::MediaStore,
                 "drop_without_result",
@@ -168,62 +136,11 @@ impl Drop for PendingFile {
     }
 }
 
-/// Сбрасывает байты на диск и делает итоговое имя жёсткой ссылкой на черновик.
-fn publish_draft(pending: &PendingFile) -> Result<PublishedMedia, MediaStoreError> {
-    pending
-        .file
-        .sync_all()
-        .map_err(|error| io_error(&pending.draft_path, &error))?;
-    // hard_link не перезаписывает: существующий файл даёт AlreadyExists, а не потерю снимка.
-    std::fs::hard_link(&pending.draft_path, &pending.final_path)
-        .map_err(|error| io_error(&pending.final_path, &error))?;
-    Ok(PublishedMedia {
-        uri: file_uri(&pending.final_path),
-    })
-}
-
-fn draft_file_name(display_name: &str) -> String {
-    format!("{DRAFT_PREFIX}{display_name}{DRAFT_SUFFIX}")
-}
-
-/// Имя файла — одно звено без разделителей; скрытые имена запрещены, чтобы итоговый файл
-/// никогда не совпал с шаблоном черновика и не был «убран» уборкой.
-fn validate_display_name(name: &str) -> Result<(), MediaStoreError> {
-    let refuse = |why: &str| {
-        Err(MediaStoreError::Platform(format!(
-            "недопустимое имя файла {name:?}: {why}"
-        )))
-    };
-    if name.is_empty() {
-        return refuse("пустое");
+fn media_error(error: DraftError) -> MediaStoreError {
+    match error {
+        DraftError::Refused(reason) => MediaStoreError::Platform(reason),
+        DraftError::Io { path, source } => io_error(&path, &source),
     }
-    if name.starts_with('.') {
-        return refuse("скрытые имена зарезервированы под черновики");
-    }
-    if name.contains('/') || name.contains('\0') {
-        return refuse("разделитель пути или NUL");
-    }
-    if name.len() > MAX_DISPLAY_NAME_BYTES {
-        return refuse("слишком длинное");
-    }
-    Ok(())
-}
-
-/// Каталог внутри склада: только обычные звенья (`DCIM/Camera`); `..`, корень и диск — отказ.
-fn validate_relative_dir(relative: &str) -> Result<PathBuf, MediaStoreError> {
-    let mut clean = PathBuf::new();
-    for component in Path::new(relative).components() {
-        match component {
-            Component::Normal(part) => clean.push(part),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(MediaStoreError::Platform(format!(
-                    "каталог {relative:?} выходит за пределы склада снимков"
-                )));
-            }
-        }
-    }
-    Ok(clean)
 }
 
 fn io_error(path: &Path, error: &std::io::Error) -> MediaStoreError {

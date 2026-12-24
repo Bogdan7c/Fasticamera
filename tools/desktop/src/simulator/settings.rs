@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use camera_source::EndOfMaterial;
 use serde::{Deserialize, Serialize};
 
-use crate::stepped::config::{CompareConfig, InterferenceConfig, SteppingConfig};
+use crate::stepped::config::{CompareConfig, FrameExportConfig, InterferenceConfig, SteppingConfig};
 
 /// Имя файла настроек панели в папке данных настольной сборки.
 pub const PREFERENCES_FILE_NAME: &str = "simulator.json";
@@ -50,6 +50,8 @@ pub struct ToolConfig {
     pub compare: CompareConfig,
     /// Сила помех в проверке повторяемости.
     pub interference: InterferenceConfig,
+    /// Выгрузка кадров без потерь.
+    pub frame_export: FrameExportConfig,
 }
 
 impl ToolConfig {

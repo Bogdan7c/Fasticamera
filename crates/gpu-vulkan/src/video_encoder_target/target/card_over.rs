@@ -1,9 +1,10 @@
 //! Карточка `Dual-Cam` PiP поверх основного кадра, который ISP уже записал в картинку кодера прямой записью.
 //!
 //! Дочерний модуль цели кодера (читает её закрытые поля). Основной кадр лежит в картинке после прямой записи ISP
-//! (раскладка `PRESENT_SRC_KHR`); здесь картинка переводится в `COLOR_ATTACHMENT_OPTIMAL` с сохранением содержимого,
-//! растровый проход с `loadOp = LOAD` рисует только карточку с рамкой и тенью (прямоугольник карточки и тени, остальные
-//! пиксели не трогаются), и картинка возвращается в `PRESENT_SRC_KHR`. Никакой копии основного кадра нет.
+//! (в раскладке готового кадра цели); здесь картинка переводится в `COLOR_ATTACHMENT_OPTIMAL` с сохранением
+//! содержимого, растровый проход с `loadOp = LOAD` рисует только карточку с рамкой и тенью (прямоугольник карточки и
+//! тени, остальные пиксели не трогаются), и картинка возвращается в раскладку готового кадра. Никакой копии основного
+//! кадра нет.
 
 use ash::vk;
 
@@ -17,8 +18,8 @@ impl VideoEncoderSurfaceTarget {
     /// Записывает карточку PiP (`pip` — слой окошка, `pip_card` — прямоугольник и оформление в пикселях картинки кодера)
     /// поверх основного кадра, уже записанного в картинку `acquired` прямой записью ISP.
     ///
-    /// Вызывается ПОСЛЕ барьера записи ISP (`EncoderDirectImage::record_finish_compute_write`, раскладка
-    /// `PRESENT_SRC_KHR`) и оставляет картинку готовой к показу в той же раскладке.
+    /// Вызывается ПОСЛЕ барьера записи ISP (`EncoderDirectImage::record_finish_compute_write`) и оставляет картинку
+    /// в той же раскладке готового кадра.
     pub fn record_pip_card_over(
         &mut self,
         command_buffer: vk::CommandBuffer,
@@ -49,6 +50,7 @@ impl VideoEncoderSurfaceTarget {
         let pip_compositor = res.pip_compositor.as_mut().ok_or_else(|| GpuError::InvalidState {
             what: "PipCompositor не создан".to_owned(),
         })?;
+        let ready_layout = res.source.ready_layout();
         // Запись ISP (compute, `SHADER_STORAGE_WRITE`) должна быть видна растровому проходу, который и читает цель
         // (смешивание), и пишет в неё; содержимое сохраняется (старая раскладка — действительная).
         record_image_barrier(
@@ -59,7 +61,7 @@ impl VideoEncoderSurfaceTarget {
             vk::AccessFlags2::SHADER_STORAGE_WRITE,
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
             vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
-            vk::ImageLayout::PRESENT_SRC_KHR,
+            ready_layout,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
         );
         pip_compositor.record_card_over(
@@ -89,7 +91,7 @@ impl VideoEncoderSurfaceTarget {
             super::PRESENT_TRANSITION_DST_STAGE,
             vk::AccessFlags2::NONE,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-            vk::ImageLayout::PRESENT_SRC_KHR,
+            ready_layout,
         );
         Ok(())
     }

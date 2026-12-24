@@ -11,6 +11,8 @@ use camera_source::SourceDevice;
 use fasticamera::runtime_config::RuntimeConfig;
 use serde_json::{Map, Value};
 
+use crate::still::heif_config::DesktopStillConfig;
+
 /// Конфиг не собрался.
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopConfigError {
@@ -25,6 +27,9 @@ pub enum DesktopConfigError {
     /// Основа — не JSON-объект.
     #[error("конфиг настольной сборки не JSON-объект: {0}")]
     NotAnObject(String),
+    /// Секция настроек снимка ПК неверна.
+    #[error("секция still конфига настольной сборки: {0}")]
+    Still(String),
     /// Конфиг не прошёл проверку запуска приложения.
     #[error("конфиг настольной сборки отвергнут проверкой запуска: {0}")]
     Rejected(String),
@@ -59,6 +64,8 @@ pub struct DesktopConfig {
     pub text: String,
     /// Разобранный и проверенный конфиг.
     pub runtime: RuntimeConfig,
+    /// Настройки снимка самой настольной сборки (секция `still`); приложению не передаются.
+    pub still: DesktopStillConfig,
 }
 
 /// Читает основу из файла и собирает конфиг запуска.
@@ -91,9 +98,22 @@ pub fn desktop_config_from_text(
         Value::String(journals_dir.to_string_lossy().into_owned()),
     );
     apply_overrides(object, overrides)?;
+    let still = take_still_section(object)?;
     let text = root.to_string();
     let runtime = RuntimeConfig::from_json(&text).map_err(|error| DesktopConfigError::Rejected(error.to_string()))?;
-    Ok(DesktopConfig { text, runtime })
+    Ok(DesktopConfig { text, runtime, still })
+}
+
+/// Вынимает секцию `still`: это настройки ПК, проверка запуска приложения о них не знает. Нет секции — умолчания.
+fn take_still_section(root: &mut Map<String, Value>) -> Result<DesktopStillConfig, DesktopConfigError> {
+    let still: DesktopStillConfig = match root.remove("still") {
+        Some(section) => {
+            serde_json::from_value(section).map_err(|error| DesktopConfigError::Still(error.to_string()))?
+        }
+        None => DesktopStillConfig::default(),
+    };
+    still.validate().map_err(DesktopConfigError::Still)?;
+    Ok(still)
 }
 
 /// Дописывает в конфиг то, что принёс источник кадров.

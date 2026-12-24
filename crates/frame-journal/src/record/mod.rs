@@ -85,8 +85,9 @@ pub use scene::{
 pub use screen::{ScreenPresentedRecord, ScreenTickOutcome, ScreenTickRecord};
 pub use screen_color::{ScreenColorInput, ScreenColorRecord, ScreenColorSpace};
 pub use speed::{
-    EncoderOutputRecord, EncoderPresentOutcome, EncoderPresentRecord, EncoderWriteMode, HintReportOutcome,
-    HintTargetUpdate, MuxerWriteRecord, PerformanceHintRecord, SpeedEncoderRecord, VideoStepCpuRecord,
+    EncoderDrainTimings, EncoderOutputRecord, EncoderPresentOutcome, EncoderPresentRecord, EncoderWriteMode,
+    HintReportOutcome, HintTargetUpdate, MuxerWriteRecord, PerformanceHintRecord, SpeedEncoderRecord,
+    VideoStepCpuRecord,
 };
 pub use stabilization::{
     BoundedSeq, CAMERA_ID_CAPACITY, CameraOisMode, CapacityExceeded, GYRO_SAMPLES_PER_RECORD, GravityGate,

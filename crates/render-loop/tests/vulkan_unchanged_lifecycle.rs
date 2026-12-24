@@ -1,7 +1,7 @@
 //! Жизненный цикл показа под пропуском тиков без изменений (решение 214, сессия 16a) на НАСТОЯЩЕМ потоке рендера,
 //! бэкенде камеры на реальном драйвере (headless, полная validation) и потоке-камере 60 к/с при экране 120 Гц:
 //! * HOME и возврат (`Paused` → `Resumed`): придержанная картинка переживает паузу, а «что на экране» после неё
-//!   неизвестно — первый тик после возврата рисуется (`drawn_no_baseline`; камера на это время молчит, чтобы причина
+//!   неизвестно — первый тик после возврата рисуется (`drawn_no_baseline`; камера замолкает до паузы, чтобы причина
 //!   отрисовки была однозначной), потом пропуски продолжаются;
 //! * уничтожение surface с придержанной картинкой: квитанция подтверждается в бюджете, GPU-объекты возвращаются,
 //!   validation чиста; новая surface начинает с нарисованного кадра;
@@ -32,6 +32,13 @@ fn skipped(rig: &Rig) -> u64 {
     rig.handle.status().ticks_skipped_unchanged
 }
 
+/// Очередь камеры разобрана: за десять пропущенных тиков подряд не нарисован ни один новый кадр.
+fn camera_frames_are_used_up(rig: &Rig) -> bool {
+    let new_frames = |rig: &Rig| rig.viewfinder().counters.unchanged_frames.drawn_new_camera_frame;
+    let (drawn_before, skipped_before) = (new_frames(rig), skipped(rig));
+    wait_until(DEADLINE, || skipped(rig) >= skipped_before + 10) && new_frames(rig) == drawn_before
+}
+
 #[test]
 fn home_and_return_with_a_held_image_forgets_the_shown_frame_and_keeps_skipping_afterwards() {
     let Some(rig) = start_rig_with_policy(SKIP) else { return };
@@ -44,17 +51,22 @@ fn home_and_return_with_a_held_image_forgets_the_shown_frame_and_keeps_skipping_
         rig.handle.status()
     );
 
-    // HOME: показ на паузе, камера продолжает отдавать кадры, тики не идут.
+    // Камера замолкает ДО паузы, и поток рендера успевает разобрать всё, что она прислала. Кадр, оставшийся в очереди,
+    // первый тик после возврата нарисовал бы по причине «новый кадр»: эталон восстановился бы им, счётчик
+    // `drawn_no_baseline` не вырос бы, и тест падал бы на исправном коде (достаточно 40 мс между паузой и остановкой
+    // камеры). Без новых кадров первый тик обязан нарисоваться именно потому, что «что на экране» неизвестно.
+    camera.stop_offering();
+    assert!(
+        wait_until(DEADLINE, || camera_frames_are_used_up(&rig)),
+        "кадры камеры не кончились: {:?}",
+        rig.viewfinder().counters.unchanged_frames
+    );
+
+    // HOME: показ на паузе с придержанной картинкой, тики не идут.
     rig.handle.inbox().paused();
     assert!(wait_until(DEADLINE, || rig.handle.status().state == RenderState::Paused));
     let skipped_at_pause = skipped(&rig);
     let no_baseline_before = rig.viewfinder().counters.unchanged_frames.drawn_no_baseline;
-
-    // Камера на время возврата молчит: иначе на первом тике после паузы в половине случаев оказывается новый кадр
-    // камеры (экран 120 Гц, камера 60 к/с), тик рисуется по причине «новый кадр», эталон восстанавливается им же, и
-    // счётчик `drawn_no_baseline` не растёт — тест падал примерно раз из пяти. Без новых кадров первый тик после
-    // возврата обязан нарисоваться именно потому, что «что на экране» неизвестно.
-    camera.stop_offering();
 
     // Возврат: первый тик рисуется без эталона, дальше пропуски идут снова (UI не меняется, кадров камеры нет).
     rig.handle.inbox().resumed();

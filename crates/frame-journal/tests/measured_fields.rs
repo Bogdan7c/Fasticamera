@@ -7,10 +7,10 @@ mod common;
 use common::{TempDir, begin, end, fast_config, read_lines, scene_start_for, service_in};
 use frame_journal::measured::{MEASURED_FIELDS, MEASURED_PLACEHOLDER, mask_measured};
 use frame_journal::record::{
-    BaseRecord, EncoderOutputRecord, EncoderPresentOutcome, EncoderPresentRecord, EncoderSubmitKind, EncoderWriteMode,
-    EventRecord, HintReportOutcome, HintTargetUpdate, MuxerBackend, MuxerTrack, MuxerWriteRecord,
-    PerformanceHintRecord, SceneJournalId, ScreenPresentedRecord, SpeedEncoderRecord, VideoStepCpuRecord,
-    VideoStepGpuRecord, VideoStepOutcome, VideoStepRecord,
+    BaseRecord, EncoderDrainTimings, EncoderOutputRecord, EncoderPresentOutcome, EncoderPresentRecord,
+    EncoderSubmitKind, EncoderWriteMode, EventRecord, HintReportOutcome, HintTargetUpdate, MuxerBackend, MuxerTrack,
+    MuxerWriteRecord, PerformanceHintRecord, SceneJournalId, ScreenPresentedRecord, SpeedEncoderRecord,
+    VideoStepCpuRecord, VideoStepGpuRecord, VideoStepOutcome, VideoStepRecord,
 };
 use frame_journal::{BeginOutcome, JournalDesired, JournalLayer, JournalService, LayerSet};
 use serde_json::Value;
@@ -91,8 +91,10 @@ fn emit_all(service: &JournalService, cost: u64) {
             raw_pts_us: 2,
             dequeued_ns: moment,
             dequeue_wait_ns: Some(cost),
-            busy_ns: cost,
-            release_ns: cost,
+            drain: Some(EncoderDrainTimings {
+                busy_ns: cost,
+                release_ns: cost,
+            }),
             handoff_wait_ns: Some(cost),
             queue_depth: Some(2),
         })

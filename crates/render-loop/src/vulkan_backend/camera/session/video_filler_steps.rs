@@ -136,12 +136,12 @@ impl CameraSession {
             return false;
         }
         #[cfg(not(target_os = "android"))]
-        encoder.record_frame_sum_copies(command_buffer, &pending);
+        encoder.record_picture_readers(command_buffer, &pending, &mut self.viewfinder);
         let mut submission = QueueSubmission::new();
         for frame in &pending {
-            submission = submission
-                .wait_binary_handle(frame.acquired.acquire_semaphore, frame.acquire_wait_stage)
-                .signal_binary_handle(frame.acquired.render_finished_semaphore, SYNC_STAGE);
+            submission = frame
+                .acquired
+                .synchronize_submission(submission, frame.acquire_wait_stage, SYNC_STAGE);
         }
         let serial = self.tracker.next_serial();
         let ArmedPath { steps, encoder, .. } = armed;

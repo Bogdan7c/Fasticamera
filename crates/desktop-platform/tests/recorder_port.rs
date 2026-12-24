@@ -1,6 +1,6 @@
-//! Приёмник записи без кодека за настоящим портом записи продукта (`ShellVideoEncoderPort`): все три пути файла
-//! (системный `.mp4`, Rust `.mov`, Rust `.mp4`), пауза, остановка и учёт кадров. GPU не нужен: кадр «отдаётся
-//! кодеру» тем же вызовом поверхности, которым его отдаёт рендер (полный путь с рендером — `recorder_app.rs`).
+//! Запись на ПК за настоящим портом записи продукта (`ShellVideoEncoderPort`) и настоящим муксером приложения:
+//! кадры с известными картинками скармливаются приёмнику готовых кадров (вместо рендера), а готовый файл читают
+//! `ffprobe`/`ffmpeg`. Нужны `ffmpeg` и видеокарта с VAAPI.
 
 #![cfg(not(target_os = "android"))]
 #![allow(
@@ -10,411 +10,434 @@
     reason = "в тестах падение и есть сигнал о провале"
 )]
 
-#[path = "../../fasticamera-app/tests/video_recording_end_to_end/audio_fakes.rs"]
-#[allow(dead_code, reason = "общие подделки звука: тесту нужна часть")]
-mod audio_fakes;
+mod recorder_support;
 
-use std::path::{Path, PathBuf};
+use std::f64::consts::PI;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use camera_source::{NoticeBoard, NoticeKind};
-use desktop_platform::event_link::EventLink;
-use desktop_platform::run_journal::{JOURNAL_FILE_NAME, RunJournal};
-use desktop_platform::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
-use desktop_platform::stubs::video_recorder::{
-    DesktopVideoRecorder, FILE_NOT_WRITTEN_NOTICE_KEY, FreeSpace, RecordingLog, RecordingState,
+use desktop_platform::recorder::{
+    DesktopRecorderConfig, DesktopVideoRecorder, MUXER_NOTICE_KEY, RecordingLog, RecordingState, VideoEncoderChoice,
 };
 use fasticamera::video_recording::ShellVideoEncoderPort;
-use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
-use shell_contract::event::ShellEvent;
-use shell_contract::event_queue::{ShellEventReceiver, ShellQueueConfig, shell_event_channel};
-use shell_contract::permission::AudioPermission;
-use shell_contract::surface::{NativeSurface, PresentedFrame};
-use shell_contract::time_source::fake::ManualTimeSource;
-use shell_contract::video_recorder::{VideoOutputTarget, VideoRecorderService};
+use shell_contract::audio_capture::{
+    AudioActualBackend, AudioCaptureError, AudioCaptureService, AudioCaptureSpec, AudioCaptureStream,
+    AudioPlaybackCoexistenceState, AudioReadStatus, AudioRouteInfo, AudioSampleEncoding,
+};
+use shell_contract::ready_frame::ReadyFramePixels;
+use shell_contract::video_recorder::VideoRecorderService;
 use video_contract::{
-    AudioFormat, AudioRecordingConfig, ContainerFormat, Mp4MuxerBackend, PcmBitDepth, StorageDestination, VideoCodec,
-    VideoColorProfile, VideoFps, VideoResolution,
+    AudioFormat, AudioPipelineMode, AudioRecordingConfig, ContainerFormat, Mp4MuxerBackend, PcmBitDepth,
+    StorageDestination, VideoCodec, VideoColorProfile, VideoFps, VideoResolution,
 };
-use video_output::{
-    ActiveVideoEncoder, EncoderFinishStats, EncoderHealth, EncoderPauseState, VideoEncoderPort, VideoSessionOpenRequest,
-};
+use video_output::{ActiveVideoEncoder, EncoderFinishStats, EncoderHealth, VideoEncoderPort, VideoSessionOpenRequest};
 
-/// Период кадра 30 к/с, нс.
-const FRAME_PERIOD_NS: i64 = 33_333_333;
-/// Метка первого кадра: произвольная точка на часах `CLOCK_BOOTTIME`.
-const FIRST_PTS_NS: i64 = 5_000_000_000;
-const FINISH_TIMEOUT: Duration = Duration::from_secs(10);
-/// Сколько ждём первый кусок звука от потока захвата.
-const AUDIO_WAIT: Duration = Duration::from_secs(10);
+use recorder_support::media::{assert_decodes, left_channel, packet_times, probe, worst_psnr};
+use recorder_support::{FIRST_PTS_NS, Frames, Stand, shipped_config, stand};
 
-/// Папка теста, удаляется с тестом.
-struct Folder(PathBuf);
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
+/// Секунда записи при 30 к/с.
+const FRAMES: u32 = 30;
+const FINISH_TIMEOUT: Duration = Duration::from_secs(20);
+/// Картинка теста гладкая: при заказанном битрейте кодер обязан передавать её заметно точнее этого.
+const MIN_PSNR_DB: f64 = 38.0;
+/// Щелчок в звуке — через столько после первого кадра видео.
+const CLICK_AT_MS: i64 = 500;
+/// Микрофон начинает писать раньше первого кадра на столько: это начало обязано быть отрезано.
+const MICROPHONE_LEAD_MS: i64 = 200;
+/// Допуск положения щелчка в файле, отсчётов (10 мс).
+const CLICK_TOLERANCE_SAMPLES: i64 = 480;
 
-impl Folder {
-    fn new(label: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("fasticamera-recorder-{label}-{}", std::process::id()));
-        let _previous_run_leftover = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).expect("папка теста создана");
-        Self(path)
-    }
-
-    fn entries(&self) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(&self.0)
-            .expect("папка читается")
-            .map(|entry| entry.expect("запись").file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
+/// Микрофон: тишина и щелчок (10 мс тона 1 кГц) в известный момент часов `CLOCK_BOOTTIME`.
+#[derive(Default)]
+struct ClickMicrophone {
+    chunks: Arc<AtomicU64>,
 }
 
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _best_effort_cleanup = std::fs::remove_dir_all(&self.0);
+struct ClickStream {
+    route: AudioRouteInfo,
+    cursor: u64,
+    chunks: Arc<AtomicU64>,
+}
+
+/// Отсчётов в куске (20 мс).
+const CHUNK_FRAMES: u64 = 960;
+
+impl AudioCaptureStream for ClickStream {
+    fn route_info(&self) -> &AudioRouteInfo {
+        &self.route
     }
-}
-
-struct Stand {
-    journal_folder: Folder,
-    video_folder: Folder,
-    notices: NoticeBoard,
-    events: ShellEventReceiver,
-    log: RecordingLog,
-    recorder: Arc<DesktopVideoRecorder>,
-}
-
-enum Sound {
-    Source,
-    Silent,
-}
-
-fn stand(label: &str, sound: Sound) -> Stand {
-    let journal_folder = Folder::new(&format!("{label}-journal"));
-    let video_folder = Folder::new(&format!("{label}-video"));
-    let journal = RunJournal::open(
-        &journal_folder.0,
-        ManualTimeSource::starting_at(MonotonicNanos::from_nanos(1), BoottimeNanos::from_nanos(1)),
-    )
-    .expect("журнал");
-    let (sender, events) = shell_event_channel(ShellQueueConfig::default()).expect("очередь");
-    let refusals = CommandRefusals::new(journal, EventLink::new(sender), PlatformFailureCounter::new());
-    let notices = NoticeBoard::default();
-    let mut recorder = DesktopVideoRecorder::new(refusals)
-        .with_notices(notices.clone())
-        .with_storage_directory(video_folder.0.clone());
-    if matches!(sound, Sound::Source) {
-        recorder = recorder.with_microphone();
+    fn encoding(&self) -> AudioSampleEncoding {
+        AudioSampleEncoding::Pcm16Le
     }
-    let log = recorder.recording_log();
-    Stand {
-        journal_folder,
-        video_folder,
-        notices,
-        events,
-        log,
-        recorder: Arc::new(recorder),
+    fn sample_rate_hz(&self) -> u32 {
+        48_000
     }
-}
-
-impl Stand {
-    fn journal_lines(&self) -> Vec<serde_json::Value> {
-        std::fs::read_to_string(self.journal_folder.0.join(JOURNAL_FILE_NAME))
-            .expect("журнал прогона читается")
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("строка журнала — JSON"))
-            .collect()
+    fn channel_count(&self) -> u8 {
+        2
     }
-
-    fn calls(&self) -> Vec<String> {
-        self.journal_lines()
-            .iter()
-            .filter(|line| line["service"] == "video_recorder")
-            .filter_map(|line| line["call"].as_str().map(str::to_owned))
-            .collect()
-    }
-}
-
-/// Какой из трёх путей записи файла проверяется.
-#[derive(Debug, Clone, Copy)]
-enum FilePath {
-    SystemMp4,
-    RustMov,
-    RustMp4,
-}
-
-fn request(path: FilePath, records_audio: bool) -> VideoSessionOpenRequest {
-    let mut audio = AudioRecordingConfig::default();
-    let (container, mp4_muxer) = match path {
-        FilePath::SystemMp4 => (ContainerFormat::Mp4, Mp4MuxerBackend::SystemMediaMuxer),
-        FilePath::RustMov => {
-            audio.format = AudioFormat::WavLpcm {
-                bits: PcmBitDepth::Bits24,
+    fn read_chunk(&mut self, out_bytes: &mut Vec<u8>) -> Result<AudioReadStatus, AudioCaptureError> {
+        // Быстрее настоящего микрофона, но не вхолостую.
+        thread::sleep(Duration::from_millis(3));
+        let click_at = (48 * (MICROPHONE_LEAD_MS + CLICK_AT_MS)) as u64;
+        out_bytes.clear();
+        for index in self.cursor..self.cursor + CHUNK_FRAMES {
+            let value = if (click_at..click_at + 480).contains(&index) {
+                (16_000.0 * (2.0 * PI * 1_000.0 * (index - click_at) as f64 / 48_000.0).cos()) as i16
+            } else {
+                0
             };
-            (ContainerFormat::Mov, Mp4MuxerBackend::RustIsomMuxer)
+            out_bytes.extend_from_slice(&value.to_le_bytes());
+            out_bytes.extend_from_slice(&value.to_le_bytes());
         }
-        FilePath::RustMp4 => (ContainerFormat::Mp4, Mp4MuxerBackend::RustIsomMuxer),
-    };
+        let timestamp_boottime_ns =
+            FIRST_PTS_NS - MICROPHONE_LEAD_MS * 1_000_000 + (self.cursor as i64) * 1_000_000_000 / 48_000;
+        self.cursor += CHUNK_FRAMES;
+        self.chunks.fetch_add(1, Ordering::SeqCst);
+        Ok(AudioReadStatus {
+            frames_read: CHUNK_FRAMES as u32,
+            bytes_read: out_bytes.len(),
+            timestamp_boottime_ns,
+            timestamp_available: true,
+        })
+    }
+    fn query_coexistence(&self) -> AudioPlaybackCoexistenceState {
+        AudioPlaybackCoexistenceState::default()
+    }
+}
+
+impl AudioCaptureService for ClickMicrophone {
+    fn open_stream(&self, spec: &AudioCaptureSpec) -> Result<Box<dyn AudioCaptureStream>, AudioCaptureError> {
+        Ok(Box::new(ClickStream {
+            route: AudioRouteInfo {
+                requested_source: spec.source,
+                actual_source: spec.source,
+                actual_backend: AudioActualBackend::AAudioUnprocessed,
+                ..AudioRouteInfo::default()
+            },
+            cursor: 0,
+            chunks: Arc::clone(&self.chunks),
+        }))
+    }
+    fn query_coexistence(&self) -> AudioPlaybackCoexistenceState {
+        AudioPlaybackCoexistenceState::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sound {
+    Recorded,
+    Muted,
+}
+
+struct Case {
+    container: ContainerFormat,
+    color: VideoColorProfile,
+    codec: VideoCodec,
+    sound: Sound,
+}
+
+fn request(case: &Case) -> VideoSessionOpenRequest {
+    let mut audio = AudioRecordingConfig::default();
+    if case.container == ContainerFormat::Mov {
+        audio.format = AudioFormat::WavLpcm {
+            bits: PcmBitDepth::Bits24,
+        };
+    }
+    if case.container == ContainerFormat::Mp4 {
+        // Просьба об обработке производителя: микрофон ПК отвечает сырым звуком, и сдвига быть не должно.
+        audio.pipeline = AudioPipelineMode::Vendor;
+    }
     VideoSessionOpenRequest {
         resolution: VideoResolution::P720,
         output_fps: VideoFps::Fps30,
-        codec: VideoCodec::Hevc,
-        color: VideoColorProfile::Sdr8Rec709,
-        bitrate_bps: 10_000_000,
+        codec: case.codec,
+        color: case.color,
+        bitrate_bps: 12_000_000,
         i_frame_interval_s: 1,
         orientation_hint_degrees: 0,
-        records_audio,
+        records_audio: case.sound == Sound::Recorded,
         audio,
         destination: StorageDestination::DefaultMediaStore,
-        container,
-        mp4_muxer,
+        container: case.container,
+        // Умолчание приложения: системный муксер, которого на ПК нет.
+        mp4_muxer: Mp4MuxerBackend::SystemMediaMuxer,
     }
 }
 
-struct Recording {
-    encoder: Box<dyn ActiveVideoEncoder>,
-    surface: NativeSurface,
+struct Recorded {
+    file: PathBuf,
+    stats: EncoderFinishStats,
+    log: RecordingLog,
+    stand_media: recorder_support::Folder,
+    notices: Vec<String>,
 }
 
-fn start(stand: &Stand, path: FilePath, records_audio: bool) -> Recording {
-    let port = ShellVideoEncoderPort::new(Arc::clone(&stand.recorder) as Arc<dyn VideoRecorderService>);
-    if records_audio {
-        port.set_audio_capture(Some(Arc::new(audio_fakes::FakeAudioCaptureService::live())));
+fn record(label: &str, case: Case, pixels: ReadyFramePixels) -> Recorded {
+    record_with(shipped_config(), label, case, pixels)
+}
+
+fn record_with(config: DesktopRecorderConfig, label: &str, case: Case, pixels: ReadyFramePixels) -> Recorded {
+    let Stand {
+        journal_folder: _journal_folder,
+        private: _private,
+        media,
+        notices,
+        events: _events,
+        log,
+        recorder,
+    } = stand(label, config);
+    let recorder: Arc<DesktopVideoRecorder> = Arc::new(recorder);
+    let port = ShellVideoEncoderPort::new(Arc::clone(&recorder) as Arc<dyn VideoRecorderService>);
+    let microphone = Arc::new(ClickMicrophone::default());
+    let chunks = Arc::clone(&microphone.chunks);
+    if case.sound == Sound::Recorded {
+        // Поправки меток звука — те, с которыми порт создаёт продукт: их не обнуляют, иначе лишний сдвиг не виден.
+        port.set_audio_capture(Some(microphone));
     }
-    let file = stand.video_folder.0.join("clip.mov");
-    port.set_next_target_override(Some(VideoOutputTarget::FilePath {
-        path: file.to_string_lossy().into_owned(),
-    }));
-    let mut encoder = port.open(&request(path, records_audio)).expect("запись открылась");
-    let surface = encoder.take_input_surface().expect("поверхность кодера выдана");
-    Recording { encoder, surface }
-}
-
-fn present(surface: &NativeSurface, present_id: u32, pts_ns: i64) {
-    surface.frame_presented(PresentedFrame { present_id, pts_ns });
-}
-
-fn finish(recording: Recording) -> EncoderFinishStats {
-    let Recording { encoder, surface } = recording;
-    // Рендер отключает кодер и отпускает поверхность ДО остановки записи.
-    drop(surface);
-    encoder.finish(FINISH_TIMEOUT).expect("остановка без ошибки")
-}
-
-fn wait_for_audio(log: &RecordingLog) {
-    let deadline = Instant::now() + AUDIO_WAIT;
-    while log
-        .reports()
-        .last()
-        .is_none_or(|report| report.audio_sample_frames == 0)
-    {
-        assert!(Instant::now() < deadline, "звук до приёмника не дошёл");
-        thread::sleep(Duration::from_millis(20));
+    let mut encoder: Box<dyn ActiveVideoEncoder> = port.open(&request(&case)).expect("запись открылась");
+    let surface = encoder.take_input_surface().expect("поверхность кодера");
+    let receiver = surface.ready_frame_receiver().expect("приёмник готовых кадров");
+    let wanted = receiver.request();
+    assert_eq!(wanted.pixels, pixels);
+    let frames = Frames::default();
+    for present_id in 1..=FRAMES {
+        receiver.accept(frames.frame(pixels, WIDTH, HEIGHT, present_id));
+        assert_eq!(encoder.poll_health(), EncoderHealth::Running);
     }
-}
-
-fn assert_no_files(folder: &Path, entries: &[String]) {
-    assert!(entries.is_empty(), "в {folder:?} появились файлы: {entries:?}");
-}
-
-/// Запись с паузой: кадры приняты по одному разу, шкала файла непрерывна, остановка успешна, файла нет.
-fn record_with_pause(label: &str, path: FilePath, sound: Sound) {
-    let records_audio = matches!(sound, Sound::Source);
-    let stand = stand(label, sound);
-    let mut recording = start(&stand, path, records_audio);
-    assert_eq!(
-        stand.log.reports().len(),
-        1,
-        "открытая запись видна приёмнику до первого кадра"
-    );
-
-    // Рендер отдаёт метки уже за вычетом паузы: после паузы шкала продолжается следующим периодом.
-    let pts: Vec<i64> = (0..6).map(|index| FIRST_PTS_NS + index * FRAME_PERIOD_NS).collect();
-    for (present_id, pts_ns) in (1..).zip(&pts[..3]) {
-        present(&recording.surface, present_id, *pts_ns);
+    if case.sound == Sound::Recorded {
+        // Звук должен покрыть всю секунду видео.
+        let enough = (MICROPHONE_LEAD_MS as u64 + 1_100) / 20;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while chunks.load(Ordering::SeqCst) < enough {
+            assert!(Instant::now() < deadline, "звук не читается");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
-    recording.encoder.set_paused(EncoderPauseState::Paused);
-    recording.encoder.set_paused(EncoderPauseState::Recording {
-        total_paused_offset_ns: 2_000_000_000,
-    });
-    for (present_id, pts_ns) in (4..).zip(&pts[3..]) {
-        present(&recording.surface, present_id, *pts_ns);
-    }
-    assert_eq!(recording.encoder.poll_health(), EncoderHealth::Running);
-    if records_audio && !matches!(path, FilePath::RustMov) {
-        wait_for_audio(&stand.log);
-    }
-    let stats = finish(recording);
+    drop((surface, receiver));
+    let stats = encoder.finish(FINISH_TIMEOUT).expect("остановка без ошибки");
+    assert_eq!(frames.held.load(Ordering::SeqCst), 0, "все кадры отпущены");
 
-    let report = stand.log.reports().remove(0);
+    let report = log.reports().remove(0);
     assert_eq!(report.state, RecordingState::Finished);
-    assert_eq!((report.width, report.height, report.fps), (1280, 720, 30));
-    let received: Vec<(u32, i64)> = report.frames.iter().map(|f| (f.present_id, f.pts_ns)).collect();
-    let presented: Vec<(u32, i64)> = (1..).zip(pts.iter().copied()).collect();
-    assert_eq!(received, presented, "каждый отданный кадр принят ровно один раз");
-    let file_times: Vec<i64> = report.frames.iter().map(|f| f.file_pts_us).collect();
-    let expected: Vec<i64> = pts.iter().map(|ns| ns / 1_000 - FIRST_PTS_NS / 1_000).collect();
-    assert_eq!(
-        file_times, expected,
-        "шкала файла: от нуля, без дыры на паузе ({path:?})"
-    );
-    assert_eq!(
-        (report.repeated_frames, report.missing_frames, report.forced_pts_steps),
-        (0, 0, 0)
-    );
-
-    assert!(stats.container_finalized, "пустота файла не выдана за обрыв ({path:?})");
-    assert_eq!(
-        (stats.media_uri, stats.file_path, stats.file_size_bytes),
-        (None, None, 0),
-        "«сохранённого» файла нет ({path:?})"
-    );
-    match path {
-        FilePath::SystemMp4 => assert_eq!(stats.encoded_video_frames, 6),
-        // Rust-муксер считает только записанные в контейнер пакеты, а пакетов без кодера нет.
-        FilePath::RustMov | FilePath::RustMp4 => assert_eq!(stats.encoded_video_frames, 0),
+    let file = report.published_file.expect("файл опубликован");
+    Recorded {
+        file,
+        stats,
+        log,
+        stand_media: media,
+        notices: notices
+            .snapshot()
+            .iter()
+            .map(|notice| notice.key.as_str().to_owned())
+            .collect(),
     }
-    assert_no_files(&stand.video_folder.0, &stand.video_folder.entries());
+}
 
-    // Rust-муксер паузу сессии не передаёт (метки уже без паузы), системный путь передаёт.
-    let calls: &[&str] = match path {
-        FilePath::SystemMp4 => &["open", "pause", "resume", "finish"],
-        FilePath::RustMov | FilePath::RustMp4 => &["open", "finish"],
-    };
-    assert_eq!(stand.calls(), calls);
-    let finish_line = stand.journal_lines().pop().expect("строка остановки");
-    assert_eq!(finish_line["outcome"], "done");
-    assert!(
-        finish_line["detail"]
-            .as_str()
-            .is_some_and(|text| text.contains("принято кадров 6")),
-        "{finish_line}"
+/// Общие свойства любого удачного ролика: один файл без черновика, 30 кадров по 30 к/с, декодируется без ошибок,
+/// картинки те же.
+fn assert_video(recorded: &Recorded, pixels: ReadyFramePixels) -> serde_json::Value {
+    let files = recorded.stand_media.files();
+    assert_eq!(files.len(), 1, "один файл и никаких черновиков: {files:?}");
+    assert!(files[0].starts_with("DCIM/Camera/VID_"), "{files:?}");
+    let size = std::fs::metadata(&recorded.file).expect("файл есть").len();
+    assert_eq!(recorded.stats.file_size_bytes, size);
+    assert!(recorded.stats.container_finalized);
+    assert_eq!(recorded.stats.encoded_video_frames, u64::from(FRAMES));
+    assert_eq!(
+        recorded.stats.media_uri.as_deref(),
+        Some(format!("file://{}", recorded.file.display()).as_str())
     );
-    let notices = stand.notices.snapshot();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0].key.as_str(), FILE_NOT_WRITTEN_NOTICE_KEY);
-    assert_eq!(notices[0].kind, NoticeKind::Unavailable);
-    assert!(notices[0].text.starts_with("файл не пишется"), "{notices:?}");
+
+    assert_decodes(&recorded.file);
+    let video = probe(&recorded.file, "v:0");
+    let stream = &video["streams"][0];
+    assert_eq!(stream["nb_read_frames"], "30");
+    assert_eq!(
+        (stream["width"].as_u64(), stream["height"].as_u64()),
+        (Some(1280), Some(720))
+    );
+    for (index, time) in packet_times(&video).iter().enumerate() {
+        let expected = index as f64 / 30.0;
+        assert!(
+            (time - expected).abs() < 0.000_2,
+            "кадр {index}: {time} вместо {expected}"
+        );
+    }
+    let psnr = worst_psnr(&recorded.file, pixels, WIDTH, HEIGHT, FRAMES);
+    println!("{}: худший PSNR {psnr:.1} дБ", recorded.file.display());
+    assert!(psnr > MIN_PSNR_DB, "картинка искажена: PSNR {psnr:.1} дБ");
+    stream.clone()
+}
+
+fn colors(stream: &serde_json::Value) -> [&str; 4] {
+    ["color_range", "color_space", "color_transfer", "color_primaries"].map(|key| stream[key].as_str().unwrap_or("нет"))
+}
+
+/// Щелчок обязан стоять там же относительно картинки, где он был у микрофона.
+fn assert_click(recorded: &Recorded) {
+    let samples = left_channel(&recorded.file);
+    let first_loud = samples
+        .iter()
+        .position(|value| value.unsigned_abs() > 4_000)
+        .expect("щелчок в файле есть") as i64;
+    let expected = CLICK_AT_MS * 48;
+    println!("щелчок на отсчёте {first_loud}, ждали {expected}");
+    assert!(
+        (first_loud - expected).abs() <= CLICK_TOLERANCE_SAMPLES,
+        "звук разошёлся с видео: щелчок на {first_loud}, ждали {expected}"
+    );
 }
 
 #[test]
-fn system_mp4_path_with_aac_sound_stops_cleanly_without_a_file() {
-    record_with_pause("system-mp4", FilePath::SystemMp4, Sound::Source);
+fn sdr_mp4_with_aac_sound_is_built_by_the_app_muxer_and_stays_in_sync() {
+    let case = Case {
+        container: ContainerFormat::Mp4,
+        color: VideoColorProfile::Sdr8Rec709,
+        codec: VideoCodec::Hevc,
+        sound: Sound::Recorded,
+    };
+    let recorded = record("sdr-mp4", case, ReadyFramePixels::Nv12);
+    let stream = assert_video(&recorded, ReadyFramePixels::Nv12);
+    assert_eq!(stream["codec_name"], "hevc");
+    assert_eq!(stream["codec_tag_string"], "hvc1");
+    assert_eq!(stream["pix_fmt"], "yuv420p");
+    assert_eq!(colors(&stream), ["tv", "bt709", "bt709", "bt709"]);
+    let audio = probe(&recorded.file, "a:0");
+    assert_eq!(audio["streams"][0]["codec_name"], "aac");
+    assert_eq!(audio["streams"][0]["channels"], 2);
+    assert_click(&recorded);
+    assert!(
+        recorded.notices.contains(&MUXER_NOTICE_KEY.to_owned()),
+        "{:?}",
+        recorded.notices
+    );
+    let report = recorded.log.reports().remove(0);
+    assert!(report.audio_sample_frames >= 48_000, "{}", report.audio_sample_frames);
 }
 
 #[test]
-fn rust_mov_path_stops_cleanly_without_a_file() {
-    record_with_pause("rust-mov", FilePath::RustMov, Sound::Silent);
+fn hlg_mov_with_lpcm_sound_is_ten_bit_with_its_color_tags() {
+    let case = Case {
+        container: ContainerFormat::Mov,
+        color: VideoColorProfile::Hdr10Hlg,
+        codec: VideoCodec::Hevc,
+        sound: Sound::Recorded,
+    };
+    let recorded = record("hlg-mov", case, ReadyFramePixels::P010);
+    let stream = assert_video(&recorded, ReadyFramePixels::P010);
+    assert_eq!(stream["profile"], "Main 10");
+    assert_eq!(colors(&stream), ["tv", "bt2020nc", "arib-std-b67", "bt2020"]);
+    assert_eq!(probe(&recorded.file, "a:0")["streams"][0]["codec_name"], "pcm_s24le");
+    assert_click(&recorded);
+    assert!(
+        !recorded.notices.contains(&MUXER_NOTICE_KEY.to_owned()),
+        ".mov и на телефоне свой муксер"
+    );
 }
 
 #[test]
-fn rust_mov_path_with_lpcm_sound_stops_cleanly_without_a_file() {
-    record_with_pause("rust-mov-sound", FilePath::RustMov, Sound::Source);
+fn pq_mp4_without_sound_carries_pq_tags() {
+    let case = Case {
+        container: ContainerFormat::Mp4,
+        color: VideoColorProfile::Hdr10Pq,
+        codec: VideoCodec::Hevc,
+        sound: Sound::Muted,
+    };
+    let recorded = record("pq-mp4", case, ReadyFramePixels::P010);
+    let stream = assert_video(&recorded, ReadyFramePixels::P010);
+    assert_eq!(stream["profile"], "Main 10");
+    assert_eq!(colors(&stream), ["tv", "bt2020nc", "smpte2084", "bt2020"]);
 }
 
 #[test]
-fn rust_mp4_path_with_aac_sound_stops_cleanly_without_a_file() {
-    record_with_pause("rust-mp4", FilePath::RustMp4, Sound::Source);
+fn log_is_ten_bit_limited_range_without_color_tags_like_on_the_phone() {
+    let case = Case {
+        container: ContainerFormat::Mov,
+        color: VideoColorProfile::LogAcescct,
+        codec: VideoCodec::Hevc,
+        sound: Sound::Muted,
+    };
+    let recorded = record("log-mov", case, ReadyFramePixels::P010);
+    let stream = assert_video(&recorded, ReadyFramePixels::P010);
+    assert_eq!(stream["profile"], "Main 10");
+    assert_eq!(colors(&stream), ["tv", "нет", "нет", "нет"]);
 }
 
 #[test]
-fn repeated_lost_and_late_frames_are_counted_and_not_put_on_the_file_timeline_twice() {
-    let stand = stand("accounting", Sound::Silent);
-    let recording = start(&stand, FilePath::SystemMp4, false);
-    let surface = &recording.surface;
-    present(surface, 1, FIRST_PTS_NS);
-    present(surface, 1, FIRST_PTS_NS);
-    // Номера 2 и 3 не пришли; метка кадра 4 не выросла — сдвигается на микросекунду и считается.
-    present(surface, 4, FIRST_PTS_NS);
-    present(surface, 3, FIRST_PTS_NS + FRAME_PERIOD_NS);
-    let Recording { mut encoder, surface } = recording;
-    let _still_held_by_a_broken_renderer = encoder.take_input_surface();
-    encoder.finish(FINISH_TIMEOUT).expect("остановка без ошибки");
-    present(&surface, 5, FIRST_PTS_NS + 2 * FRAME_PERIOD_NS);
+fn h264_mp4_is_a_playable_avc_file() {
+    let case = Case {
+        container: ContainerFormat::Mp4,
+        color: VideoColorProfile::Sdr8Rec709,
+        codec: VideoCodec::H264,
+        sound: Sound::Muted,
+    };
+    let recorded = record("h264-mp4", case, ReadyFramePixels::Nv12);
+    let stream = assert_video(&recorded, ReadyFramePixels::Nv12);
+    assert_eq!(stream["codec_name"], "h264");
+    assert_eq!(stream["codec_tag_string"], "avc1");
+}
 
-    let report = stand.log.reports().remove(0);
-    let accepted: Vec<(u32, i64)> = report.frames.iter().map(|f| (f.present_id, f.file_pts_us)).collect();
-    assert_eq!(accepted, [(1, 0), (4, 1)]);
-    assert_eq!(report.repeated_frames, 2, "повтор номера 1 и отставший номер 3");
-    assert_eq!(report.missing_frames, 2);
-    assert_eq!(report.forced_pts_steps, 1);
-    assert_eq!(report.frames_after_close, 1);
+/// Запасной кодер включается только конфигом; ролик от него обязан быть не хуже основного.
+#[test]
+fn the_vulkan_backup_encoder_chosen_in_the_config_gives_the_same_kind_of_file() {
+    let mut config = shipped_config();
+    config.video_encoder = VideoEncoderChoice::Vulkan { device: "0".to_owned() };
+    let case = Case {
+        container: ContainerFormat::Mov,
+        color: VideoColorProfile::Hdr10Hlg,
+        codec: VideoCodec::Hevc,
+        sound: Sound::Muted,
+    };
+    let recorded = record_with(config, "vulkan", case, ReadyFramePixels::P010);
+    let stream = assert_video(&recorded, ReadyFramePixels::P010);
+    assert_eq!(stream["profile"], "Main 10");
+    assert_eq!(colors(&stream), ["tv", "bt2020nc", "arib-std-b67", "bt2020"]);
 }
 
 #[test]
-fn aborted_recording_is_reported_as_aborted_and_the_next_one_starts_from_zero() {
-    let stand = stand("abort", Sound::Silent);
-    let recording = start(&stand, FilePath::RustMov, false);
-    present(&recording.surface, 1, FIRST_PTS_NS);
-    recording.encoder.abort();
-    let second = start(&stand, FilePath::SystemMp4, false);
-    present(&second.surface, 1, FIRST_PTS_NS + FRAME_PERIOD_NS);
-    finish(second);
+fn an_aborted_recording_leaves_no_file_and_the_next_one_is_complete() {
+    let Stand {
+        journal_folder: _journal_folder,
+        media,
+        log,
+        recorder,
+        ..
+    } = stand("abort", shipped_config());
+    let port = ShellVideoEncoderPort::new(Arc::new(recorder) as Arc<dyn VideoRecorderService>);
+    let case = Case {
+        container: ContainerFormat::Mp4,
+        color: VideoColorProfile::Sdr8Rec709,
+        codec: VideoCodec::Hevc,
+        sound: Sound::Muted,
+    };
+    let frames = Frames::default();
+    let mut aborted = port.open(&request(&case)).expect("первая запись");
+    let surface = aborted.take_input_surface().expect("поверхность");
+    let receiver = surface.ready_frame_receiver().expect("приёмник");
+    receiver.accept(frames.frame(ReadyFramePixels::Nv12, WIDTH, HEIGHT, 1));
+    aborted.abort();
+    // Рендер ещё держит поверхность: кадр после обрыва отпускается и считается.
+    receiver.accept(frames.frame(ReadyFramePixels::Nv12, WIDTH, HEIGHT, 2));
+    drop((surface, receiver));
+    assert_eq!(media.files(), Vec::<String>::new(), "от прерванной записи ничего");
 
-    let reports = stand.log.reports();
+    let mut second = port.open(&request(&case)).expect("вторая запись");
+    let surface = second.take_input_surface().expect("поверхность");
+    let receiver = surface.ready_frame_receiver().expect("приёмник");
+    receiver.accept(frames.frame(ReadyFramePixels::Nv12, WIDTH, HEIGHT, 1));
+    drop((surface, receiver));
+    second.finish(FINISH_TIMEOUT).expect("остановка");
+
+    let reports = log.reports();
     assert_eq!(reports[0].state, RecordingState::Aborted);
-    assert_eq!(reports[0].frames.len(), 1);
+    assert_eq!((reports[0].frames.len(), reports[0].frames_after_close), (1, 1));
     assert_eq!(reports[1].state, RecordingState::Finished);
     assert_eq!(reports[1].frames[0].file_pts_us, 0, "у новой записи своя шкала");
-    assert_eq!(stand.calls(), ["open", "abort", "open", "finish"]);
-    assert_no_files(&stand.video_folder.0, &stand.video_folder.entries());
-}
-
-#[test]
-fn sound_permission_follows_the_source_and_free_space_is_the_real_disk_value() {
-    let silent = stand("silent", Sound::Silent);
-    assert!(!silent.recorder.has_audio_permission());
-    silent.recorder.request_audio_permission();
-    assert!(matches!(
-        silent.events.try_recv(),
-        Ok(ShellEvent::AudioPermission(AudioPermission::Denied))
-    ));
-
-    let sounding = stand("sounding", Sound::Source);
-    assert!(sounding.recorder.has_audio_permission());
-    sounding.recorder.request_audio_permission();
-    assert!(matches!(
-        sounding.events.try_recv(),
-        Ok(ShellEvent::AudioPermission(AudioPermission::Granted))
-    ));
-
-    // Папки записи ещё нет: место берётся с диска ближайшей существующей папки, а не отвечается отказом.
-    let missing = sounding.video_folder.0.join("not-yet").join("clip.mp4");
-    let free = sounding
-        .recorder
-        .available_space_bytes(&VideoOutputTarget::FilePath {
-            path: missing.to_string_lossy().into_owned(),
-        })
-        .expect("диск измерен");
-    let measured = free_bytes_by_df(&sounding.video_folder.0);
-    let tolerance = measured / 10;
-    assert!(
-        free.abs_diff(measured) <= tolerance,
-        "свободное место {free} расходится с диском {measured}"
-    );
-
-    // Прогон, который сравнивают, объявляет место сам: диск ПК ни при чём.
-    let declared = Arc::into_inner(sounding.recorder)
-        .expect("приёмник больше никому не нужен")
-        .with_free_space(FreeSpace::Declared(7));
-    let target = VideoOutputTarget::FilePath {
-        path: missing.to_string_lossy().into_owned(),
-    };
-    assert_eq!(declared.available_space_bytes(&target).expect("объявлено"), 7);
-}
-
-/// Независимое измерение свободного места тестом: `df` той же папки.
-fn free_bytes_by_df(folder: &Path) -> u64 {
-    let output = std::process::Command::new("df")
-        .args(["--output=avail", "--block-size=1"])
-        .arg(folder)
-        .output()
-        .expect("df запускается");
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .nth(1)
-        .and_then(|line| line.trim().parse().ok())
-        .expect("df ответил числом байт")
+    assert_eq!(media.files().len(), 1);
+    assert_eq!(frames.held.load(Ordering::SeqCst), 0);
 }

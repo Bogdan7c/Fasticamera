@@ -15,6 +15,11 @@ use crate::host_buffer::HostBuffer;
 use crate::one_shot_queue::{CompletedWork, DrainOutcome, OneShotSubmitter, SubmitError, SubmittedWork, WorkStatus};
 use crate::storage_image::{StorageImage, StorageImagePreviousUse};
 
+/// Независимый эталон готового кадра записи (`sim-12`): перевод картинки RGB → YUV 4:2:0 на процессоре по формулам
+/// стандартов, чтобы тесты своей цели кодера и видеопути сверялись не с кодом шейдера.
+#[cfg(all(not(target_os = "android"), any(test, feature = "test-support")))]
+pub mod yuv_reference;
+
 /// Записывает команды замыканием, отправляет через [`OneShotSubmitter`] и ждёт завершения (ограниченно).
 ///
 /// Возвращает [`CompletedWork`] — доказательство «fence сигнален» для `HostReadbackBuffer::seal` и

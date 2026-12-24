@@ -53,6 +53,8 @@ pub mod performance_hint;
 pub mod permission;
 pub mod power;
 pub mod raw_sensor;
+#[cfg(not(target_os = "android"))]
+pub mod ready_frame;
 pub mod saf_storage;
 pub mod safe_area;
 pub mod sensor_ring;

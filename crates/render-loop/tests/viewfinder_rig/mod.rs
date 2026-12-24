@@ -9,6 +9,7 @@
 )]
 #![allow(dead_code, reason = "каждый тест-крейт берёт из стенда своё подмножество")]
 
+mod frame_sums;
 mod prebuilt_import;
 use prebuilt_import::ImportCost;
 use shell_contract::time_source::{SharedTimeSource, SystemTimeSource, TimeSource};

@@ -29,7 +29,7 @@ use support::scene_app::{
     replay_journal, send, start_scene, start_scene_with, tap, wheel,
 };
 use support::scenes::{LAYOUT, SceneSpec, write_scene_from};
-use support::{FIRST_FRAME_DEADLINE, InProcessApp, Region, gpu_turn, pixel, poll_until};
+use support::{FIRST_FRAME_DEADLINE, InProcessApp, Region, gpu_turn, heic_as_jpeg, pixel, poll_until};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 
@@ -77,6 +77,14 @@ fn wait_photo(app: &InProcessApp, extension: &str) -> Vec<u8> {
     })
     .unwrap_or_else(|| panic!("снимка .{extension} нет; пометки {}", app.command("notices")));
     std::fs::read(path).expect("снимок читается")
+}
+
+/// Снимок `.heic`, раскодированный в JPEG.
+fn wait_heic(app: &InProcessApp) -> Vec<u8> {
+    poll_until(FIRST_FRAME_DEADLINE, Duration::from_millis(100), || {
+        heic_as_jpeg(&photos(app, "heic").pop()?)
+    })
+    .unwrap_or_else(|| panic!("снимка .heic нет; пометки {}", app.command("notices")))
 }
 
 /// Отсчёты сырого кадра DNG: простой TIFF, первая картинка — полосы по 16 бит.
@@ -139,9 +147,9 @@ fn jpeg_picture(file: &[u8]) -> (Field, u8, (usize, usize)) {
     (field_of(at(0.5, 0.15)), number, (width, height))
 }
 
-/// Нажатие на затвор даёт JPEG и DNG из кадра сцены: DNG — отсчёт в отсчёт один из её кадров, JPEG — тот же кадр.
+/// Нажатие на затвор даёт HEIC и DNG из кадра сцены: DNG — отсчёт в отсчёт один из её кадров, HEIC — тот же кадр.
 #[test]
-fn a_mouse_shutter_press_saves_the_scene_frame_as_jpeg_and_dng() {
+fn a_mouse_shutter_press_saves_the_scene_frame_as_heic_and_dng() {
     let _turn = gpu_turn();
     let Some(app) = start_scene("photo", SceneSpec::plain(200)) else {
         return;
@@ -151,7 +159,7 @@ fn a_mouse_shutter_press_saves_the_scene_frame_as_jpeg_and_dng() {
     tap(&app, SHUTTER);
 
     let dng = dng_samples(&wait_photo(&app, "dng"));
-    let jpeg = wait_photo(&app, "jpg");
+    let jpeg = wait_heic(&app);
 
     let sequence = (FIRST_SEQUENCE..FIRST_SEQUENCE + 200)
         .find(|&sequence| scene_samples(sequence) == dng)
@@ -161,7 +169,7 @@ fn a_mouse_shutter_press_saves_the_scene_frame_as_jpeg_and_dng() {
     assert_eq!(
         u64::from(number),
         sequence & 0xFF,
-        "JPEG и DNG из разных кадров: {size:?}"
+        "HEIC и DNG из разных кадров: {size:?}"
     );
     assert_eq!(app.stop(), Vec::<String>::new());
 }

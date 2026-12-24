@@ -24,11 +24,12 @@ pub const USAGE: &str = "\
 Настольная сборка Fasticamera.
 
 Запуск приложения:
-  fasticamera-desktop [--headless] [--data-dir ПАПКА] [--config ФАЙЛ] [--screen-profile ФАЙЛ]
+  fasticamera-desktop [--headless] [--data-dir ПАПКА] [--config ФАЙЛ] [--screen-profile ФАЙЛ] [--recorder-config ФАЙЛ]
     --headless             без окна: экран рисуется в картинку, им управляет агент через сокет
     --data-dir ПАПКА       папка данных (по умолчанию ~/.local/share/fasticamera-desktop)
     --config ФАЙЛ          основа конфига запуска (по умолчанию crates/desktop-platform/config/desktop.json)
     --screen-profile ФАЙЛ  профиль экрана телефона (по умолчанию device-profiles/oneplus-cph2447/screen.json)
+    --recorder-config ФАЙЛ настройки кодера записи, ffmpeg (по умолчанию crates/desktop-platform/config/recorder.json)
 
   Камера симулятора (без этих аргументов камеры нет):
     --scene КАТАЛОГ        открыть записанную сцену
@@ -65,6 +66,12 @@ pub const USAGE: &str = "\
     --read-delay МС        замедлить чтение сцены (помеха, на результат не влияет)
     --reference-frames like-scene
                            сложить в папку прогона готовые кадры на метках эталонов сцены (нужен --record scene)
+    --export-frames СПИСОК выгрузить кадры видео без потерь в ПАПКА_ПРОГОНА/frames: номера кадров сцены 120, 10..20
+                           через запятую или all (всё, что ушло в кодер)
+    --export-time СПИСОК   то же по секундам сцены: T — ближайший кадр, ОТ..ДО — отрезок
+    --export-format png|raw|both
+                           PNG 16 бит (смотреть), сырые байты картинки кодера (считать) или оба (по умолчанию);
+                           рядом frames.jsonl; не выгружен названный кадр — код выхода 1, причины в summary.json
   fasticamera-desktop steps [ФЛАГИ play]
     то же, но шагает и нажимает агент: ctl --socket ПАПКА_ПРОГОНА/control.sock КОМАНДА…
     КОМАНДА: play N | play to КАДР | play rest | tick [N] | set ПУТЬ=JSON | status | finish и команды приложения (tap, drag, snapshot…);
@@ -107,6 +114,8 @@ pub struct RepoDefaults {
     pub screen_profile_path: PathBuf,
     /// Конфиг инструмента (папка сцен).
     pub tool_config_path: PathBuf,
+    /// Настройки кодера записи.
+    pub recorder_config_path: PathBuf,
 }
 
 impl RepoDefaults {
@@ -116,6 +125,7 @@ impl RepoDefaults {
             config_path: repo_root.join("crates/desktop-platform/config/desktop.json"),
             screen_profile_path: repo_root.join("device-profiles/oneplus-cph2447/screen.json"),
             tool_config_path: repo_root.join("tools/desktop/config/tool.json"),
+            recorder_config_path: repo_root.join("crates/desktop-platform/config/recorder.json"),
         }
     }
 
@@ -169,6 +179,8 @@ pub struct RunArgs {
     pub screen_profile_path: PathBuf,
     /// Конфиг инструмента.
     pub tool_config_path: PathBuf,
+    /// Настройки кодера записи.
+    pub recorder_config_path: PathBuf,
     /// Камера симулятора.
     pub simulator: SimulatorArgs,
 }
@@ -280,6 +292,7 @@ fn parse_run(args: &[String], defaults: &RepoDefaults) -> Result<Invocation, Cli
         config_path: defaults.config_path.clone(),
         screen_profile_path: defaults.screen_profile_path.clone(),
         tool_config_path: defaults.tool_config_path.clone(),
+        recorder_config_path: defaults.recorder_config_path.clone(),
         simulator: SimulatorArgs::default(),
     };
     let mut rest = args.iter();
@@ -290,6 +303,7 @@ fn parse_run(args: &[String], defaults: &RepoDefaults) -> Result<Invocation, Cli
             "--data-dir" => run.data_root = DataRoot::Explicit(PathBuf::from(take_value(argument, &mut rest)?)),
             "--config" => run.config_path = PathBuf::from(take_value(argument, &mut rest)?),
             "--screen-profile" => run.screen_profile_path = PathBuf::from(take_value(argument, &mut rest)?),
+            "--recorder-config" => run.recorder_config_path = PathBuf::from(take_value(argument, &mut rest)?),
             "--scene" | "--device" => {
                 let path = PathBuf::from(take_value(argument, &mut rest)?);
                 let selection = if argument == "--scene" {

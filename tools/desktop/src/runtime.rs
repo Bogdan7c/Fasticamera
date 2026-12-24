@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use desktop_platform::app::display::DesktopSurfaceKind;
 use desktop_platform::app::launch::DesktopLaunchOptions;
-use desktop_platform::stubs::video_recorder::FreeSpace;
+use desktop_platform::recorder::{DesktopRecorderConfig, FreeSpace, RecorderConfigError};
 use desktop_platform::vsync::RefreshRate;
 use gpu_vulkan::swapchain::DisplayColorReport;
 
@@ -31,6 +31,9 @@ pub enum RuntimeError {
     /// Конфиг инструмента не читается.
     #[error(transparent)]
     ToolConfig(#[from] SettingsError),
+    /// Настройки кодера записи не читаются.
+    #[error(transparent)]
+    Recorder(#[from] RecorderConfigError),
     /// Файл виртуального устройства не читается.
     #[error(transparent)]
     Plan(#[from] PlanError),
@@ -92,6 +95,7 @@ impl ToolRuntime {
                 ToolConfig::load(&args.tool_config_path)?.scenes_root(home.as_deref())?
             }
         };
+        let recorder = DesktopRecorderConfig::load(&args.recorder_config_path)?;
         let host = AppHost::launch(
             HostConfig {
                 launch: DesktopLaunchOptions {
@@ -105,6 +109,7 @@ impl ToolRuntime {
                     phone_tempo: None,
                     color_report: DisplayColorReport::AsSurface,
                     free_space: FreeSpace::OfTheDisk,
+                    recorder,
                 },
                 scenes_root,
                 repeat: args.simulator.repeat,

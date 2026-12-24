@@ -6,6 +6,8 @@
     reason = "в тестах падение — способ сообщить о провале"
 )]
 
+pub mod heic;
+
 use std::path::{Path, PathBuf};
 
 use desktop_platform::run_journal::RunJournal;

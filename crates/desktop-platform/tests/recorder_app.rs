@@ -1,9 +1,9 @@
-//! Приёмник записи без кодека в СОБРАННОМ приложении: камера (подставная) → рендер на RADV → поверхность кодера →
-//! приёмник. Взвод, старт, пауза, продолжение, фото во время записи и остановку делает само приложение сценарием
-//! `video-record-pause-still`; тест сверяет принятое приёмником с тем, что рендер отдал кодеру по журналу
-//! «чёрный ящик», и проверяет, что файла не появилось.
+//! Запись настоящим кодером в СОБРАННОМ приложении: камера (подставная) → рендер на RADV → готовые кадры → `ffmpeg`
+//! → муксер приложения → файл. Взвод, старт, пауза, продолжение, фото во время записи и остановку делает само
+//! приложение сценарием `video-record-pause-still`; тест сверяет принятое службой записи с тем, что рендер отдал
+//! кодеру по журналу «чёрный ящик», и проверяет опубликованный файл.
 //!
-//! Части платформы, кроме записи, — те же, что у `fasticamera-app/tests/assembled_app`.
+//! Части платформы, кроме записи, — те же, что у `fasticamera-app/tests/assembled_app`. Нужны `ffmpeg` и VAAPI.
 //! Нет GPU — `FASTICAMERA_SKIP_GPU_TESTS=1` пропускает тест строкой `SKIP`.
 
 #![cfg(not(target_os = "android"))]
@@ -66,11 +66,12 @@ use app_config::{LegacyWhiteSource, SettingsStore};
 use camera_core::fake::FakeBackendControl;
 use camera_source::NoticeBoard;
 use desktop_platform::event_link::EventLink;
+use desktop_platform::recorder::{
+    DesktopRecorderConfig, DesktopVideoRecorder, MUXER_NOTICE_KEY, RecorderDirectories, RecordingLog, RecordingReport,
+    RecordingState,
+};
 use desktop_platform::run_journal::RunJournal;
 use desktop_platform::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
-use desktop_platform::stubs::video_recorder::{
-    DesktopVideoRecorder, FILE_NOT_WRITTEN_NOTICE_KEY, RecordingLog, RecordingReport, RecordingState,
-};
 use fasticamera::app_assembly::{AppLaunch, LaunchLook, PerformanceHintSupport, PlatformParts, assemble_app};
 use fasticamera::app_directory::AppDirectory;
 use fasticamera::flight_recorder::{FlightRecorder, RecorderIdentity};
@@ -108,9 +109,6 @@ const SCREEN_SURFACE_GENERATION: u64 = 1;
 const SCENARIO_PAUSE_NS: i64 = 2_000_000_000;
 /// За два отрезка по 2,5 с при 30 к/с подставной камеры меньше означало бы потерю большей части потока.
 const MIN_RECORDED_FRAMES: usize = 60;
-/// Сценарий обязан заметить, что файла нет. Всё остальное (пауза, продолжение, остановка, кадры) проходит без
-/// нарушений.
-const EXPECTED_VIOLATION: &str = "пустой видеофайл";
 /// Гонка самого сценария, не записи: фото HEIF он просит на первом же такте записи, и на медленном ПК метаданные
 /// первого живого кадра ещё могут не дойти.
 const SCENARIO_RACE_VIOLATION: &str = "HEIF видеофото: метаданные живого кадра";
@@ -123,6 +121,8 @@ struct RunOutcome {
     journals: Vec<JournalFile>,
     /// Всё, что лежит в папках приложения и записи после остановки.
     files: Vec<PathBuf>,
+    /// Папки прогона: удаляются вместе с итогом, поэтому ролик ещё можно прочитать.
+    _workspace: Scratch,
 }
 
 fn files_under(directory: &Path, found: &mut Vec<PathBuf>) {
@@ -172,10 +172,18 @@ fn run_scenario(scenario: &str) -> Option<RunOutcome> {
     let link = EventLink::new(sender.clone());
     let refusals = CommandRefusals::new(run_journal, link.clone(), PlatformFailureCounter::new());
     let notices = NoticeBoard::default();
-    let recorder = DesktopVideoRecorder::new(refusals)
-        .with_notices(notices.clone())
-        .with_microphone()
-        .with_storage_directory(video_path.clone());
+    let encoder_config = DesktopRecorderConfig::from_json(include_str!("../config/recorder.json"))
+        .expect("настройки кодера из репозитория");
+    let recorder = DesktopVideoRecorder::new(
+        refusals,
+        encoder_config,
+        RecorderDirectories {
+            media: video_path.clone(),
+            private: video_path.clone(),
+        },
+    )
+    .with_notices(notices.clone())
+    .with_microphone();
     let log = recorder.recording_log();
 
     let (scenario_output, output) = collecting_output();
@@ -262,6 +270,7 @@ fn run_scenario(scenario: &str) -> Option<RunOutcome> {
         notices,
         journals,
         files,
+        _workspace: workspace,
     })
 }
 
@@ -321,8 +330,7 @@ fn application_records_with_pause_and_every_encoder_frame_reaches_the_receiver_o
         .filter_map(serde_json::Value::as_str)
         .filter(|violation| !violation.starts_with(SCENARIO_RACE_VIOLATION))
         .collect();
-    assert_eq!(unexpected.len(), 1, "{}", run.report);
-    assert!(unexpected[0].ends_with(EXPECTED_VIOLATION), "{}", run.report);
+    assert!(unexpected.is_empty(), "{}", run.report);
 
     let reports = run.log.reports();
     assert_eq!(reports.len(), 1, "сценарий записывает один ролик");
@@ -342,16 +350,38 @@ fn application_records_with_pause_and_every_encoder_frame_reaches_the_receiver_o
         run.notices
             .snapshot()
             .iter()
-            .any(|notice| notice.key.as_str() == FILE_NOT_WRITTEN_NOTICE_KEY),
-        "пометка «файл не пишется» на доске"
+            .any(|notice| notice.key.as_str() == MUXER_NOTICE_KEY),
+        "пометка «файл собран своим муксером» на доске"
     );
     let videos: Vec<&PathBuf> = run
         .files
         .iter()
         .filter(|path| {
             path.extension()
-                .is_some_and(|extension| ["mp4", "mov"].iter().any(|video| extension == *video))
+                .is_some_and(|extension| ["mp4", "mov", "draft"].iter().any(|video| extension == *video))
         })
         .collect();
-    assert!(videos.is_empty(), "появился видеофайл: {videos:?}");
+    let published = reports[0].published_file.clone().expect("файл опубликован");
+    assert_eq!(videos, [&published], "ровно один ролик и никаких черновиков");
+    assert_eq!(
+        decoded_video_frames(&published),
+        reports[0].frames.len(),
+        "в файле ровно принятые кадры, и он декодируется без ошибок"
+    );
+}
+
+/// Декодирует ролик целиком чужой реализацией и возвращает число кадров; любая ошибка декодера роняет тест.
+fn decoded_video_frames(file: &Path) -> usize {
+    let output = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-count_frames"])
+        .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+        .arg(file)
+        .output()
+        .expect("ffprobe запускается");
+    let complaints = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && complaints.trim().is_empty(), "{complaints}");
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .expect("число кадров")
 }

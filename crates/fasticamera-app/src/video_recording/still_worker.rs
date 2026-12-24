@@ -2,7 +2,7 @@
 //!
 //! Читает кадр строго из живого `VideoFastIsp` на GPU (через [`VideoProbeCommand::CaptureVideoStill`]):
 //! для `HEIF` без CPU-копирования через `EncoderInputTarget` в [`HeifSurfaceEncoder`],
-//! для `JPEG` через неблокирующий `HostReadbackBuffer` + [`JpegCompressor`].
+//! для `JPEG` (и для `HEIF` у кодера, принимающего только пиксели, — ПК) через неблокирующий `HostReadbackBuffer`.
 //! Завершает кодер и публикует файл в `MediaStore` на коротком рабочем потоке, не блокируя
 //! поток рендера и поток маршрутизатора.
 
@@ -11,7 +11,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use render_loop::viewfinder::{StillResponder, VideoProbeCommand, VideoStillFormat, VideoStillKind, VideoStillRequest};
+use render_loop::viewfinder::{
+    StillResponder, VideoProbeCommand, VideoStillCaptureResult, VideoStillFormat, VideoStillKind, VideoStillRequest,
+};
 use shell_contract::still_media::{
     HeifAvailability, HeifEncodeSettings, HeifEncoderService, JpegCompressor, MediaStoreService, PendingMediaRequest,
 };
@@ -66,6 +68,31 @@ pub enum VideoStillFormatChoice {
     Jpeg,
 }
 
+/// Каким путём пишется фото.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VideoStillRoute {
+    /// Рендер рисует кадр прямо в поверхность кодера HEIF (телефон).
+    EncoderSurface,
+    /// Рендер читает картинку в память, её сжимают на рабочем потоке.
+    Readback(PixelCodec),
+}
+
+/// Во что сжимают картинку из памяти.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PixelCodec {
+    Heif,
+    Jpeg,
+}
+
+impl PixelCodec {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Heif => "HEIF",
+            Self::Jpeg => "JPEG",
+        }
+    }
+}
+
 /// Успешный итог фото во время видеозаписи, опубликованного в `MediaStore`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoStillCaptureOutcome {
@@ -115,16 +142,19 @@ fn start_video_still_with_waits(
     let (gpu_tx, gpu_rx) = mpsc::sync_channel(1);
     let (done_tx, done_rx) = mpsc::sync_channel(1);
 
-    // Платформа без кодера HEIF пишет JPEG: то же правило, что у обычного снимка (`photo-output`).
-    let choice = match choice {
-        VideoStillFormatChoice::Heif if services.heif.availability() == HeifAvailability::Unavailable => {
-            VideoStillFormatChoice::Jpeg
-        }
-        choice => choice,
+    // Платформа без кодера HEIF пишет JPEG: то же правило, что у обычного снимка (`photo-output`). Кодер, который
+    // принимает только готовые пиксели (ПК), получает их той же дорогой, что сжатие JPEG.
+    let route = match choice {
+        VideoStillFormatChoice::Heif => match services.heif.availability() {
+            HeifAvailability::Available => VideoStillRoute::EncoderSurface,
+            HeifAvailability::EncodesPixels => VideoStillRoute::Readback(PixelCodec::Heif),
+            HeifAvailability::Unavailable => VideoStillRoute::Readback(PixelCodec::Jpeg),
+        },
+        VideoStillFormatChoice::Jpeg => VideoStillRoute::Readback(PixelCodec::Jpeg),
     };
 
-    match choice {
-        VideoStillFormatChoice::Heif => {
+    match route {
+        VideoStillRoute::EncoderSurface => {
             let pending = services
                 .media_store
                 .create_pending(&PendingMediaRequest {
@@ -201,61 +231,96 @@ fn start_video_still_with_waits(
             )
             .map_err(|err| format!("поток публикации HEIF видеофото: {err}"))?;
         }
-        VideoStillFormatChoice::Jpeg => {
+        VideoStillRoute::Readback(codec) => {
             let delivery = render.video_probe(VideoProbeCommand::CaptureVideoStill(VideoStillRequest::new(
+                // Запрос «картинку в память»: рендеру всё равно, кто будет её сжимать.
                 VideoStillFormat::Jpeg,
                 StillResponder::new(gpu_tx),
                 requested_at,
             )));
             if !matches!(delivery, ControlDelivery::Delivered) {
-                return Err(format!("команда JPEG видеофото не доставлена рендеру: {delivery:?}"));
+                return Err(format!(
+                    "команда {} видеофото не доставлена рендеру: {delivery:?}",
+                    codec.name()
+                ));
             }
-            let store = Arc::clone(&services.media_store);
-            let jpeg = Arc::clone(&services.jpeg);
+            let services = services.clone();
             // Участник очереди ходов: его ответ службе записи попадает в журнал на том же ходу при любой скорости.
             turns::spawn(
-                thread::Builder::new().name("fasticamera-vidstill-jpeg".to_owned()),
+                thread::Builder::new().name("fasticamera-vidstill-pixels".to_owned()),
                 move || {
-                    let result = (|| -> Result<VideoStillCaptureOutcome, String> {
-                        let captured = turns::recv_timeout(&gpu_rx, waits.gpu_answer)
-                            .map_err(|err| describe_missing_gpu_answer(err, "JPEG", waits.gpu_answer))??;
-                        // Байты кадра читаются прямо из памяти, куда их записал GPU: рендер отдал владение, а не копию.
-                        let rgba_bytes = captured
-                            .rgba_bytes()
-                            .ok_or_else(|| "рендер не передал пиксели JPEG видеофото".to_owned())?;
-                        let bytes = jpeg
-                            .compress(rgba_bytes, captured.width, captured.height, VIDEO_STILL_JPEG_QUALITY)
-                            .map_err(|err| format!("сжатие JPEG видеофото: {err}"))?;
-                        let mut pending = store
-                            .create_pending(&PendingMediaRequest {
-                                display_name: format!("IMG_{timestamp_ms}_VID.jpg"),
-                                mime_type: "image/jpeg".to_owned(),
-                                relative_path: "DCIM/Camera".to_owned(),
-                                date_taken_millis: timestamp_ms,
-                            })
-                            .map_err(|err| format!("черновик MediaStore для JPEG видеофото: {err}"))?;
-                        if let Err(err) = pending.write_all(&bytes) {
-                            pending.discard();
-                            return Err(format!("запись JPEG видеофото: {err}"));
-                        }
-                        let published = pending
-                            .publish()
-                            .map_err(|err| format!("публикация JPEG видеофото: {err}"))?;
-                        Ok(VideoStillCaptureOutcome {
-                            kind: captured.kind,
-                            width: captured.width,
-                            height: captured.height,
-                            uri: published.uri,
-                        })
-                    })();
+                    let result = turns::recv_timeout(&gpu_rx, waits.gpu_answer)
+                        .map_err(|err| describe_missing_gpu_answer(err, codec.name(), waits.gpu_answer))
+                        .and_then(|answer| answer)
+                        .and_then(|captured| {
+                            publish_from_pixels(&services, codec, &captured, rotation_degrees, timestamp_ms)
+                        });
                     let _ = done_tx.send(result);
                 },
             )
-            .map_err(|err| format!("поток сжатия JPEG видеофото: {err}"))?;
+            .map_err(|err| format!("поток сжатия {} видеофото: {err}", codec.name()))?;
         }
     }
 
     Ok(done_rx)
+}
+
+/// Сжимает прочитанную картинку и публикует файл. Черновик создаётся после сжатия: сбой кодера не оставляет
+/// в хранилище ничего.
+fn publish_from_pixels(
+    services: &VideoStillPlatformServices,
+    codec: PixelCodec,
+    captured: &VideoStillCaptureResult,
+    rotation_degrees: u32,
+    timestamp_ms: i64,
+) -> Result<VideoStillCaptureOutcome, String> {
+    let name = codec.name();
+    // Байты кадра читаются прямо из памяти, куда их записал GPU: рендер отдал владение, а не копию.
+    let rgba_bytes = captured
+        .rgba_bytes()
+        .ok_or_else(|| format!("рендер не передал пиксели {name} видеофото"))?;
+    let (bytes, extension, mime_type) = match codec {
+        PixelCodec::Heif => {
+            let settings = HeifEncodeSettings {
+                width: captured.width,
+                height: captured.height,
+                rotation_degrees,
+                quality: VIDEO_STILL_JPEG_QUALITY,
+                exif_tiff: None,
+            };
+            (services.heif.encode_rgba(rgba_bytes, &settings), "HEIC", "image/heic")
+        }
+        PixelCodec::Jpeg => (
+            services
+                .jpeg
+                .compress(rgba_bytes, captured.width, captured.height, VIDEO_STILL_JPEG_QUALITY),
+            "jpg",
+            "image/jpeg",
+        ),
+    };
+    let bytes = bytes.map_err(|err| format!("сжатие {name} видеофото: {err}"))?;
+    let mut pending = services
+        .media_store
+        .create_pending(&PendingMediaRequest {
+            display_name: format!("IMG_{timestamp_ms}_VID.{extension}"),
+            mime_type: mime_type.to_owned(),
+            relative_path: "DCIM/Camera".to_owned(),
+            date_taken_millis: timestamp_ms,
+        })
+        .map_err(|err| format!("черновик MediaStore для {name} видеофото: {err}"))?;
+    if let Err(err) = pending.write_all(&bytes) {
+        pending.discard();
+        return Err(format!("запись {name} видеофото: {err}"));
+    }
+    let published = pending
+        .publish()
+        .map_err(|err| format!("публикация {name} видеофото: {err}"))?;
+    Ok(VideoStillCaptureOutcome {
+        kind: captured.kind,
+        width: captured.width,
+        height: captured.height,
+        uri: published.uri,
+    })
 }
 
 fn current_unix_millis() -> i64 {

@@ -13,6 +13,8 @@ use video_contract::{
 use super::{StartEnvironment, file_name_of, recording_start_of};
 use crate::flight_recorder::test_support::test_identity;
 use crate::video_recording::RecordingStartParams;
+use crate::video_recording::muxer_choice::FileMuxer;
+use shell_contract::video_recorder::SystemMuxerAvailability;
 
 fn profile(
     audio_format: AudioFormat,
@@ -91,18 +93,46 @@ fn the_file_name_is_the_full_name_with_extension_for_every_kind_of_target() {
 
 #[test]
 fn the_header_names_the_muxer_the_encoder_port_will_really_use() {
+    // Последний случай — настольная сборка: системного муксера нет, и заголовок называет то, что реально напишет файл.
     let cases = [
-        (AAC, Mp4MuxerBackend::SystemMediaMuxer, "system_mp4", "mp4"),
-        (AAC, Mp4MuxerBackend::RustIsomMuxer, "rust_mp4", "mp4"),
-        (WAV, Mp4MuxerBackend::SystemMediaMuxer, "rust_mov", "mov"),
+        (
+            AAC,
+            Mp4MuxerBackend::SystemMediaMuxer,
+            SystemMuxerAvailability::Available,
+            "system_mp4",
+            "mp4",
+        ),
+        (
+            AAC,
+            Mp4MuxerBackend::RustIsomMuxer,
+            SystemMuxerAvailability::Available,
+            "rust_mp4",
+            "mp4",
+        ),
+        (
+            WAV,
+            Mp4MuxerBackend::SystemMediaMuxer,
+            SystemMuxerAvailability::Available,
+            "rust_mov",
+            "mov",
+        ),
+        (
+            AAC,
+            Mp4MuxerBackend::SystemMediaMuxer,
+            SystemMuxerAvailability::Unavailable,
+            "rust_mp4",
+            "mp4",
+        ),
     ];
-    for (audio_format, mp4_muxer, expected_backend, expected_container) in cases {
+    for (audio_format, mp4_muxer, system_muxer, expected_backend, expected_container) in cases {
         let profile = profile(audio_format, VideoResolution::Uhd4K, VideoFps::Fps30);
         let params = params(StorageDestination::DefaultMediaStore, audio_format, mp4_muxer);
+        let muxer = FileMuxer::choose(profile.container, audio_format, mp4_muxer, system_muxer);
         let start = recording_start_of(
             &test_identity(),
             &profile,
             &params,
+            muxer,
             &media_store_target("VID_1.x"),
             StartEnvironment::default(),
         );
@@ -137,6 +167,7 @@ fn the_header_carries_the_format_of_the_file_and_never_a_storage_address() {
         &test_identity(),
         &profile,
         &params,
+        FileMuxer::SystemMp4,
         &media_store_target("VID_9.mp4"),
         StartEnvironment {
             thermal_at_start: Some(frame_journal::record::ThermalLevel::Light),

@@ -24,9 +24,9 @@ use desktop_platform::app::launch::{
     BUILD_REVISION, DesktopApp, DesktopLaunchError, DesktopLaunchOptions, launch_desktop_app_in,
 };
 use desktop_platform::app::prompts::PromptBoard;
+use desktop_platform::recorder::RecordingLog;
 use desktop_platform::run_journal::RunJournal;
 use desktop_platform::storage::{DesktopDirectories, StorageError};
-use desktop_platform::stubs::video_recorder::RecordingLog;
 use replay_camera::device::VirtualDevicePlan;
 use replay_camera::{ReplayConfig, SourceError, open_scene_source};
 use shell_contract::surface::{PlatformWindow, SurfaceReleaseOutcome};

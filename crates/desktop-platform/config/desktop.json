@@ -3,5 +3,6 @@
   "log_filter": "info",
   "device": { "make": "PC", "model": "fasticamera-desktop" },
   "app_config": { "mode": "file" },
-  "render": { "display_color": "srgb_only" }
+  "render": { "display_color": "srgb_only" },
+  "still": { "heif_enc_program": "heif-enc", "heif_preset": "medium", "heif_timeout_ms": 30000 }
 }

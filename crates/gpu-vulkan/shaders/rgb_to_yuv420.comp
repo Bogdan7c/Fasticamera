@@ -1,0 +1,93 @@
+#version 460
+// Готовый кадр записи на ПК: картинка кодера (RGB) → YUV 4:2:0 одним буфером без выравнивания строк — плоскость
+// яркости, за ней плоскость цвета с чередованием Cb, Cr (NV12 — байт на отсчёт, P010 — два байта, значение в старших
+// 10 битах). Диапазон ограниченный (телевизионный), матрицу задают push-константы (src/yuv_convert.rs).
+//
+// Одна нить шейдера пишет одно 32-битное слово результата: так любые чётные размеры кадра укладываются плотно, даже
+// когда строка не кратна четырём байтам, и не нужно расширение 8-битной записи.
+//
+// Положение отсчёта цвета — «left» (chroma_sample_loc_type 0, его подразумевает HEVC без особой метки): по
+// горизонтали отсчёт стоит на левом (чётном) пикселе пары, по вертикали — посередине между двумя строками. Отсюда
+// веса [1 2 1] по горизонтали вокруг чётного пикселя и [1 1] по вертикали.
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D source_picture;
+layout(set = 0, binding = 1, std430) writeonly buffer FrameBytes {
+    uint words[];
+} frame_bytes;
+
+layout(push_constant) uniform ConvertParameters {
+    vec4 luma;             // xyz — веса R, G, B в кодах; w — смещение
+    vec4 blue_difference;  // то же для Cb
+    vec4 red_difference;   // то же для Cr
+    uint width;
+    uint height;
+    uint bytes_per_sample; // 1 — NV12, 2 — P010
+    uint sample_count;     // всего отсчётов в кадре: яркость и цвет
+    uint words_per_row;    // ширина «строки» dispatch в словах (номер слова = y * words_per_row + x)
+} parameters;
+
+uint quantize(vec4 row, vec3 rgb) {
+    float code = dot(row.xyz, rgb) + row.w;
+    float maximum = parameters.bytes_per_sample == 1u ? 255.0 : 1023.0;
+    return uint(clamp(floor(code + 0.5), 0.0, maximum));
+}
+
+vec3 fetch(int x, int y) {
+    return texelFetch(source_picture, ivec2(x, y), 0).rgb;
+}
+
+// Цвет отсчёта (column, row) прореженной вдвое плоскости. Ширина чётная, поэтому правый сосед всегда внутри кадра;
+// у левого края повторяется крайний пиксель.
+vec3 chroma_site_rgb(uint column, uint row) {
+    int centre = int(column * 2u);
+    int left = max(centre - 1, 0);
+    int right = centre + 1;
+    int top = int(row * 2u);
+    int bottom = top + 1;
+    vec3 sum = fetch(left, top) + 2.0 * fetch(centre, top) + fetch(right, top)
+             + fetch(left, bottom) + 2.0 * fetch(centre, bottom) + fetch(right, bottom);
+    return sum / 8.0;
+}
+
+void main() {
+    uint word_index = gl_GlobalInvocationID.y * parameters.words_per_row + gl_GlobalInvocationID.x;
+    uint samples_per_word = 4u / parameters.bytes_per_sample;
+    uint first_sample = word_index * samples_per_word;
+    if (first_sample >= parameters.sample_count) {
+        return;
+    }
+    uint luma_count = parameters.width * parameters.height;
+    // Cb и Cr одного места лежат рядом: место читается один раз на пару.
+    uint cached_site = 0xffffffffu;
+    vec3 site_rgb = vec3(0.0);
+    uint word = 0u;
+    for (uint part = 0u; part < samples_per_word; ++part) {
+        uint sample_index = first_sample + part;
+        if (sample_index >= parameters.sample_count) {
+            break;
+        }
+        uint code;
+        if (sample_index < luma_count) {
+            code = quantize(parameters.luma,
+                            fetch(int(sample_index % parameters.width), int(sample_index / parameters.width)));
+        } else {
+            uint chroma_index = sample_index - luma_count;
+            uint site = chroma_index / 2u;
+            if (site != cached_site) {
+                uint sites_per_row = parameters.width / 2u;
+                site_rgb = chroma_site_rgb(site % sites_per_row, site / sites_per_row);
+                cached_site = site;
+            }
+            code = quantize((chroma_index & 1u) == 0u ? parameters.blue_difference : parameters.red_difference,
+                            site_rgb);
+        }
+        if (parameters.bytes_per_sample == 2u) {
+            code <<= 6; // P010: десять значащих бит стоят в старших разрядах слова.
+        }
+        word |= code << (part * 8u * parameters.bytes_per_sample);
+    }
+    frame_bytes.words[word_index] = word;
+}

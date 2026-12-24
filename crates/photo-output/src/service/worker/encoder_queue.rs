@@ -63,6 +63,8 @@ impl OpenEncoder {
 pub(super) enum EncoderSeat {
     /// Кодер не нужен (JPEG).
     NotNeeded,
+    /// HEIF сжимается из готовых пикселей после чтения картинки: поверхности и места под кодер нет.
+    FromPixels,
     /// Нужен, места ещё нет: снимок стоит в очереди [`EncoderQueue`].
     Waiting,
     /// Открыт.
@@ -72,6 +74,11 @@ pub(super) enum EncoderSeat {
 impl EncoderSeat {
     pub(super) fn is_waiting(&self) -> bool {
         matches!(self, Self::Waiting)
+    }
+
+    /// Ждёт ли снимок от рендера картинку в памяти (а не кадр в поверхности кодера).
+    pub(super) fn awaits_readback(&self) -> bool {
+        matches!(self, Self::NotNeeded | Self::FromPixels)
     }
 }
 

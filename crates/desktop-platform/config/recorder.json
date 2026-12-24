@@ -1,0 +1,14 @@
+{
+  "ffmpeg_program": "ffmpeg",
+  "video_encoder": { "kind": "vaapi", "device": "/dev/dri/renderD128" },
+  "encoder_async_depth": 2,
+  "frame_buffers": 12,
+  "buffer_wait_ms": 10000,
+  "packet_lead_frames": 8,
+  "audio_packet_lead_samples": 16384,
+  "aac_priming_samples": 1024,
+  "audio_gap_tolerance_ms": 10,
+  "packet_wait_ms": 20000,
+  "probe_frames": 3,
+  "pipe_bytes": 1048576
+}

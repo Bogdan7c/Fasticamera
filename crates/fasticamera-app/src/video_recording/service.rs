@@ -22,7 +22,7 @@ use shell_contract::saf_storage::SafStorageService;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::thermal::ThermalStatus;
 use shell_contract::time_source::SharedTimeSource;
-use shell_contract::video_recorder::VideoRecorderService;
+use shell_contract::video_recorder::{SystemMuxerAvailability, VideoRecorderService};
 use video_contract::{
     AudioDspSettings, AudioLevelSnapshot, AudioRecordingConfig, AudioRouteStatus, LowSpaceWarningThreshold,
     RecordingSpaceEstimate, RecordingState, ResolvedVideoProfile, SpaceStatus, StabilizationSettings,
@@ -353,6 +353,19 @@ impl ProductVideoRecorder {
     pub fn with_audio_capture(self, service: Arc<dyn AudioCaptureService>) -> Self {
         self.encoder_port.set_audio_capture(Some(service));
         self
+    }
+
+    /// Микрофон для стенда, который сам его не подключает: нужен только там, где системного муксера нет (настольная
+    /// сборка) и звук некому писать, кроме приложения. С системным муксером (телефон) ничего не меняет — звук пишет
+    /// платформа.
+    #[must_use]
+    pub fn with_audio_capture_without_system_muxer(self, service: Option<Arc<dyn AudioCaptureService>>) -> Self {
+        match service {
+            Some(service) if self.encoder_port.system_muxer() == SystemMuxerAvailability::Unavailable => {
+                self.with_audio_capture(service)
+            }
+            Some(_) | None => self,
+        }
     }
 
     #[must_use]

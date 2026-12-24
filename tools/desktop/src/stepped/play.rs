@@ -10,13 +10,15 @@ use std::time::{Duration, Instant};
 use desktop_platform::app::launch::BUILD_REVISION;
 use desktop_platform::stepping::{DriverError, StepOutcome, StepTotals};
 use desktop_platform::storage::{DataRoot, DesktopDirectories, StorageError};
-use fasticamera::scene_replay::RunMode;
+use fasticamera::scene_replay::{HumanAction, RunMode};
 use replay_camera::device::{PlanError, VirtualDevicePlan};
 use serde::Serialize;
 use serde_json::json;
 use shell_contract::answer_schedule::PhoneTempoReport;
 
 use super::args::{PlayArgs, RecordedActions, ReferenceFrames, VideoRecord};
+use super::export::request::ExportRequest;
+use super::export::{ExportError, ExportReport, FrameExport};
 use super::human::{HumanError, RepeatedAction, SceneHuman, recorded_actions};
 use super::preparation::{PreparationError, conclude, prepare};
 use super::reference_dump::{ReferenceDump, ReferenceDumpError, ReferenceDumpReport};
@@ -69,6 +71,15 @@ pub enum PlayError {
     /// Кадры на метках эталонов телефона не сняты.
     #[error("кадры эталонов: {0}")]
     ReferenceFrames(#[from] ReferenceDumpError),
+    /// Кадры не выгружены.
+    #[error(transparent)]
+    FrameExport(#[from] ExportError),
+    /// Просят выгрузить кадры записи, а запись в этом прогоне включить некому.
+    #[error(
+        "выгрузить нечего: запись видео в прогоне не включится (--record scene, а среди повторяемых действий нет \
+         «старт записи»)"
+    )]
+    NothingRecords,
 }
 
 /// Итог прогона.
@@ -90,6 +101,17 @@ pub struct PlaySummary {
     pub reference_frames: Option<ReferenceDumpReport>,
     /// Что сделал темп «как на телефоне»; `null` — прогон шёл «ровно».
     pub phone_tempo: Option<PhoneTempoReport>,
+    /// Выгрузка кадров без потерь; `null` — не просили.
+    pub frame_export: Option<ExportReport>,
+}
+
+/// Кто будет нажимать в прогоне.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunLead {
+    /// Только записанные действия сцены.
+    Script,
+    /// Ещё и агент: он может включить запись сам.
+    Agent,
 }
 
 /// Счётчики водителя в итоге.
@@ -146,6 +168,7 @@ pub struct PreparedRun {
     material: Duration,
     mode: RunMode,
     reference_dump: Option<ReferenceDump>,
+    frame_export: Option<FrameExport>,
 }
 
 impl PreparedRun {
@@ -153,22 +176,42 @@ impl PreparedRun {
     ///
     /// # Errors
     /// [`PlayError`].
-    pub fn prepare(args: &PlayArgs) -> Result<Self, PlayError> {
+    pub fn prepare(args: &PlayArgs, lead: RunLead) -> Result<Self, PlayError> {
         let started = Instant::now();
         let config = ToolConfig::load(&args.tool_config_path)?;
         let plan = resolve_plan(args, &config)?;
         let run_dir = run_dir(args)?;
         // Нечитаемая сцена видна сразу, а не после сборки приложения.
         let actions = recorded_actions(&plan.scene, &args.actions, args.record)?;
+        let frame_export = match &args.export {
+            ExportRequest::Off => None,
+            ExportRequest::Frames { picks, format } => {
+                let records = args.record == VideoRecord::WholeRun
+                    || lead == RunLead::Agent
+                    || actions.iter().any(|action| action.action == HumanAction::RecordStart);
+                if !records {
+                    return Err(PlayError::NothingRecords);
+                }
+                Some(FrameExport::open(
+                    picks,
+                    *format,
+                    &plan.scene,
+                    &run_dir,
+                    config.frame_export,
+                )?)
+            }
+        };
         let mut session = StepSession::start(&SessionSettings {
             plan: &plan,
             segment: args.segment,
             run_dir: &run_dir,
             config_path: &args.config_path,
             screen_profile_path: &args.screen_profile_path,
+            recorder_config_path: &args.recorder_config_path,
             stepping: config.stepping,
             read_delay: args.read_delay,
             tempo: args.tempo,
+            export: frame_export.as_ref(),
         })?;
         let mut run_fingerprint = fingerprint(args, &plan, &config);
         // Цвет экрана входит в отпечаток, только когда задан сценой: у сцен без записи отпечаток прежний.
@@ -184,10 +227,16 @@ impl PreparedRun {
             &run_dir,
             config.stepping.longest_preparation(),
         )?;
-        session.driver.let_act(Arc::clone(&human) as _);
+        session.driver.let_act(match &frame_export {
+            Some(export) => export.watch(Arc::clone(&human) as _),
+            None => Arc::clone(&human) as _,
+        });
         session.driver.restart_totals();
         session.driver.set_pace(args.pace);
         session.sums.begin();
+        if let Some(export) = &frame_export {
+            export.begin();
+        }
         // До первого кадра материала: иначе эталон на нём уже прошёл бы мимо.
         let reference_dump = match args.reference_frames {
             ReferenceFrames::Off => None,
@@ -208,6 +257,7 @@ impl PreparedRun {
             material: Duration::ZERO,
             mode: args.mode,
             reference_dump,
+            frame_export,
         })
     }
 
@@ -243,6 +293,12 @@ impl PreparedRun {
         let pictures = self.session.sums.finish().map_err(PlayError::Sums)?;
         let phone_tempo = phone_tempo_report(&self.session, self.mode);
         let stop_problems = self.session.stop()?;
+        // Только после остановки: журнал подачи и журнал приложения дописаны.
+        let frame_export = self
+            .frame_export
+            .take()
+            .map(|export| export.finish(&self.run_dir))
+            .transpose()?;
         #[expect(
             clippy::cast_precision_loss,
             reason = "кадров в сцене тысячи: точность f64 с запасом"
@@ -260,6 +316,7 @@ impl PreparedRun {
             stop_problems,
             reference_frames,
             phone_tempo,
+            frame_export,
             run_dir: self.run_dir,
         };
         write_json(&summary.run_dir.join(SUMMARY_FILE_NAME), &summary)?;
@@ -272,7 +329,7 @@ impl PreparedRun {
 /// # Errors
 /// [`PlayError`].
 pub fn play(args: &PlayArgs) -> Result<PlaySummary, PlayError> {
-    let mut run = PreparedRun::prepare(args)?;
+    let mut run = PreparedRun::prepare(args, RunLead::Script)?;
     run.play_until(|_, _| false)?;
     run.finish()
 }

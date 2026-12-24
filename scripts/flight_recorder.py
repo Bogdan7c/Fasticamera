@@ -17,6 +17,8 @@
     flight_recorder.py exposure <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
     flight_recorder.py white <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
     flight_recorder.py focus <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
+    flight_recorder.py table <журнал | папка прогона> [--frames A..B | --seq A..B | --time ОТ..ДО] [--columns СПИСОК] [--limit N] [--csv ФАЙЛ] [--json ФАЙЛ]
+    flight_recorder.py table --list-columns
     flight_recorder.py inputs <журнал> [--scene КАТАЛОГ_СЦЕНЫ] [--kind ВИД] [--limit N] [--json]
     flight_recorder.py stab-export <журнал> (--from СЕК --to СЕК | --seq-from N --seq-to N) --out ВЫРЕЗКА.jsonl [--json]
     flight_recorder.py stab-replay <журнал> [--instance N] [--json] [--tolerances ...] [--spec-override F] [--frames-out F] [--warm-up-ms N] [--no-memory-restore]
@@ -64,6 +66,9 @@ reconcile}`` (разделы ``at``/``summary`` и сверка с раздел�
 ``frame_discarded`` — сознательные выбросы видеопути: сводка, справка в ``anomalies``, строка в ``lost``; причиной пропуска в сцене
 не служат), ``flight_recorder_stab_key`` (ключ потока стабилизатора ``stab_input.stream``: смены и лишние смены, источник геометрии
 ``geometry.source``), ``flight_recorder_stop_tail`` (``stop_tail_timeout``: сколько миллисекунд не хватило файлу до границы стопа).
+
+Таблица по кадрам (sim-12): команда ``table`` — ``flight_recorder_table`` (строки, судьба кадра, отрезок, итоги),
+``..._table_columns`` (описание колонок данными), ``..._table_source`` (журнал или папка прогона симулятора), ``..._table_render``.
 
 Раздача сцен по Wi-Fi (sim-05): ``flight_recorder_lan_share`` (события ``lan_share``: фаза ``off`` / ``serving`` / ``waiting_for_recording``,
 открытые соединения и отданные байты; раздел ``lan_share`` в ``summary`` — время по фазам, последние и максимальные значения; справка в
@@ -119,6 +124,10 @@ from flight_recorder_stab_render import render_stab_text
 from flight_recorder_stab_replay import CommandRunner, add_replay_arguments, run_command_subprocess, run_stab_replay
 from flight_recorder_stab_report import PER_FRAME, PER_SECOND, build_stab_report
 from flight_recorder_summary import build_summary, render_summary_text
+from flight_recorder_table import RangeSelection, TableProblem, build_table
+from flight_recorder_table_columns import UnknownColumn, list_columns_text, select_columns
+from flight_recorder_table_render import render_table_text, write_csv, write_json
+from flight_recorder_table_source import read_table_input
 from flight_recorder_time import TimeSelection, build_time_report, render_time_text
 from flight_recorder_timeline import Timeline
 from flight_recorder_video import VideoToolError, probe_video_packets
@@ -137,6 +146,7 @@ from flight_recorder_zones_cmd import (
 
 DEFAULT_ANOMALY_LIMIT = 40
 DEFAULT_WINDOW_MS = 100.0
+DEFAULT_TABLE_ROWS = 30  # сколько строк таблицы кадров печатается на экран
 
 
 class UsageError(Exception):
@@ -248,6 +258,19 @@ def build_parser() -> argparse.ArgumentParser:
         _add_segment_arguments(layer_parser)
         layer_parser.add_argument("--per", choices=(EXPOSURE_PER_SECOND, EXPOSURE_PER_FRAME), default=EXPOSURE_PER_SECOND, help="строка отчёта: секунда файла (умолчание) или кадр")
         layer_parser.add_argument("--json", action="store_true")
+
+    table = sub.add_parser("table", help="таблица по кадрам: судьба, экспозиция, белое, фокус, шумодав, стабилизатор, времена; итоги по отрезку")
+    table.add_argument("journal", type=Path, nargs="?", help="журнал *.jsonl или папка прогона симулятора")
+    table_range = table.add_mutually_exclusive_group()
+    table_range.add_argument("--frames", default=None, help="номера кадров материала A..B (как у play; только папка прогона)")
+    table_range.add_argument("--seq", default=None, help="номера кадров камеры A..B")
+    table_range.add_argument("--time", default=None, help="секунды от первого кадра таблицы ОТ..ДО")
+    table.add_argument("--columns", default=None, help="имена колонок или групп через запятую (иначе обзор)")
+    table.add_argument("--list-columns", action="store_true", help="описание всех колонок")
+    table.add_argument("--limit", type=int, default=DEFAULT_TABLE_ROWS, help="строк на экран (0 = все); файлы получают все")
+    table.add_argument("--csv", type=Path, default=None, help="записать строки таблицы в CSV")
+    table.add_argument("--json", type=Path, default=None, help="записать отчёт (строки и итоги) в JSON-файл")
+    table.add_argument("--thresholds", type=Path, default=None)
 
     inputs = sub.add_parser("inputs", help="входы журнала (схема 3) по возрастанию n: вид, кадр, причина, содержимое; с --scene — кадр в сцене и разгон")
     inputs.add_argument("journal", type=Path)
@@ -488,6 +511,48 @@ def run_stab_export(args: argparse.Namespace, out: TextIO) -> int:
     return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
 
 
+def _range_of(flag: str, text: str | None, number: type) -> tuple | None:
+    """``A..B`` двумя числами ``number`` с ``A <= B``; флаг не задан — ``None``."""
+    if text is None:
+        return None
+    first, separator, last = text.partition("..")
+    try:
+        bounds = (number(first), number(last)) if separator else None
+    except ValueError:
+        bounds = None
+    if bounds is None or not bounds[0] <= bounds[1]:
+        raise UsageError(f"{flag}: нужно ОТ..ДО с ОТ не больше ДО, а получено «{text}»")
+    return bounds
+
+
+def run_table(args: argparse.Namespace, out: TextIO) -> int:
+    if args.list_columns:
+        out.write(list_columns_text() + "\n")
+        return config.EXIT_OK
+    if args.journal is None:
+        raise UsageError("нужен журнал или папка прогона (или --list-columns)")
+    if args.limit < 0:
+        raise UsageError("--limit не может быть отрицательным")
+    selection = RangeSelection(
+        _range_of("--frames", args.frames, int), _range_of("--seq", args.seq, int), _range_of("--time", args.time, float)
+    )
+    try:
+        columns = select_columns(args.columns)
+    except UnknownColumn as error:
+        raise UsageError(str(error)) from error
+    thresholds = config.load_thresholds(args.thresholds)
+    report = build_table(read_table_input(args.journal), thresholds, selection, columns)
+    for path, write in ((args.csv, write_csv), (args.json, write_json)):
+        if path is None:
+            continue
+        try:
+            write(report, path.expanduser())
+        except OSError as error:
+            raise TableProblem(f"{path} не записывается: {error}") from error
+    out.write(render_table_text(report, args.limit) + "\n")
+    return config.EXIT_OK
+
+
 def run_inputs(args: argparse.Namespace, out: TextIO) -> int:
     journal = _load_journal(args.journal)
     scene_directory = None if args.scene is None else args.scene.expanduser()
@@ -538,6 +603,7 @@ def main(
             "white": run_white,
             "focus": run_focus,
             "inputs": run_inputs,
+            "table": run_table,
             "stab-export": run_stab_export,
         }
         return handlers[args.command](args, out)
@@ -550,6 +616,9 @@ def main(
     except (JournalUnreadable, SceneReconcileError, InputKindsError, VideoToolError, config.ThresholdsError, ThermalLogError, VideoBudgetReportError) as error:
         print(f"ошибка: {error}", file=err)
         return config.EXIT_UNREADABLE
+    except TableProblem as error:  # пустой отрезок или выбор, которого этот вход не поддерживает
+        print(f"проблема: {error}", file=err)
+        return config.EXIT_PROBLEMS
     except ZonesProblem as error:  # нет кадра, стадии или поля, либо выбор неоднозначен
         print(f"проблема: {error}", file=err)
         return config.EXIT_PROBLEMS

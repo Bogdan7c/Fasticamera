@@ -1,9 +1,10 @@
 //! Запись при экране в окне Wayland — ТОЛЬКО во вложенном композиторе (E153). Поверхность кодера не экран: окна у
-//! неё нет ни в одном режиме, и приёмник записи без кодека (`sim-08`) обязан подключаться к рендеру, который рисует
-//! экран в окно.
+//! неё нет ни в одном режиме, и кодер записи ПК (`sim-12`) обязан подключаться к рендеру, который рисует экран в
+//! окно.
 //!
-//! Проверяется результат рендера: кодер подключён и активен, затем отключён, приёмник закрыл запись штатно. Приём
-//! кадров от режима экрана не зависит и проверен без окна (`desktop-platform/tests/recorder_app.rs`).
+//! Проверяется результат рендера: кодер подключён и активен, затем отключён. Камеры здесь нет, кадров в записи нет,
+//! поэтому запись отменяется и не оставляет файла. Приём кадров и сам файл от режима экрана не зависят и проверены
+//! без окна (`desktop-platform/tests/recorder_app.rs`).
 //!
 //! winit берёт композитор из переменных окружения процесса, поэтому окно создаёт дочерний процесс этой же
 //! проверки с `WAYLAND_DISPLAY` вложенного KWin.
@@ -25,9 +26,10 @@ use std::time::{Duration, Instant};
 
 use desktop_platform::app::camera::absent_camera_importer_factory;
 use desktop_platform::event_link::EventLink;
+use desktop_platform::recorder::{DesktopRecorderConfig, DesktopVideoRecorder, RecorderDirectories, RecordingState};
 use desktop_platform::run_journal::RunJournal;
 use desktop_platform::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
-use desktop_platform::stubs::video_recorder::{DesktopVideoRecorder, RecordingState};
+use fasticamera_desktop::cli::RepoDefaults;
 use fasticamera_desktop::test_dirs::ScratchDir;
 use fasticamera_desktop::window::WaylandSurfaceWindow;
 use gpu_vulkan::validation::ValidationMode;
@@ -131,8 +133,10 @@ fn arm_spec() -> VideoArmSpec {
 
 fn recorder_spec() -> VideoRecorderSpec {
     VideoRecorderSpec {
-        target: VideoOutputTarget::FilePath {
-            path: "unused.mp4".to_owned(),
+        target: VideoOutputTarget::MediaStore {
+            display_name: "window.mov".to_owned(),
+            relative_path: "DCIM/Camera".to_owned(),
+            mime_type: "video/quicktime".to_owned(),
         },
         width: FILE_EXTENT.width,
         height: FILE_EXTENT.height,
@@ -142,7 +146,11 @@ fn recorder_spec() -> VideoRecorderSpec {
         orientation_hint_degrees: 0,
         codec: VideoCodecKind::Hevc,
         color: VideoRecorderColor::default(),
-        audio: VideoAudioTrackSpec::Disabled,
+        audio: VideoAudioTrackSpec::ExternalMovLpcm {
+            sample_rate_hz: 48_000,
+            channel_count: 2,
+            bits_per_sample: 24,
+        },
         packet_journal: Default::default(),
         packet_journal_backend: Default::default(),
     }
@@ -154,7 +162,16 @@ fn record_in_window() {
     let journal = RunJournal::open(data.path(), SystemTimeSource::shared()).expect("журнал");
     let (sender, _events) = shell_event_channel(ShellQueueConfig::default()).expect("очередь");
     let refusals = CommandRefusals::new(journal, EventLink::new(sender), PlatformFailureCounter::new());
-    let recorder = DesktopVideoRecorder::new(refusals);
+    let encoder_config = DesktopRecorderConfig::load(&RepoDefaults::from_build_location().recorder_config_path)
+        .expect("настройки кодера из репозитория");
+    let recorder = DesktopVideoRecorder::new(
+        refusals,
+        encoder_config,
+        RecorderDirectories {
+            media: data.path().join("video"),
+            private: data.path().to_owned(),
+        },
+    );
 
     let mut event_loop = EventLoop::builder()
         .with_any_thread(true)
@@ -234,11 +251,17 @@ fn record_in_window() {
         "после отключения кодера цепочка снова только взведена"
     );
 
-    let stats = session.finish(STEP_DEADLINE).expect("остановка записи");
-    assert!(stats.reached_eos);
+    session.abort();
     let reports = recorder.recording_log().reports();
     assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].state, RecordingState::Finished);
+    assert_eq!(reports[0].state, RecordingState::Aborted);
+    assert!(
+        std::fs::read_dir(data.path().join("video/DCIM/Camera"))
+            .expect("папка роликов")
+            .next()
+            .is_none(),
+        "от отменённой записи остался файл"
+    );
     backend.detach().expect("экран отсоединён");
     println!("{CHILD_DONE_MARK}");
 }

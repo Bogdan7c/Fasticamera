@@ -242,6 +242,13 @@ patterns = [
 ]
 
 [[entry]]
+name = "desktop_ready_frame"
+status = "excluded"
+class = "compositor"
+reason = "только ПК: перевод готового кадра кодера из RGB в YUV для процесса ffmpeg (на телефоне это делает системный кодер); решений по кадру не принимает"
+patterns = ["crates/gpu-vulkan/shaders/rgb_to_yuv420.comp"]
+
+[[entry]]
 name = "diagnostics"
 status = "excluded"
 class = "diagnostics"

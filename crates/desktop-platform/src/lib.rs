@@ -8,6 +8,7 @@
 //!
 //! * [`run_journal`] — журнал прогона: каждое обращение к заглушке пишется строкой JSON;
 //! * [`stubs`] — честные заглушки служб Android под трейтами `shell-contract`;
+//! * [`recorder`] — запись видео настоящим аппаратным кодером (`ffmpeg`);
 //! * [`storage`] — папки настольной сборки и папка прогона;
 //! * [`screen_profile`] — профиль экрана телефона (файл `device-profiles/…/screen.json`);
 //! * [`window_fit`] — вписывание окна в монитор, шаги масштаба, перевод курсора в пиксели экрана телефона;
@@ -26,8 +27,10 @@
 pub mod agent;
 pub mod app;
 pub mod clock;
+mod draft_file;
 pub mod event_link;
 pub mod input;
+pub mod recorder;
 pub mod run_journal;
 pub mod screen_profile;
 pub mod stepping;

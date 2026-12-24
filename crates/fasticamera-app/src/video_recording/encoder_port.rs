@@ -13,20 +13,22 @@ use shell_contract::haptics::{HapticRecordingMode, HapticsService};
 use shell_contract::saf_storage::{SafDirectoryProbe, SafStorageService, SafVolumeExpectation};
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_recorder::{
-    ForegroundMicUsage, PacketJournaling, RecordingOutput, VideoAudioTrackSpec, VideoCodecKind, VideoOutputTarget,
-    VideoPauseUpdate, VideoRecorderColor, VideoRecorderFailure, VideoRecorderRuntimeState, VideoRecorderService,
-    VideoRecorderSession, VideoRecorderSpec,
+    ForegroundMicUsage, PacketJournaling, RecordingOutput, SystemMuxerAvailability, VideoAudioTrackSpec,
+    VideoCodecKind, VideoOutputTarget, VideoPauseUpdate, VideoRecorderColor, VideoRecorderFailure,
+    VideoRecorderRuntimeState, VideoRecorderService, VideoRecorderSession, VideoRecorderSpec,
 };
 use video_contract::{
-    AudioChannelLayout, AudioDspSettings, AudioFormat, AudioLevelSnapshot, AudioPipelineMode, AudioRouteStatus,
-    ContainerFormat, PcmBitDepth, StorageDestination, VideoCodec, VideoColorProfile,
+    AudioChannelLayout, AudioDspSettings, AudioFormat, AudioLevelSnapshot, AudioRouteStatus, ContainerFormat,
+    Mp4MuxerBackend, PcmBitDepth, StorageDestination, VideoCodec, VideoColorProfile,
 };
 use video_output::{
     ActiveVideoEncoder, AudioGuardMode, EncoderHealth, EncoderPauseState, LifecycleGuardPort, StoragePortError,
     StoragePreflightReport, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
 
-use super::audio_pipeline::{AudioLiveControl, AudioPipelineHandle, AudioPipelineSummary, AudioProcessedSink};
+use super::audio_pipeline::{
+    AudioClockOffsets, AudioLiveControl, AudioPipelineHandle, AudioPipelineSummary, AudioProcessedSink,
+};
 use super::mov_session::{MovActiveEncoder, MovSessionParams, RustMuxAudioKind};
 use super::muxer_choice::FileMuxer;
 use crate::flight_recorder::RecordingJournal;
@@ -78,7 +80,7 @@ pub struct ShellVideoEncoderPort {
     saf_storage: Arc<Mutex<Option<Arc<dyn SafStorageService>>>>,
     audio_capture: Arc<Mutex<Option<Arc<dyn AudioCaptureService>>>>,
     override_target: Arc<Mutex<Option<VideoOutputTarget>>>,
-    audio_clock_offset_ns: Arc<Mutex<(i64, i64)>>,
+    audio_clock_offsets: Arc<Mutex<AudioClockOffsets>>,
     active_route_status: Arc<Mutex<Option<AudioRouteStatus>>>,
     active_live_control: Arc<Mutex<Option<AudioLiveControl>>>,
     last_audio_summary: Arc<Mutex<Option<AudioPipelineSummary>>>,
@@ -93,10 +95,10 @@ impl ShellVideoEncoderPort {
             saf_storage: Arc::new(Mutex::new(None)),
             audio_capture: Arc::new(Mutex::new(None)),
             override_target: Arc::new(Mutex::new(None)),
-            audio_clock_offset_ns: Arc::new(Mutex::new((
-                DEFAULT_OWN_DSP_CLOCK_OFFSET_NS,
-                DEFAULT_VENDOR_CLOCK_OFFSET_NS,
-            ))),
+            audio_clock_offsets: Arc::new(Mutex::new(AudioClockOffsets {
+                own_dsp_ns: DEFAULT_OWN_DSP_CLOCK_OFFSET_NS,
+                vendor_ns: DEFAULT_VENDOR_CLOCK_OFFSET_NS,
+            })),
             active_route_status: Arc::new(Mutex::new(None)),
             active_live_control: Arc::new(Mutex::new(None)),
             last_audio_summary: Arc::new(Mutex::new(None)),
@@ -107,6 +109,22 @@ impl ShellVideoEncoderPort {
     /// Подключает журнал записи («чёрный ящик»). По умолчанию журнала нет.
     pub fn set_journal(&self, journal: RecordingJournal) {
         *self.journal.lock().unwrap_or_else(PoisonError::into_inner) = journal;
+    }
+
+    /// Есть ли у платформы системный муксер.
+    pub(super) fn system_muxer(&self) -> SystemMuxerAvailability {
+        self.service.system_muxer()
+    }
+
+    /// Какой муксер напишет файл. Одно решение для открытия кодера и для заголовка журнала «чёрный ящик»: есть ли
+    /// системный муксер, знает только служба записи платформы.
+    pub(super) fn file_muxer(
+        &self,
+        container: ContainerFormat,
+        audio_format: AudioFormat,
+        mp4_muxer: Mp4MuxerBackend,
+    ) -> FileMuxer {
+        FileMuxer::choose(container, audio_format, mp4_muxer, self.system_muxer())
     }
 
     /// Что писать в журнал о пакетах в записи, которая открывается СЕЙЧАС (E25). Платформа получает решение готовым.
@@ -127,10 +145,10 @@ impl ShellVideoEncoderPort {
 
     /// Настраивает калибровочный сдвиг часов для `(OwnDsp, Vendor)` в нс.
     pub fn set_audio_clock_offsets_ns(&self, own_dsp_offset_ns: i64, vendor_offset_ns: i64) {
-        *self
-            .audio_clock_offset_ns
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = (own_dsp_offset_ns, vendor_offset_ns);
+        *self.audio_clock_offsets.lock().unwrap_or_else(PoisonError::into_inner) = AudioClockOffsets {
+            own_dsp_ns: own_dsp_offset_ns,
+            vendor_ns: vendor_offset_ns,
+        };
     }
 
     /// Переопределяет цель файла для следующей записи (например, прямой `.mp4`/`.mov` в сценарии).
@@ -206,15 +224,8 @@ impl ShellVideoEncoderPort {
         overridden.unwrap_or_else(|| Self::default_target_for(destination, container))
     }
 
-    fn clock_offset_for(&self, pipeline: AudioPipelineMode) -> i64 {
-        let (own_ns, vendor_ns) = *self
-            .audio_clock_offset_ns
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match pipeline {
-            AudioPipelineMode::OwnDsp => own_ns,
-            AudioPipelineMode::Vendor => vendor_ns,
-        }
+    fn clock_offsets(&self) -> AudioClockOffsets {
+        *self.audio_clock_offsets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -336,8 +347,8 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
             AudioChannelLayout::Mono => 1_u16,
             AudioChannelLayout::Stereo => 2_u16,
         };
-        // То же решение берёт заголовок журнала «чёрный ящик» (`FileMuxer::choose`): порт и журнал не расходятся.
-        let file_muxer = FileMuxer::choose(request.container, request.audio.format, request.mp4_muxer);
+        // То же решение берёт заголовок журнала «чёрный ящик»: порт и журнал не расходятся.
+        let file_muxer = self.file_muxer(request.container, request.audio.format, request.mp4_muxer);
         let is_mov = file_muxer == FileMuxer::RustMov;
         let use_rust_mp4 = file_muxer == FileMuxer::RustMp4;
         let use_rust_muxer = file_muxer.is_rust();
@@ -422,7 +433,7 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
             } else {
                 RustMuxAudioKind::Mp4AacLc {
                     bitrate_bps: aac_bitrate_bps,
-                    priming_samples: 1600,
+                    priming_samples: session.aac_priming_samples(),
                 }
             };
 
@@ -433,7 +444,7 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
                         reason: "для Rust-муксера требуется AudioCaptureService".to_owned(),
                     });
                 };
-                let offset_ns = self.clock_offset_for(request.audio.pipeline);
+                let clock_offsets = self.clock_offsets();
                 let (out_fmt, sink, rx_opt) = if is_mov {
                     let (tx, rx) = mpsc::sync_channel(128);
                     let fmt = match bit_depth {
@@ -454,7 +465,7 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
                     capture,
                     request.audio,
                     out_fmt,
-                    offset_ns,
+                    clock_offsets,
                     AUDIO_START_MUTE_MS,
                     sink,
                 ) {
@@ -517,12 +528,12 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
                     reason: "видеосессия не поддерживает внешний AAC PCM-поток".to_owned(),
                 });
             };
-            let offset_ns = self.clock_offset_for(request.audio.pipeline);
+            let clock_offsets = self.clock_offsets();
             let handle = match AudioPipelineHandle::start(
                 capture,
                 request.audio,
                 PcmSampleFormat::I16Le,
-                offset_ns,
+                clock_offsets,
                 AUDIO_START_MUTE_MS,
                 AudioProcessedSink::AacPcmQueue(pcm_queue),
             ) {
@@ -638,8 +649,8 @@ impl ActiveVideoEncoder for ShellActiveEncoder {
             file_size_bytes: stats.file_size_bytes,
             encoded_video_frames: stats.encoded_video_frames,
             encoded_audio_frames: stats.encoded_audio_frames,
-            // Пустой файл — обрыв записи. Платформа без файла по своему устройству (приёмник без кодека на ПК)
-            // называет это сама, и пустота не выдаётся за сбой.
+            // Пустой файл — обрыв записи. Платформа без файла по своему устройству называет это сама, и пустота не
+            // выдаётся за сбой.
             container_finalized: stats.reached_eos && (stats.file_size_bytes > 0 || output == RecordingOutput::NoFile),
             video_pts_forced_steps: 0,
         })

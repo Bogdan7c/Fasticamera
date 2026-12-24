@@ -155,6 +155,7 @@ pub fn start_headless_configured(
             config_path,
             screen_profile_path: defaults.screen_profile_path,
             tool_config_path: defaults.tool_config_path,
+            recorder_config_path: defaults.recorder_config_path,
             simulator,
         },
         surface: desktop_platform::app::display::DesktopSurfaceKind::Headless,
@@ -316,4 +317,22 @@ pub fn max_channel_difference(left: &DecodedPng, right: &DecodedPng) -> u8 {
         .map(|(a, b)| a.abs_diff(*b))
         .max()
         .unwrap_or(0)
+}
+
+/// Снимок `.heic`, переведённый в JPEG чужим декодером (`heif-dec`), — тем же, которым файл откроет владелец. Поворот из
+/// файла декодер применяет сам. `None` — файл ещё не дописан.
+pub fn heic_as_jpeg(heic: &Path) -> Option<Vec<u8>> {
+    let jpeg = heic.with_extension("decoded.jpeg");
+    let decoded = std::process::Command::new("heif-dec")
+        .args(["--quality", "95"])
+        .arg(heic)
+        .arg(&jpeg)
+        .output()
+        .expect("heif-dec запускается (пакет libheif)");
+    if !decoded.status.success() {
+        return None;
+    }
+    let bytes = std::fs::read(&jpeg).ok();
+    std::fs::remove_file(&jpeg).expect("временный JPEG убран");
+    bytes
 }

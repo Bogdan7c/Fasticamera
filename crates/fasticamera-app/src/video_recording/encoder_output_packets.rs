@@ -24,7 +24,9 @@
 //! Зовётся с потока слива Kotlin ~60 раз в секунду, ВНЕ любых замков: без аллокаций и паник. Слой выключен — разбор
 //! не выполняется вовсе (Kotlin при этом и не зовёт: уровень `Packets` не мерит времена).
 
-use frame_journal::record::{EncoderOutputRecord, EncoderWriteMode, MuxerBackend, SpeedEncoderRecord};
+use frame_journal::record::{
+    EncoderDrainTimings, EncoderOutputRecord, EncoderWriteMode, MuxerBackend, SpeedEncoderRecord,
+};
 use frame_journal::{JournalLayer, JournalSink};
 use shell_contract::video_recorder::PacketJournalBackend;
 
@@ -81,8 +83,10 @@ impl EncoderOutputWire {
             raw_pts_us: self.raw_pts_us,
             dequeued_ns: self.dequeued_ns,
             dequeue_wait_ns: optional_ns("dequeue_wait_ns", self.dequeue_wait_ns)?,
-            busy_ns: required_ns("busy_ns", self.busy_ns)?,
-            release_ns: required_ns("release_ns", self.release_ns)?,
+            drain: Some(EncoderDrainTimings {
+                busy_ns: required_ns("busy_ns", self.busy_ns)?,
+                release_ns: required_ns("release_ns", self.release_ns)?,
+            }),
             handoff_wait_ns,
             queue_depth,
         })

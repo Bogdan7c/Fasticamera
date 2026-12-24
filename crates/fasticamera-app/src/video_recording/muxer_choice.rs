@@ -5,6 +5,7 @@
 //! могут разойтись.
 
 use frame_journal::record::MuxerBackend;
+use shell_contract::video_recorder::SystemMuxerAvailability;
 use video_contract::{AudioFormat, ContainerFormat, Mp4MuxerBackend};
 
 /// Муксер файла записи.
@@ -19,13 +20,21 @@ pub enum FileMuxer {
 }
 
 impl FileMuxer {
-    /// Решение по контейнеру профиля, формату звука и выбранному бэкенду `.mp4`. Несжатый звук всегда даёт `.mov`
-    /// на Rust-муксере, даже если контейнер профиля `.mp4`.
-    pub fn choose(container: ContainerFormat, audio_format: AudioFormat, mp4_muxer: Mp4MuxerBackend) -> Self {
+    /// Решение по контейнеру профиля, формату звука, выбранному бэкенду `.mp4` и тому, есть ли системный муксер.
+    /// Несжатый звук всегда даёт `.mov` на Rust-муксере, даже если контейнер профиля `.mp4`. Без системного муксера
+    /// (настольная сборка) `.mp4` всегда собирает Rust-муксер.
+    pub fn choose(
+        container: ContainerFormat,
+        audio_format: AudioFormat,
+        mp4_muxer: Mp4MuxerBackend,
+        system_muxer: SystemMuxerAvailability,
+    ) -> Self {
         let is_mov = matches!(container, ContainerFormat::Mov) || matches!(audio_format, AudioFormat::WavLpcm { .. });
         if is_mov {
             Self::RustMov
-        } else if matches!(mp4_muxer, Mp4MuxerBackend::RustIsomMuxer) {
+        } else if matches!(mp4_muxer, Mp4MuxerBackend::RustIsomMuxer)
+            || system_muxer == SystemMuxerAvailability::Unavailable
+        {
             Self::RustMp4
         } else {
             Self::SystemMp4

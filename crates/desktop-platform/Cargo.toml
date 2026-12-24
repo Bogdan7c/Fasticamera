@@ -29,15 +29,21 @@ app-config.workspace = true
 settings-contract.workspace = true
 camera-contract.workspace = true
 look-contract.workspace = true
-# Приёмник записи (sim-08): шкала времени файла — по правилу продукта, свободное место диска — готовым портом.
+# Запись видео (sim-08, sim-12): шкала времени файла — по правилу продукта, свободное место диска — готовым портом.
 video-output.workspace = true
 raw-series-recorder.workspace = true
 # Сжатие JPEG снимка вместо `Bitmap.compress` телефона (sim-08): чистый Rust без зависимостей, без C.
 jpeg-encoder = "0.7.1"
+# Вход программы `heif-enc` (снимок HEIC на ПК, sim-12): PNG без потерь с профилем sRGB и блоком Exif.
+png = "0.18.1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# Записи `encoder_output` «чёрного ящика»: на телефоне их отдаёт Kotlin, на ПК — сессия записи (sim-12).
+frame-journal.workspace = true
+# Размер трубы в `ffmpeg` (`F_SETPIPE_SZ`) без своего `unsafe` (sim-12).
+rustix = { version = "1.1.6", default-features = false, features = ["pipe", "std"] }
 
 [dev-dependencies]
 # Тесты приёмника записи идут через настоящий порт записи продукта: его трейт и типы запроса.
@@ -46,7 +52,6 @@ video-contract.workspace = true
 # `fasticamera-app` (камера движка, кадры GPU, службы оболочки).
 # Подставная камера движка и часы `CLOCK_BOOTTIME` (ими же живут тесты живого источника).
 camera-core = { workspace = true, features = ["fake-backend"] }
-frame-journal.workspace = true
 shell-contract = { workspace = true, features = ["fake-power-source", "fake-scene-sensors", "fake-time"] }
 gpu-vulkan = { workspace = true, features = ["test-support"] }
 isp-vulkan.workspace = true

@@ -19,6 +19,9 @@ const LOG_TARGET: &str = "fasticamera::render::frame_sums";
 pub trait FrameSumSink: Send + Sync + fmt::Debug {
     /// Кадр отдан кодеру видео.
     fn video(&self, frame: &VideoFrameSum);
+    /// Картинка того же кадра целиком, без потерь (зовётся сразу после [`Self::video`]; выгрузка кадров, `sim-12`).
+    /// Это картинка кодера до перевода в YUV. Умолчание — картинка не нужна.
+    fn video_picture(&self, _frame: &VideoFrameSum, _picture: ReadyPicture) {}
     /// Кадр экрана отправлен на показ.
     fn screen(&self, frame: &ScreenFrameSum);
 }
@@ -75,6 +78,43 @@ pub struct VideoFrameSum {
     pub pts_ns: i64,
     /// Сумма картинки кодера.
     pub picture: PictureSum,
+}
+
+/// Картинка кадра в памяти процессора: ровно те байты, по которым посчитана сумма.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReadyPicture {
+    /// Ширина в пикселях.
+    pub width: u32,
+    /// Высота в пикселях.
+    pub height: u32,
+    /// В каком формате лежат байты.
+    pub format: SumPixelFormat,
+    /// `width * height * 4` байт построчно, без выравнивания строк.
+    pub bytes: Vec<u8>,
+}
+
+impl ReadyPicture {
+    pub(super) fn from_copy(image: ImageBytes) -> Self {
+        Self {
+            width: image.extent.width,
+            height: image.extent.height,
+            format: SumPixelFormat::of(image.format),
+            bytes: image.bytes,
+        }
+    }
+}
+
+impl fmt::Debug for ReadyPicture {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Пиксели в отладочный вывод не идут: это мегабайты.
+        formatter
+            .debug_struct("ReadyPicture")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("format", &self.format)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
 }
 
 /// Сумма кадра экрана.

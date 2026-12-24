@@ -21,7 +21,7 @@ use support::scene_app::{
     stop_quickly, tap, wheel,
 };
 use support::scenes::SceneSpec;
-use support::{FIRST_FRAME_DEADLINE, InProcessApp, Region, count_different, gpu_turn, poll_until};
+use support::{FIRST_FRAME_DEADLINE, InProcessApp, Region, count_different, gpu_turn, heic_as_jpeg, poll_until};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 
@@ -83,22 +83,22 @@ fn place(line: &Value) -> (u64, u64) {
 /// Число на снимке, сохранённом приложением: яркости клеток полосы.
 fn saved_number(app: &InProcessApp) -> u8 {
     let path = poll_until(FIRST_FRAME_DEADLINE, Duration::from_millis(100), || {
-        jpeg_files(app.data_dir().join("photos")).pop()
+        heic_files(app.data_dir().join("photos")).pop()
     })
-    .unwrap_or_else(|| panic!("JPEG не сохранён; пометки {}", app.command("notices")));
+    .unwrap_or_else(|| panic!("снимок не сохранён; пометки {}", app.command("notices")));
     // Файл пишется не мгновенно: ждём, пока он разберётся целиком.
     let (rgb, width, height) = poll_until(FIRST_FRAME_DEADLINE, Duration::from_millis(100), || {
-        let file = std::fs::read(&path).ok()?;
+        let file = heic_as_jpeg(&path)?;
         let mut decoder = JpegDecoder::new(ZCursor::new(&file));
         let rgb = decoder.decode().ok()?;
         let info = decoder.info()?;
         Some((rgb, usize::from(info.width), usize::from(info.height)))
     })
-    .expect("JPEG декодируется");
+    .expect("снимок декодируется");
     use raw_series::scene::synthetic::NumberStrip;
     (0..NumberStrip::BITS).fold(0_u8, |number, bit| {
         let (across, down) = NumberStrip::cell_center(bit);
-        // `across`, `down` — доли кадра сенсора; портретный JPEG повёрнут на 90° по часовой.
+        // `across`, `down` — доли кадра сенсора; портретный снимок повёрнут на 90° по часовой.
         let (x, y) = if width < height {
             (1.0 - down, across)
         } else {
@@ -109,7 +109,7 @@ fn saved_number(app: &InProcessApp) -> u8 {
     })
 }
 
-fn jpeg_files(root: PathBuf) -> Vec<PathBuf> {
+fn heic_files(root: PathBuf) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut folders = vec![root];
     while let Some(folder) = folders.pop() {
@@ -117,7 +117,7 @@ fn jpeg_files(root: PathBuf) -> Vec<PathBuf> {
             let path = entry.path();
             if path.is_dir() {
                 folders.push(path);
-            } else if path.extension().is_some_and(|found| found.eq_ignore_ascii_case("jpg")) {
+            } else if path.extension().is_some_and(|found| found.eq_ignore_ascii_case("heic")) {
                 found.push(path);
             }
         }
@@ -145,7 +145,7 @@ fn a_still_frame_keeps_the_application_alive_and_play_goes_on_with_the_next_fram
         picture.field == Field::Red && picture.number.is_some()
     });
 
-    // Снимок — до зума: на приближенном JPEG клетки номера лежат уже не на своих долях кадра.
+    // Снимок — до зума: на приближенном снимке клетки номера лежат уже не на своих долях кадра.
     tap(&app, SHUTTER);
     assert_eq!(Some(saved_number(&app)), wide.number, "снят не стоп-кадр");
 

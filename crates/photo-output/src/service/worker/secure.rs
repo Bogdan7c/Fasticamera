@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use camera_contract::geometry::PixelSize;
 use shell_contract::still_media::{HeifAvailability, HeifEncodeSettings, PendingMediaRequest};
 use still_contract::develop::{PrimaryTarget, PrimaryTargetOffer};
 use still_contract::phase::StillFailure;
@@ -12,7 +13,7 @@ use super::Worker;
 use super::encoder_queue::EncoderSeat;
 use super::job::{Developing, Draft, Job, Stage};
 use crate::dng::DngInputs;
-use crate::exif::{CaptureMoment, ExifInputs, RotationCarrier};
+use crate::exif::{CameraDescription, CaptureMoment, ExifInputs, RotationCarrier};
 use crate::service::media_writer::PendingMediaWriter;
 use crate::service::naming::{DNG_MIME_TYPE, StillFileNames};
 
@@ -44,7 +45,7 @@ impl Worker {
                 return;
             }
         };
-        let is_heif = developing.facts.outputs.primary == PrimaryFormat::Heif;
+        let needs_surface_encoder = developing.encoder.is_waiting();
         self.put_job(
             id,
             Job {
@@ -52,7 +53,7 @@ impl Worker {
                 stage: Stage::Developing(developing),
             },
         );
-        if is_heif {
+        if needs_surface_encoder {
             self.encoder_queue.enqueue(id);
             self.open_waiting_encoders();
             self.count_deferred_if_still_waiting(id);
@@ -74,7 +75,7 @@ impl Worker {
         }
     }
 
-    /// Отдаёт рендеру цель JPEG (память, а не кодер).
+    /// Отдаёт рендеру цель «картинка в память» (JPEG и HEIF из готовых пикселей).
     fn offer_readback_target(&self, id: StillId) -> Result<(), StillFailure> {
         let offer = PrimaryTargetOffer::Ready {
             id,
@@ -124,7 +125,8 @@ impl Worker {
         arrived_at: Instant,
     ) -> Result<Developing, StillFailure> {
         // До имён и MIME: всё дальше (файл, цель рендера, Exif) берёт формат из фактов снимка.
-        facts.outputs.primary = self.writable_primary(facts.outputs.primary);
+        let (primary_format, encoder) = self.writable_primary(facts.outputs.primary);
+        facts.outputs.primary = primary_format;
         let camera_id = &facts.stream.camera;
         let camera = self
             .deps
@@ -140,10 +142,6 @@ impl Worker {
         let names = StillFileNames::for_moment(&moment, facts.outputs.primary);
         let folder = facts.media_folder.as_str();
         let primary = self.create_draft(&names.primary, facts.outputs.primary.mime_type(), folder, &moment)?;
-        let encoder = match facts.outputs.primary {
-            PrimaryFormat::Jpeg => EncoderSeat::NotNeeded,
-            PrimaryFormat::Heif => EncoderSeat::Waiting,
-        };
         let mut developing = Developing {
             // Срок идёт от прихода `Secured`, а не от момента, когда поток дошёл до него.
             deadline: arrived_at + self.config.develop_timeout(),
@@ -171,13 +169,16 @@ impl Worker {
         Ok(developing)
     }
 
-    /// Формат, который платформа умеет записать: выбранный HEIF без кодера становится JPEG.
-    fn writable_primary(&self, chosen: PrimaryFormat) -> PrimaryFormat {
+    /// Формат, который платформа умеет записать (выбранный HEIF без кодера становится JPEG), и то, каким
+    /// путём он пишется. Кодер спрашивают только про HEIF.
+    fn writable_primary(&self, chosen: PrimaryFormat) -> (PrimaryFormat, EncoderSeat) {
         match chosen {
-            PrimaryFormat::Heif if self.deps.heif.availability() == HeifAvailability::Unavailable => {
-                PrimaryFormat::Jpeg
-            }
-            chosen => chosen,
+            PrimaryFormat::Jpeg => (PrimaryFormat::Jpeg, EncoderSeat::NotNeeded),
+            PrimaryFormat::Heif => match self.deps.heif.availability() {
+                HeifAvailability::Available => (PrimaryFormat::Heif, EncoderSeat::Waiting),
+                HeifAvailability::EncodesPixels => (PrimaryFormat::Heif, EncoderSeat::FromPixels),
+                HeifAvailability::Unavailable => (PrimaryFormat::Jpeg, EncoderSeat::NotNeeded),
+            },
         }
     }
 
@@ -186,22 +187,7 @@ impl Worker {
     pub(super) fn open_heif_encoder(&self, developing: &mut Developing) -> Result<PrimaryTarget, StillFailure> {
         let facts = &developing.facts;
         let size = facts.primary_size();
-        // HEIF: поворот несёт `irot` контейнера (`rotation_degrees` ниже), в Exif он не дублируется.
-        let exif_tiff = self.build_exif_or_skip(&ExifInputs {
-            rotation_carrier: RotationCarrier::ContainerTransform,
-            facts,
-            camera: &developing.camera,
-            captured_at: &developing.moment,
-            pixel_size: size,
-        });
-        let settings = HeifEncodeSettings {
-            width: size.width,
-            height: size.height,
-            rotation_degrees: facts.rotation.degrees(),
-            // Качество этого снимка из плана (на момент нажатия), а не из конфига службы.
-            quality: facts.outputs.quality.heif.get(),
-            exif_tiff,
-        };
+        let settings = self.heif_settings(facts, &developing.camera, &developing.moment, size);
         let mut encoder = self
             .deps
             .heif
@@ -218,6 +204,32 @@ impl Worker {
                     "кодер HEIF не отдал входную поверхность".to_owned(),
                 ))
             }
+        }
+    }
+
+    /// Настройки HEIF этого снимка: одни и те же для кодера с поверхностью и для сжатия из пикселей.
+    pub(super) fn heif_settings(
+        &self,
+        facts: &StillFrameFacts,
+        camera: &CameraDescription,
+        moment: &CaptureMoment,
+        size: PixelSize,
+    ) -> HeifEncodeSettings {
+        // HEIF: поворот несёт `irot` контейнера (`rotation_degrees` ниже), в Exif он не дублируется.
+        let exif_tiff = self.build_exif_or_skip(&ExifInputs {
+            rotation_carrier: RotationCarrier::ContainerTransform,
+            facts,
+            camera,
+            captured_at: moment,
+            pixel_size: size,
+        });
+        HeifEncodeSettings {
+            width: size.width,
+            height: size.height,
+            rotation_degrees: facts.rotation.degrees(),
+            // Качество этого снимка из плана (на момент нажатия), а не из конфига службы.
+            quality: facts.outputs.quality.heif.get(),
+            exif_tiff,
         }
     }
 

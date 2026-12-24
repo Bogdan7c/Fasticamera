@@ -1,5 +1,9 @@
 //! [`VideoEncoderSurfaceTarget`] — многокадровый приёмник на входной `Surface` видеокодера (проба 06a).
 //!
+//! На ПК у той же цели есть второй источник картинок (`sim-12`): свои картинки без поверхности и показа, готовый кадр
+//! отдаётся байтами YUV приёмнику ([`VideoEncoderSurfaceTarget::attach_ready_frames`]). Всё, что пишет в картинку, у
+//! обоих источников общее.
+//!
 //! В отличие от одноразового [`crate::encoder_input::EncoderInputTarget`] (снимок HEIF) и
 //! compute-приёмника [`crate::frame_sink::OffscreenFrameSink`] (стенд V4), этот модуль:
 //! * держит многокадровый swapchain (`FIFO`, `COLOR_ATTACHMENT`, 10-бит HLG или 8-бит SDR);
@@ -8,7 +12,14 @@
 //! * передаёт `SENSOR_TIMESTAMP` (`CLOCK_BOOTTIME`) в `vkQueuePresentKHR` через `VK_GOOGLE_display_timing`.
 
 mod attach_timing;
+#[cfg(not(target_os = "android"))]
+mod buffer_pool;
 mod direct_write;
+mod image_source;
+#[cfg(not(target_os = "android"))]
+mod own_images;
+#[cfg(not(target_os = "android"))]
+mod own_resources;
 mod plan;
 mod resources;
 mod target;
@@ -28,13 +39,15 @@ pub use self::direct_write::{
     DirectWriteBlocker, DirectWriteInputs, DirectWriteRequest, DirectWriteSupport, EncoderDirectImage,
     judge_direct_write,
 };
+#[cfg(not(target_os = "android"))]
+pub use self::own_images::ReadyFrameLease;
 pub use self::plan::{
     VideoEncoderColorMode, VideoEncoderImageCountRequest, VideoEncoderSwapchainPlan, compose_layout_for_encoder,
     plan_video_encoder_swapchain, plan_video_encoder_swapchain_for_direct_write, plan_video_encoder_swapchain_with,
 };
 pub use self::target::{
-    AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderAttachError, VideoEncoderDetachError, VideoEncoderInfo,
-    VideoEncoderSurfaceFacts, VideoEncoderSurfaceTarget,
+    AcquiredEncoderImage, EncoderImageSync, VideoEncoderAcquire, VideoEncoderAttachError, VideoEncoderDetachError,
+    VideoEncoderInfo, VideoEncoderSurfaceFacts, VideoEncoderSurfaceTarget,
 };
 
 /// Настройки многокадровой цели видеокодера.
@@ -130,6 +143,12 @@ pub enum VideoEncoderError {
     },
     #[error("ни один режим composite alpha не поддержан ({supported:?})")]
     NoCompositeAlpha { supported: vk::CompositeAlphaFlagsKHR },
+    #[cfg(not(target_os = "android"))]
+    #[error("приёмник готовых кадров не вернул ни одного из {buffers} буферов за {waited:?}")]
+    ReadyBuffersTimeout { waited: Duration, buffers: usize },
+    #[cfg(not(target_os = "android"))]
+    #[error("готовый кадр {width}x{height} не переводится в YUV 4:2:0: стороны обязаны быть чётными")]
+    ReadyFrameOddExtent { width: u32, height: u32 },
     #[error("swapchain видеокодера устарел (VK_ERROR_OUT_OF_DATE_KHR)")]
     SurfaceOutOfDate,
     #[error("семафор acquire видеокодера остался сигнальным после сорванного сабмита")]

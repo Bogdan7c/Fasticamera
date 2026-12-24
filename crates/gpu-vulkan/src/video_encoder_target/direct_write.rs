@@ -136,8 +136,8 @@ pub fn judge_direct_write(
 /// Что происходит с раскладкой картинки после записи шейдера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AfterWrite {
-    /// Картинка swapchain: `GENERAL → PRESENT_SRC_KHR`, дальше её показывают кодеру.
-    PresentToEncoder,
+    /// Картинка цели кодера: `GENERAL → раскладка готового кадра` этой цели (`PRESENT_SRC_KHR` у swapchain).
+    ToReadyLayout(vk::ImageLayout),
     /// Offscreen-картинка стенда или теста: остаётся в `GENERAL`, читатель сам переведёт её в нужную раскладку.
     StayGeneral,
 }
@@ -168,14 +168,21 @@ pub struct EncoderDirectImage {
 }
 
 impl EncoderDirectImage {
-    /// Собирает описание картинки swapchain; вызывает только цель кодера, у которой есть `STORAGE`.
-    pub(super) fn new(image: vk::Image, view: vk::ImageView, extent: vk::Extent2D, format: vk::Format) -> Self {
+    /// Собирает описание картинки цели; вызывает только цель кодера, у которой есть `STORAGE`. `ready_layout` —
+    /// раскладка, в которой цель держит готовый кадр.
+    pub(super) fn new(
+        image: vk::Image,
+        view: vk::ImageView,
+        extent: vk::Extent2D,
+        format: vk::Format,
+        ready_layout: vk::ImageLayout,
+    ) -> Self {
         Self {
             image,
             view,
             extent,
             format,
-            after_write: AfterWrite::PresentToEncoder,
+            after_write: AfterWrite::ToReadyLayout(ready_layout),
         }
     }
 
@@ -246,13 +253,13 @@ impl EncoderDirectImage {
         );
     }
 
-    /// Барьер после записи шейдера: `GENERAL → PRESENT_SRC_KHR` (картинка готова к показу кодеру; видимость
-    /// записи для потребителя обеспечивает сигнал семафора `render_finished`, как после растрового прохода).
-    /// У offscreen-замены барьера нет: она остаётся в `GENERAL`.
+    /// Барьер после записи шейдера: `GENERAL → раскладка готового кадра` (у swapchain — `PRESENT_SRC_KHR`, видимость
+    /// записи для потребителя обеспечивает сигнал семафора `render_finished`, как после растрового прохода; у своих
+    /// картинок её дают барьеры тех, кто читает). У offscreen-замены барьера нет: она остаётся в `GENERAL`.
     pub fn record_finish_compute_write(&self, context: &GpuContext, command_buffer: vk::CommandBuffer) {
-        if self.after_write == AfterWrite::StayGeneral {
+        let AfterWrite::ToReadyLayout(ready_layout) = self.after_write else {
             return;
-        }
+        };
         super::target::record_image_barrier(
             context.device(),
             command_buffer,
@@ -262,7 +269,7 @@ impl EncoderDirectImage {
             super::target::PRESENT_TRANSITION_DST_STAGE,
             vk::AccessFlags2::NONE,
             vk::ImageLayout::GENERAL,
-            vk::ImageLayout::PRESENT_SRC_KHR,
+            ready_layout,
         );
     }
 }

@@ -10,6 +10,7 @@ use camera_source::EndOfMaterial;
 use camera_source::stepping::{MaterialSegment, PhoneTempoError, SteppedFeed, TakeControlError};
 use desktop_platform::app::display::{DesktopSurfaceKind, HeadlessWindow};
 use desktop_platform::app::launch::{DesktopApp, DesktopLaunchError, DesktopLaunchOptions, launch_desktop_app_in};
+use desktop_platform::recorder::{DesktopRecorderConfig, RecorderConfigError};
 use desktop_platform::stepping::{DriverError, StepDriver, StepPace};
 use desktop_platform::storage::DataRoot;
 use gpu_vulkan::swapchain::DisplayColorReport;
@@ -18,6 +19,7 @@ use replay_camera::{ReplayConfig, SourceError, open_scene_source};
 
 use super::args::PhoneTempo;
 use super::config::SteppingConfig;
+use super::export::FrameExport;
 use super::sums_file::SumsFile;
 use crate::host::{replay_config, stop_app};
 use crate::scene_color::declare_scene_color;
@@ -49,6 +51,9 @@ pub enum SessionError {
     /// Темп телефона повторить нечем.
     #[error("темп «как на телефоне» не включён: {0}")]
     PhoneTempo(#[from] PhoneTempoError),
+    /// Настройки кодера записи не читаются.
+    #[error(transparent)]
+    Recorder(#[from] RecorderConfigError),
     /// Приложение не собралось.
     #[error("приложение не собрано: {0}")]
     Launch(#[from] DesktopLaunchError),
@@ -75,12 +80,16 @@ pub struct SessionSettings<'args> {
     pub config_path: &'args Path,
     /// Профиль экрана телефона.
     pub screen_profile_path: &'args Path,
+    /// Настройки кодера записи.
+    pub recorder_config_path: &'args Path,
     /// Такт и пределы.
     pub stepping: SteppingConfig,
     /// Задержка чтения кадров (помеха).
     pub read_delay: std::time::Duration,
     /// Что разыгрывать из темпа телефона.
     pub tempo: PhoneTempo,
+    /// Выгрузка кадров: она получает картинки вместе с суммами.
+    pub export: Option<&'args FrameExport>,
 }
 
 /// Запущенное приложение, которое ведёт водитель.
@@ -136,10 +145,14 @@ impl StepSession {
             surface: DesktopSurfaceKind::Headless,
             refresh_rate: settings.stepping.refresh_rate(),
             source: Some(source),
-            frame_sums: Some(Arc::clone(&sums) as _),
+            frame_sums: Some(match settings.export {
+                Some(export) => export.tee(Arc::clone(&sums) as _),
+                None => Arc::clone(&sums) as _,
+            }),
             phone_tempo,
             color_report: DisplayColorReport::AsSurface,
             free_space: settings.stepping.free_space(),
+            recorder: DesktopRecorderConfig::load(settings.recorder_config_path)?,
         };
         // Считать в цвете экрана телефона: без окна байты никто не показывает, а сверке цвет обязан совпасть.
         declare_scene_color(&mut options, &settings.plan.scene);

@@ -9,7 +9,7 @@ use render_loop::config::RenderLoopConfig;
 use render_loop::viewfinder::{
     DualCamArm, DualCamRenderConfig, VideoArmSpec, VideoProbeChainMode, VideoProbeColorMode,
 };
-use render_loop::vulkan_backend::VulkanDisplayBackend;
+use render_loop::vulkan_backend::{CameraImporterFactory, SharedFrameSumSink, VulkanDisplayBackend};
 use video_contract::{PipGeometry, VideoFps};
 
 use super::DualCamColorImporter;
@@ -21,7 +21,8 @@ use crate::support::{Journal, fake_surface};
 use crate::video_path_rig::{RenderWithVideoSteps as _, arm_spec};
 use crate::viewfinder_rig::{self, GRAY_TS, MANUAL_KELVIN, Returned};
 use crate::vulkan_support::{
-    assert_no_validation_errors, assert_presented_or_skipped, headless_camera_backend_with_white_or_skip, held_white,
+    assert_no_validation_errors, assert_presented_or_skipped, headless_camera_backend_with_frame_sums_or_skip,
+    headless_camera_backend_with_white_or_skip, held_white,
 };
 
 /// Период файла 30 к/с, нс.
@@ -54,18 +55,24 @@ impl DualRig {
 
     /// Стенд с заданной конфигурацией цикла рендера (например, половинное превью прямых шагов).
     pub fn with_config(config: RenderLoopConfig) -> Option<Self> {
-        Self::with_config_and_journal(config, None)
+        Self::with_wiring(config, None, None)
+    }
+
+    /// Стенд с приёмником сумм и картинок кадров.
+    pub fn with_frame_sums(config: RenderLoopConfig, frame_sums: SharedFrameSumSink) -> Option<Self> {
+        Self::with_wiring(config, None, Some(frame_sums))
     }
 
     /// Стенд с журналом «чёрного ящика»: приёмник подключается ДО присоединения surface (пока статистику не забрала
     /// сессия показа).
     pub fn with_journal(sink: frame_journal::JournalSink) -> Option<Self> {
-        Self::with_config_and_journal(render_config(), Some(sink))
+        Self::with_wiring(render_config(), Some(sink), None)
     }
 
-    fn with_config_and_journal(
+    fn with_wiring(
         config: RenderLoopConfig,
         journal_sink: Option<frame_journal::JournalSink>,
+        frame_sums: Option<SharedFrameSumSink>,
     ) -> Option<Self> {
         let stream_config = RawFrameStreamConfig {
             viewfinder_pacing: ViewfinderPacing::LatestWins,
@@ -74,12 +81,12 @@ impl DualRig {
         };
         let primary = RawFrameStream::new(stream_config.clone());
         let secondary = RawFrameStream::new(stream_config);
-        let backend = headless_camera_backend_with_white_or_skip(
-            &config,
-            primary.viewfinder(),
-            Box::new(|ctx| Ok(Box::new(DualCamColorImporter::new(ctx.clone())))),
-            held_white(MANUAL_KELVIN),
-        )?;
+        let importer: CameraImporterFactory = Box::new(|ctx| Ok(Box::new(DualCamColorImporter::new(ctx.clone()))));
+        let (frames, white) = (primary.viewfinder(), held_white(MANUAL_KELVIN));
+        let backend = match frame_sums {
+            Some(sink) => headless_camera_backend_with_frame_sums_or_skip(&config, frames, importer, white, sink),
+            None => headless_camera_backend_with_white_or_skip(&config, frames, importer, white),
+        }?;
         let mut backend = backend.with_secondary_camera_frames(secondary.viewfinder());
         if let Some(sink) = journal_sink {
             backend = backend.with_journal(sink);

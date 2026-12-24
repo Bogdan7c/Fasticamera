@@ -221,6 +221,20 @@ impl HostBuffer {
         Ok(unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), length) })
     }
 
+    /// Первые `length` байт отображения срезом, без копии (ПК: готовый кадр записи, который приёмник держит у себя).
+    /// Длина обрезается по размеру буфера.
+    ///
+    /// # Safety
+    /// Пока жив срез, в эту память не пишет никто: запись GPU завершена (fence сабмита пройден) и видна хосту, а новый
+    /// сабмит с этим буфером не отправляется, пока срез не отпущен.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) unsafe fn mapped_bytes_until_reused(&self, length: usize) -> &[u8] {
+        let length = usize::try_from(self.size_bytes).map_or(0, |size| size.min(length));
+        // SAFETY: отображение длиной не меньше `size_bytes` живо до `Drop`, байты инициализированы (обнулены при
+        // создании); отсутствие записей на время жизни среза гарантирует вызывающий (см. выше).
+        unsafe { std::slice::from_raw_parts(self.mapped.as_ptr(), length) }
+    }
+
     /// Читает `length` байт с `offset`. Выход за размер — `InvalidArgument`.
     ///
     /// Контракт: запись GPU завершена (fence сабмита дождались) и сделана видимой хосту барьером

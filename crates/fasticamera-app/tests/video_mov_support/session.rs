@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use frame_journal::record::{EncoderOutputRecord, EncoderWriteMode, MuxerBackend, SpeedEncoderRecord};
+use frame_journal::record::{
+    EncoderDrainTimings, EncoderOutputRecord, EncoderWriteMode, MuxerBackend, SpeedEncoderRecord,
+};
 use frame_journal::{JournalSink, boottime_ns};
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_recorder::{
@@ -106,8 +108,10 @@ impl PacketsFromEncoderLog {
                 raw_pts_us,
                 dequeued_ns,
                 dequeue_wait_ns: None,
-                busy_ns: u64::try_from(handed_over_at.elapsed().as_nanos()).unwrap_or(u64::MAX),
-                release_ns: 0,
+                drain: Some(EncoderDrainTimings {
+                    busy_ns: u64::try_from(handed_over_at.elapsed().as_nanos()).unwrap_or(u64::MAX),
+                    release_ns: 0,
+                }),
                 handoff_wait_ns: None,
                 queue_depth: None,
             })

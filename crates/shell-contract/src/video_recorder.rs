@@ -343,9 +343,23 @@ pub enum RecordingOutput {
     /// Файл на носителе (телефон и все платформы с кодером): пустой файл — оборванная запись.
     #[default]
     File,
-    /// Файла нет по устройству платформы: приёмник без кодека настольной сборки (`sim-08`) принимает кадры и ведёт
-    /// шкалу времени, но ничего не сжимает. Нулевой размер здесь не означает сбой.
+    /// Файла нет по устройству платформы: кадры принимаются и шкала времени ведётся, но ничего не сжимается.
+    /// Нулевой размер здесь не означает сбой. Так отвечал приёмник ПК до настоящего кодера (`sim-12`); сейчас так не
+    /// отвечает ни одна платформа.
     NoFile,
+}
+
+/// Задержка кодера AAC телефона (отсчётов на канал), если сессия не называет свою: столько `priming` системный
+/// кодер телефона добавляет в начало дорожки, и столько пропускают плееры по `edts`/`elst` файла.
+pub const DEFAULT_AAC_PRIMING_SAMPLES: u32 = 1600;
+
+/// Есть ли у платформы системный муксер (`MediaMuxer`), который сам пишет файл `.mp4`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemMuxerAvailability {
+    /// Есть (телефон).
+    Available,
+    /// Нет (настольная сборка): `.mp4` собирает Rust-муксер приложения, даже когда настройки просят системный.
+    Unavailable,
 }
 
 /// Открытая сессия записи на стороне платформы.
@@ -381,6 +395,12 @@ pub trait VideoRecorderSession: Send {
 
     /// Сообщает AAC-кодеру об окончании входного аудиопотока.
     fn signal_audio_eos(&self) {}
+
+    /// Задержка (`priming`) AAC-кодера этой сессии, отсчётов на канал. По ней приложение поправляет метки пакетов
+    /// звука и пишет в файл, сколько отсчётов плееру пропустить в начале дорожки.
+    fn aac_priming_samples(&self) -> u32 {
+        DEFAULT_AAC_PRIMING_SAMPLES
+    }
 
     /// Забирает открытый выходной `.mov`-файл (MediaStore PFD или локальный файл) для записи муксером Rust.
     fn take_mov_output_file(&mut self) -> Option<std::fs::File> {
@@ -428,6 +448,11 @@ pub trait VideoRecorderService: Send + Sync {
 
     /// Свободное место на носителе для целевого файла, байт.
     fn available_space_bytes(&self, target: &VideoOutputTarget) -> Result<u64, VideoRecorderFailure>;
+
+    /// Есть ли системный муксер. Приложение спрашивает перед выбором муксера файла; по умолчанию есть (телефон).
+    fn system_muxer(&self) -> SystemMuxerAvailability {
+        SystemMuxerAvailability::Available
+    }
 
     /// Открывает аппаратный видеокодер, звук и `MediaMuxer`.
     fn open(&self, spec: &VideoRecorderSpec) -> Result<Box<dyn VideoRecorderSession>, VideoRecorderFailure>;

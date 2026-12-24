@@ -21,35 +21,46 @@ use super::job::{Developing, Draft, Job, discard_draft};
 use crate::exif::{CameraDescription, CaptureMoment, ExifInputs, RotationCarrier};
 use still_contract::shot::StillFrameFacts;
 
+/// Каким итогом проявления ответил рендер.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenderResult {
+    /// Кадр показан в поверхность кодера HEIF.
+    EncoderSurface,
+    /// Картинка прочитана в память.
+    Readback,
+}
+
 impl Worker {
     /// Рендер показал кадр в поверхность кодера HEIF.
     pub(super) fn on_primary_rendered(&mut self, id: StillId) {
-        let Some((ticket, developing)) = self.take_developing(id, PrimaryFormat::Heif) else {
+        let Some((ticket, developing)) = self.take_developing(id, RenderResult::EncoderSurface) else {
             return;
         };
         let outcome = self.complete_heif(*developing);
         self.conclude(id, ticket, outcome);
     }
 
-    /// Рендер прочитал картинку для JPEG.
+    /// Рендер прочитал картинку в память (JPEG или HEIF из готовых пикселей).
     pub(super) fn on_primary_readback(&mut self, id: StillId, image: &Rgba8Image) {
-        let Some((ticket, developing)) = self.take_developing(id, PrimaryFormat::Jpeg) else {
+        let Some((ticket, developing)) = self.take_developing(id, RenderResult::Readback) else {
             return;
         };
-        let outcome = self.complete_jpeg(*developing, image);
+        let outcome = self.complete_from_pixels(*developing, image);
         self.conclude(id, ticket, outcome);
     }
 
-    /// Достаёт снимок в состоянии «проявляется» с ожидаемым форматом. Опоздавшее событие считается
+    /// Достаёт снимок в состоянии «проявляется», который ждал именно такого итога рендера. Опоздавшее событие считается
     /// и игнорируется; событие, не подходящее состоянию (протокол нарушен), срывает снимок.
     fn take_developing(
         &mut self,
         id: StillId,
-        expected: PrimaryFormat,
+        arrived: RenderResult,
     ) -> Option<(super::AdmissionTicket, Box<Developing>)> {
         let Job { ticket, stage } = self.take_job_or_count_late(id)?;
         match stage {
-            super::Stage::Developing(developing) if developing.facts.outputs.primary == expected => {
+            super::Stage::Developing(developing)
+                if developing.encoder.awaits_readback() == (arrived == RenderResult::Readback) =>
+            {
                 Some((ticket, developing))
             }
             unexpected => {
@@ -77,7 +88,8 @@ impl Worker {
         self.publish_all(primary, raw)
     }
 
-    fn complete_jpeg(&self, developing: Developing, image: &Rgba8Image) -> Result<SavedStill, StillFailure> {
+    /// Картинка в памяти: сжимает её в выбранный формат, пишет в черновик и публикует.
+    fn complete_from_pixels(&self, developing: Developing, image: &Rgba8Image) -> Result<SavedStill, StillFailure> {
         let Developing {
             facts,
             camera,
@@ -86,7 +98,11 @@ impl Worker {
             raw,
             ..
         } = developing;
-        match self.write_jpeg(&facts, &camera, &moment, primary.as_mut(), image) {
+        let written = match facts.outputs.primary {
+            PrimaryFormat::Jpeg => self.write_jpeg(&facts, &camera, &moment, primary.as_mut(), image),
+            PrimaryFormat::Heif => self.write_heif_from_pixels(&facts, &camera, &moment, primary.as_mut(), image),
+        };
+        match written {
             Ok(()) => self.publish_all(primary, raw),
             Err(failure) => {
                 self.discard_both(primary, raw);
@@ -131,6 +147,27 @@ impl Worker {
                 .map_err(|error| StillFailure::Encode(error.to_string()))?,
             None => jpeg,
         };
+        primary
+            .write_all(&file_bytes)
+            .map_err(|error| StillFailure::Store(error.to_string()))
+    }
+
+    /// Отдаёт картинку кодеру HEIF, принимающему пиксели (Exif и поворот он кладёт в файл сам), и дописывает
+    /// результат в черновик.
+    fn write_heif_from_pixels(
+        &self,
+        facts: &StillFrameFacts,
+        camera: &CameraDescription,
+        moment: &CaptureMoment,
+        primary: &mut dyn PendingMedia,
+        image: &Rgba8Image,
+    ) -> Result<(), StillFailure> {
+        let settings = self.heif_settings(facts, camera, moment, image.size());
+        let file_bytes = self
+            .deps
+            .heif
+            .encode_rgba(image.rgba_bytes(), &settings)
+            .map_err(|error| StillFailure::Encode(error.to_string()))?;
         primary
             .write_all(&file_bytes)
             .map_err(|error| StillFailure::Store(error.to_string()))

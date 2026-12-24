@@ -451,18 +451,33 @@ impl EncoderSession {
         }
     }
 
-    /// Суммы кадров (только ПК): дописывает в буфер шага копии картинок всех подач `pending`. Зовётся после всего,
-    /// что пишет в картинки (копия проходом, прямая запись ISP, карточка PiP), и до сабмита.
+    /// Только ПК: дописывает в буфер шага всё, что читает готовые картинки подач `pending`, — копии для сумм кадров
+    /// и перевод в байты для приёмника готовых кадров. Зовётся после всего, что пишет в картинки (компоновка, прямая
+    /// запись ISP, карточка PiP), и до сабмита.
     #[cfg(not(target_os = "android"))]
-    pub(in crate::vulkan_backend::camera) fn record_frame_sum_copies(
+    pub(in crate::vulkan_backend::camera) fn record_picture_readers(
         &mut self,
         command_buffer: vk::CommandBuffer,
         pending: &[PendingEncoderFrame],
+        stats: &mut ViewfinderStats,
     ) {
         for frame in pending {
             if let Err(error) = self.sink.record_frame_sum_copy(command_buffer, frame.acquired) {
                 // Кадр важнее суммы: он уходит кодеру как обычно, отсутствие суммы видно приёмнику и в логе.
                 tracing::error!(target: "fasticamera::render::video_path", %error, "копия кадра кодера для суммы не записана");
+            }
+            if let Err(error) = self.sink.record_ready_frame(command_buffer, frame.acquired) {
+                // Без перевода приёмнику нечего отдать: это сбой записи, а не один потерянный кадр.
+                self.sink.mark_acquire_tainted();
+                self.fail(
+                    format!("перевод готового кадра не записан: {error}"),
+                    FailedCopy {
+                        pts_ns: frame.pts_ns,
+                        sequence: frame.sequence,
+                        sensor_ns: frame.frame.map(|live| live.sensor_ts_ns),
+                    },
+                    stats,
+                );
             }
         }
     }

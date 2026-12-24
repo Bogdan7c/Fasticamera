@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use super::args::{CompareArgs, PlayArgs, VerifyArgs};
 use super::interactive::run_interactive;
-use super::play::play;
+use super::play::{PlaySummary, play};
 use super::verify::verify;
 use crate::compare::compare_runs;
 use crate::simulator::settings::ToolConfig;
@@ -18,7 +18,7 @@ pub type CommandAnswer = Result<(String, u8), Box<dyn std::error::Error>>;
 pub fn run_play(args: &PlayArgs) -> CommandAnswer {
     crate::logging::install_from_config(&args.config_path)?;
     let summary = play(args)?;
-    let code = u8::from(!summary.stop_problems.is_empty());
+    let code = run_code(&summary);
     Ok((to_json(&summary)?, code))
 }
 
@@ -26,8 +26,17 @@ pub fn run_play(args: &PlayArgs) -> CommandAnswer {
 pub fn run_steps(args: &PlayArgs) -> CommandAnswer {
     crate::logging::install_from_config(&args.config_path)?;
     let summary = run_interactive(args, |socket| eprintln!("Сокет агента: {}", socket.display()))?;
-    let code = u8::from(!summary.stop_problems.is_empty());
+    let code = run_code(&summary);
     Ok((to_json(&summary)?, code))
+}
+
+/// Код 1 — приложение остановилось не штатно или выгружены не все названные кадры.
+fn run_code(summary: &PlaySummary) -> u8 {
+    let export_failed = summary
+        .frame_export
+        .as_ref()
+        .is_some_and(|export| !export.is_complete());
+    u8::from(!summary.stop_problems.is_empty() || export_failed)
 }
 
 /// `verify`: код сравнения (0 — совпали, 1 — разошлись, 2 — сравнить нельзя).

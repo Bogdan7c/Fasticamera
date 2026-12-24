@@ -49,15 +49,15 @@ pub struct StartEnvironment {
 }
 
 /// Заголовок записи: профиль, параметры старта, выбранный муксер и имя файла, которое получит запись, плюс среда
-/// на момент старта.
+/// на момент старта. Муксер `muxer` — тот же, что выберет порт кодера (`ShellVideoEncoderPort::file_muxer`).
 pub fn recording_start_of(
     identity: &RecorderIdentity,
     profile: &ResolvedVideoProfile,
     params: &RecordingStartParams,
+    muxer: FileMuxer,
     target: &VideoOutputTarget,
     environment: StartEnvironment,
 ) -> RecordingJournalStart {
-    let muxer = FileMuxer::choose(profile.container, params.audio_config.format, params.mp4_muxer);
     let (width, height) = profile.resolution.dimensions();
     RecordingJournalStart {
         app: identity.app.clone(),

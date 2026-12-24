@@ -9,6 +9,7 @@ use desktop_platform::stepping::StepPace;
 use fasticamera::scene_replay::{LayerSet, RunMode};
 use serde_json::Value;
 
+use super::export::request::{ExportFormat, ExportRequest, parse_frame_list, parse_time_list};
 use super::interference::{Interference, parse_interference};
 use crate::cli::{CliError, RepoDefaults, SceneSelection, take_value};
 
@@ -100,6 +101,8 @@ pub struct PlayArgs {
     pub screen_profile_path: PathBuf,
     /// Конфиг инструмента.
     pub tool_config_path: PathBuf,
+    /// Настройки кодера записи.
+    pub recorder_config_path: PathBuf,
     /// Фото или видео.
     pub mode: RunMode,
     /// Кто ведёт запись видео (в фото-режиме записи нет).
@@ -120,6 +123,8 @@ pub struct PlayArgs {
     pub read_delay: Duration,
     /// Готовые кадры на метках эталонов телефона.
     pub reference_frames: ReferenceFrames,
+    /// Выгрузка кадров без потерь: на результат прогона не влияет и в отпечаток не входит.
+    pub export: ExportRequest,
 }
 
 impl PlayArgs {
@@ -163,6 +168,7 @@ pub fn parse_play(args: &[String], defaults: &RepoDefaults) -> Result<PlayArgs, 
         config_path: defaults.config_path.clone(),
         screen_profile_path: defaults.screen_profile_path.clone(),
         tool_config_path: defaults.tool_config_path.clone(),
+        recorder_config_path: defaults.recorder_config_path.clone(),
         mode: RunMode::Video,
         record: VideoRecord::WholeRun,
         segment: MaterialSegment::Whole,
@@ -174,7 +180,10 @@ pub fn parse_play(args: &[String], defaults: &RepoDefaults) -> Result<PlayArgs, 
         layers: LayerSet::all(),
         read_delay: Duration::ZERO,
         reference_frames: ReferenceFrames::Off,
+        export: ExportRequest::Off,
     };
+    let mut picks = Vec::new();
+    let mut export_format = None;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         if !flag.starts_with('-') {
@@ -206,6 +215,7 @@ pub fn parse_play(args: &[String], defaults: &RepoDefaults) -> Result<PlayArgs, 
             "--run-dir" => play.run_dir = Some(PathBuf::from(value)),
             "--config" => play.config_path = PathBuf::from(value),
             "--screen-profile" => play.screen_profile_path = PathBuf::from(value),
+            "--recorder-config" => play.recorder_config_path = PathBuf::from(value),
             "--mode" => {
                 play.mode = match value.as_str() {
                     "photo" => RunMode::Photo,
@@ -252,6 +262,15 @@ pub fn parse_play(args: &[String], defaults: &RepoDefaults) -> Result<PlayArgs, 
                     _ => return Err(bad("off или like-scene")),
                 }
             }
+            "--export-frames" => {
+                picks.extend(parse_frame_list(value).ok_or_else(|| bad("номера кадров: N, ПЕРВЫЙ..ПОСЛЕДНИЙ или all"))?)
+            }
+            "--export-time" => {
+                picks.extend(parse_time_list(value).ok_or_else(|| bad("секунды материала: T или ОТ..ДО"))?)
+            }
+            "--export-format" => {
+                export_format = Some(ExportFormat::parse(value).ok_or_else(|| bad("png, raw или both"))?);
+            }
             "--read-delay" => {
                 play.read_delay = value
                     .parse()
@@ -270,11 +289,32 @@ pub fn parse_play(args: &[String], defaults: &RepoDefaults) -> Result<PlayArgs, 
             context: "такому прогону: эталоны снимаются в видео без записи всего прогона (--mode video --record scene)",
         });
     }
+    if !picks.is_empty() {
+        // Выгружается картинка, отданная кодеру видео: в фото-режиме её нет.
+        if play.mode == RunMode::Photo {
+            return Err(CliError::FlagNotApplicable {
+                flag: "--export-frames/--export-time".to_owned(),
+                context: "--mode photo: выгружаются кадры видео, а в фото-режиме кодеру не отдаётся ничего",
+            });
+        }
+        play.export = ExportRequest::Frames {
+            picks,
+            format: export_format.unwrap_or_default(),
+        };
+    } else if export_format.is_some() {
+        return Err(CliError::FlagNotApplicable {
+            flag: "--export-format".to_owned(),
+            context: "прогону без выгрузки: назовите кадры (--export-frames или --export-time)",
+        });
+    }
     Ok(play)
 }
 
 /// Флаги `play`; у каждого есть значение.
-const PLAY_FLAGS: [&str; 17] = [
+const PLAY_FLAGS: [&str; 21] = [
+    "--export-frames",
+    "--export-time",
+    "--export-format",
     "--tempo",
     "--reference-frames",
     "--scene",
@@ -283,6 +323,7 @@ const PLAY_FLAGS: [&str; 17] = [
     "--run-dir",
     "--config",
     "--screen-profile",
+    "--recorder-config",
     "--mode",
     "--record",
     "--frames",

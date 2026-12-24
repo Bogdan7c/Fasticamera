@@ -27,6 +27,7 @@ use render_loop::viewfinder::{
     VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeTargetExtent,
 };
 use render_loop::vulkan_backend::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend, VulkanDisplayBackend};
+use shell_contract::surface::NativeSurface;
 use video_contract::{VideoFps, VideoSourceFrame};
 
 use super::support::{Journal, fake_surface};
@@ -113,8 +114,18 @@ pub fn attach_encoder_command(
     spec: &VideoArmSpec,
     starts_at: RecordBoundary,
 ) -> VideoProbeCommandOutcome {
+    attach_encoder_surface(backend, fake_surface(journal, surface_id), spec, starts_at)
+}
+
+/// То же с готовой поверхностью (например, окно с приёмником готовых кадров).
+pub fn attach_encoder_surface(
+    backend: &mut VulkanDisplayBackend,
+    surface: NativeSurface,
+    spec: &VideoArmSpec,
+    starts_at: RecordBoundary,
+) -> VideoProbeCommandOutcome {
     let answer = backend.apply_video_probe_command(VideoProbeCommand::AttachEncoder(EncoderAttachRequest {
-        surface: fake_surface(journal, surface_id),
+        surface,
         expected: spec.encoder_format(),
         starts_at,
         file_orientation: spec.orientation_hint().unwrap_or_default(),

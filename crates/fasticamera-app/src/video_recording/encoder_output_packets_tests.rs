@@ -66,8 +66,13 @@ fn inline_wire_becomes_a_record_without_queue_fields() {
     assert_eq!(record.raw_pts_us, 1_000_123);
     assert_eq!(record.dequeued_ns, 8_000_000_000);
     assert_eq!(record.dequeue_wait_ns, Some(2_500_000));
-    assert_eq!(record.busy_ns, 4_000_000);
-    assert_eq!(record.release_ns, 90_000);
+    assert_eq!(
+        record.drain,
+        Some(EncoderDrainTimings {
+            busy_ns: 4_000_000,
+            release_ns: 90_000,
+        })
+    );
     assert_eq!(record.handoff_wait_ns, None);
     assert_eq!(record.queue_depth, None);
 }

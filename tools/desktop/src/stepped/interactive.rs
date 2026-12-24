@@ -19,7 +19,7 @@ use desktop_platform::stepping::StepOutcome;
 use serde_json::json;
 
 use super::args::{PlayArgs, SettingOverride, parse_override};
-use super::play::{PlayError, PlaySummary, PreparedRun, StepCounts};
+use super::play::{PlayError, PlaySummary, PreparedRun, RunLead, StepCounts};
 use super::preparation::{PreparationError, override_setting};
 use crate::agent_socket::client::SOCKET_FILE_NAME;
 use crate::agent_socket::executor::{QuitSignal, reply_line};
@@ -142,7 +142,7 @@ impl LineHandler for Queue {
 /// # Errors
 /// [`InteractiveError`].
 pub fn run_interactive(args: &PlayArgs, ready: impl FnOnce(&std::path::Path)) -> Result<PlaySummary, InteractiveError> {
-    let mut run = PreparedRun::prepare(args)?;
+    let mut run = PreparedRun::prepare(args, RunLead::Agent)?;
     let (sender, requests) = mpsc::sync_channel(1);
     let handler = Arc::new(Queue {
         requests: Mutex::new(sender),

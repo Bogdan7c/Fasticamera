@@ -13,11 +13,15 @@
 use std::ffi::c_void;
 use std::fmt;
 use std::ptr::NonNull;
+#[cfg(not(target_os = "android"))]
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
 use serde::Serialize;
 
+#[cfg(not(target_os = "android"))]
+use crate::ready_frame::ReadyFrameReceiver;
 use crate::turns;
 
 /// Номер surface по порядку появления (с 1). Отличает новую surface от старой, если события
@@ -58,11 +62,19 @@ pub trait PlatformWindow: Send {
         None
     }
 
-    /// Рендер поставил в показ на эту поверхность кадр записи (`sim-08`, приёмник без кодека на ПК). На телефоне
+    /// Рендер отдал этой поверхности кадр записи (`sim-08`, только ПК). На телефоне
     /// кадр забирает сам кодер из `ANativeWindow`, поэтому метода там нет. Зовётся из потока рендера ровно один раз
     /// на каждый удачный показ кадра записи и обязан вернуться быстро. Поверхностям экрана это не нужно.
     #[cfg(not(target_os = "android"))]
     fn frame_presented(&self, _frame: PresentedFrame) {}
+
+    /// Кому рендер отдаёт готовые кадры записи байтами (`sim-12`). `None` — никому: рендер работает с поверхностью как
+    /// раньше. Есть приёмник — рендер сам владеет картинками кодера (в том числе 10-битными, которых поверхность без
+    /// экрана не предлагает). Спрашивается один раз при подключении кодера; [`Self::frame_presented`] зовётся и тогда.
+    #[cfg(not(target_os = "android"))]
+    fn ready_frame_receiver(&self) -> Option<Arc<dyn ReadyFrameReceiver>> {
+        None
+    }
 }
 
 /// Кадр записи, поставленный в показ на поверхность кодера (только ПК, `sim-08`).
@@ -107,6 +119,12 @@ impl NativeSurface {
     #[cfg(not(target_os = "android"))]
     pub fn frame_presented(&self, frame: PresentedFrame) {
         self.window.frame_presented(frame);
+    }
+
+    /// Приёмник готовых кадров записи (см. [`PlatformWindow::ready_frame_receiver`]).
+    #[cfg(not(target_os = "android"))]
+    pub fn ready_frame_receiver(&self) -> Option<Arc<dyn ReadyFrameReceiver>> {
+        self.window.ready_frame_receiver()
     }
 }
 

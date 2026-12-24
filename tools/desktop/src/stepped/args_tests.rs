@@ -1,6 +1,7 @@
 //! Разбор команд пошаговых прогонов: что значит каждый флаг и какие ошибки названы.
 
 use super::*;
+use crate::stepped::export::request::{ExportFormat, ExportRequest, FramePick};
 
 fn strings(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_owned).collect()
@@ -122,6 +123,54 @@ fn reference_frames_need_a_video_run_that_does_not_record_the_whole_material() {
         assert!(
             matches!(play(refused), Err(CliError::FlagNotApplicable { ref flag, .. }) if flag == "--reference-frames"),
             "{refused}"
+        );
+    }
+}
+
+#[test]
+fn export_flags_collect_both_lists_and_default_to_both_formats() {
+    let args = play("--scene s --export-frames 3,10..11 --export-time 0.5 --export-frames all").unwrap();
+    assert_eq!(
+        args.export,
+        ExportRequest::Frames {
+            picks: vec![
+                FramePick::Frames { first: 3, last: 3 },
+                FramePick::Frames { first: 10, last: 11 },
+                FramePick::Moment(Duration::from_millis(500)),
+                FramePick::All,
+            ],
+            format: ExportFormat::Both,
+        }
+    );
+    let raw = play("--scene s --export-time 1..2 --export-format raw").unwrap();
+    assert!(matches!(
+        raw.export,
+        ExportRequest::Frames {
+            format: ExportFormat::Raw,
+            ..
+        }
+    ));
+    assert_eq!(play("--scene s").unwrap().export, ExportRequest::Off);
+}
+
+#[test]
+fn export_that_cannot_give_a_picture_is_refused_at_parse_time() {
+    assert!(matches!(
+        play("--scene s --mode photo --export-frames 1"),
+        Err(CliError::FlagNotApplicable { .. })
+    ));
+    assert!(matches!(
+        play("--scene s --export-format png"),
+        Err(CliError::FlagNotApplicable { .. })
+    ));
+    for bad in [
+        "--export-frames 5..1",
+        "--export-time x",
+        "--export-frames 1 --export-format jpg",
+    ] {
+        assert!(
+            matches!(play(&format!("--scene s {bad}")), Err(CliError::BadValue { .. })),
+            "{bad}"
         );
     }
 }

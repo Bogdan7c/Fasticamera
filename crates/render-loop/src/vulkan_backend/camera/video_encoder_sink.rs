@@ -1,4 +1,5 @@
-//! Боевой Vulkan swapchain-приёмник для видеопробы и видеозаписи (`VulkanVideoEncoderSink`).
+//! Боевой Vulkan-приёмник для видеопробы и видеозаписи (`VulkanVideoEncoderSink`): swapchain на поверхности кодера, а на
+//! ПК с приёмником готовых кадров — свои картинки цели (`video_encoder_ready`).
 
 use ash::vk;
 use gpu_vulkan::compositor::CompositeViewOptions;
@@ -18,12 +19,14 @@ use shell_contract::surface::NativeSurface;
 use gpu_vulkan::video_encoder_target::{VideoEncoderImageCountRequest, VideoEncoderTargetConfig};
 
 use super::video_color_view::encoder_color_mode;
+#[cfg(not(target_os = "android"))]
+use super::video_encoder_ready::ReadyFrameOutput;
 use super::video_probe::VideoProbeSinkBackend;
 use crate::config::{EncoderImageCount, EncoderWritePolicy};
 use crate::path_timing::{EncoderDirectWriteBlocker, EncoderDirectWriteFacts, EncoderSurfaceFacts};
 use crate::viewfinder::{VideoProbeColorMode, VideoProbeCommandOutcome, VideoProbeTargetExtent};
 #[cfg(not(target_os = "android"))]
-use crate::vulkan_backend::frame_sums::{SharedFrameSumSink, VideoFrameSum, picture_sum};
+use crate::vulkan_backend::frame_sums::{ReadyPicture, SharedFrameSumSink, VideoFrameSum, picture_sum};
 
 const LOG_TARGET: &str = "fasticamera::render::video_probe";
 
@@ -58,10 +61,14 @@ pub(in crate::vulkan_backend) struct VulkanVideoEncoderSink {
     /// Кому отдавать суммы кадров (только ПК).
     #[cfg(not(target_os = "android"))]
     frame_sums: Option<SharedFrameSumSink>,
+    /// Кому отдавать готовые кадры байтами (только ПК); есть — у цели свои картинки и показа нет.
+    #[cfg(not(target_os = "android"))]
+    ready_frames: Option<ReadyFrameOutput>,
 }
 
 impl VulkanVideoEncoderSink {
-    /// Подключает swapchain видеокодера к `surface`. При ошибке поверхность корректно отпускается.
+    /// Подключает цель видеокодера к `surface`: swapchain на ней или, если окно поверхности просит готовые кадры (ПК),
+    /// свои картинки. При ошибке поверхность корректно отпускается.
     pub(in crate::vulkan_backend) fn attach(
         context: &GpuContext,
         presentation: PresentationSurface,
@@ -102,14 +109,33 @@ impl VulkanVideoEncoderSink {
         } else {
             target_config
         };
-        match VideoEncoderSurfaceTarget::attach_with_config(
-            context,
-            presentation,
-            target_extent,
-            gpu_mode,
-            frame_slots,
-            target_config,
-        ) {
+        #[cfg(not(target_os = "android"))]
+        let ready_frames = ReadyFrameOutput::of(held_surface.as_ref());
+        let attach_swapchain = |presentation| {
+            VideoEncoderSurfaceTarget::attach_with_config(
+                context,
+                presentation,
+                target_extent,
+                gpu_mode,
+                frame_slots,
+                target_config.clone(),
+            )
+        };
+        #[cfg(not(target_os = "android"))]
+        let attached = match &ready_frames {
+            Some(output) => output.attach_target(
+                context,
+                presentation,
+                target_extent,
+                gpu_mode,
+                frame_slots,
+                target_config.clone(),
+            ),
+            None => attach_swapchain(presentation),
+        };
+        #[cfg(target_os = "android")]
+        let attached = attach_swapchain(presentation);
+        match attached {
             Ok(target) => {
                 let info = target.info();
                 Ok(Box::new(Self {
@@ -121,6 +147,8 @@ impl VulkanVideoEncoderSink {
                     held_surface,
                     #[cfg(not(target_os = "android"))]
                     frame_sums,
+                    #[cfg(not(target_os = "android"))]
+                    ready_frames,
                 }))
             }
             Err(VideoEncoderAttachError { error, surface }) => {
@@ -212,16 +240,32 @@ impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
             return;
         };
         match self.target.take_image_readback(acquired) {
-            Some(Ok(image)) => sink.video(&VideoFrameSum {
-                sequence,
-                pts_ns,
-                picture: picture_sum(&image),
-            }),
+            Some(Ok(image)) => {
+                let frame = VideoFrameSum {
+                    sequence,
+                    pts_ns,
+                    picture: picture_sum(&image),
+                };
+                sink.video(&frame);
+                sink.video_picture(&frame, ReadyPicture::from_copy(image));
+            }
             Some(Err(error)) => {
                 tracing::error!(target: LOG_TARGET, %error, pts_ns, "копия кадра кодера не прочитана: суммы нет");
             }
             None => tracing::error!(target: LOG_TARGET, pts_ns, "копия кадра кодера не записывалась: суммы нет"),
         }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn record_ready_frame(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+    ) -> Result<(), GpuError> {
+        if self.ready_frames.is_none() {
+            return Ok(());
+        }
+        self.target.record_ready_frame(command_buffer, acquired)
     }
 
     fn collect_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
@@ -234,6 +278,13 @@ impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
         present_id: u32,
         sensor_timestamp_ns: i64,
     ) -> Result<(), VideoEncoderError> {
+        #[cfg(not(target_os = "android"))]
+        match &self.ready_frames {
+            // Своя картинка не показывается: на месте показа готовый кадр уходит приёмнику.
+            Some(output) => output.deliver(&mut self.target, acquired, present_id, sensor_timestamp_ns)?,
+            None => self.target.queue_present(acquired, present_id, sensor_timestamp_ns)?,
+        }
+        #[cfg(target_os = "android")]
         self.target.queue_present(acquired, present_id, sensor_timestamp_ns)?;
         // ПК: настоящего кодера за поверхностью нет — о каждом поставленном кадре узнаёт владелец поверхности.
         #[cfg(not(target_os = "android"))]

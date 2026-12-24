@@ -1,4 +1,4 @@
-//! Создание ресурсов цели кодера: поверхность, swapchain, представления, семафоры, компоновщики.
+//! Создание ресурсов цели кодера: картинки (swapchain поверхности или свои), представления, семафоры, компоновщики.
 //!
 //! Вынесено из `target.rs` по смыслу: цель владеет жизнью ресурсов и их уничтожением, а здесь они только строятся.
 //! Порядок полей [`Resources`] задаёт порядок уничтожения.
@@ -7,33 +7,31 @@ use ash::vk;
 
 use super::attach_timing::{StageClock, VideoEncoderAttachTimings};
 use super::direct_write::DirectWriteInputs;
+use super::image_source::{ImageSource, SwapchainImages};
 use super::plan::{VideoEncoderSwapchainPlan, plan_video_encoder_swapchain_for_direct_write};
 use super::target::{VideoEncoderInfo, VideoEncoderSurfaceFacts};
 use super::{VideoEncoderColorMode, VideoEncoderError, VideoEncoderTargetConfig};
 use crate::compositor::ImageCompositor;
 use crate::context::GpuContext;
 use crate::error::{GpuError, run_step};
-use crate::live_objects::{OwnedImageView, OwnedSemaphore, OwnedSurface, OwnedSwapchain};
+use crate::live_objects::{OwnedImageView, OwnedSemaphore, OwnedSwapchain};
 use crate::pip_compositor::PipCompositor;
 use crate::swapchain::display_timing;
 use crate::swapchain::present_fences::PresentTracking;
 use crate::swapchain::surface::{PresentationSurface, query_surface};
 use crate::swapchain::{SurfaceSupport, swapchain_step};
 
-/// Порядок полей = порядок уничтожения: трекер показов / представления / компоновщик → swapchain → семафоры → surface.
+/// Порядок полей = порядок уничтожения: компоновщики → представления → источник картинок (свои картинки и swapchain
+/// уничтожаются после представлений на них).
 pub(super) struct Resources {
-    pub(super) present_tracking: PresentTracking,
     pub(super) compositor: ImageCompositor,
     pub(super) pip_compositor: Option<PipCompositor>,
     pub(super) views: Vec<OwnedImageView>,
-    pub(super) swapchain: OwnedSwapchain,
-    pub(super) acquire_semaphores: Vec<OwnedSemaphore>,
-    pub(super) render_finished: Vec<OwnedSemaphore>,
-    pub(super) _surface: OwnedSurface,
     pub(super) images: Vec<vk::Image>,
     /// Буфер копии на каждую картинку (только ПК; пуст, пока копии не просили).
     #[cfg(not(target_os = "android"))]
     pub(super) readbacks: Vec<crate::image_readback::ImageReadback>,
+    pub(super) source: ImageSource,
 }
 
 pub(super) fn build_resources(
@@ -173,15 +171,17 @@ pub(super) fn build_resources(
     let resources = Resources {
         #[cfg(not(target_os = "android"))]
         readbacks,
-        present_tracking,
         compositor,
         pip_compositor,
         views,
-        swapchain,
-        acquire_semaphores,
-        render_finished,
-        _surface: surface,
         images,
+        source: ImageSource::Swapchain(SwapchainImages {
+            present_tracking,
+            swapchain,
+            acquire_semaphores,
+            render_finished,
+            _surface: surface,
+        }),
     };
     Ok((resources, info))
 }
@@ -204,7 +204,11 @@ fn with_copy_usage(
     Ok(plan)
 }
 
-fn create_view(context: &GpuContext, image: vk::Image, format: vk::Format) -> Result<OwnedImageView, GpuError> {
+pub(super) fn create_view(
+    context: &GpuContext,
+    image: vk::Image,
+    format: vk::Format,
+) -> Result<OwnedImageView, GpuError> {
     let info = vk::ImageViewCreateInfo::default()
         .image(image)
         .view_type(vk::ImageViewType::TYPE_2D)
@@ -215,7 +219,7 @@ fn create_view(context: &GpuContext, image: vk::Image, format: vk::Format) -> Re
                 .level_count(1)
                 .layer_count(1),
         );
-    // SAFETY: image принадлежит живому swapchain.
+    // SAFETY: image жива (картинка swapchain или своя картинка цели) и имеет этот формат.
     let handle = run_step(
         unsafe { context.device().create_image_view(&info, None) },
         "vkCreateImageView(video_probe)",

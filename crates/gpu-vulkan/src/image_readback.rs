@@ -9,7 +9,8 @@
 //! только форматы по 4 байта на пиксель — все, что выбирают политики экрана и кодера.
 //!
 //! # Инварианты
-//! * после команд картинка снова (или впервые) в `PRESENT_SRC_KHR`: копия не меняет путь показа;
+//! * после команд картинка снова (или впервые) в раскладке готового кадра ([`ImageBeforeCopy`]): копия не меняет
+//!   то, что с картинкой происходит дальше;
 //! * читать копию можно только после завершения сабмита, в который она записана, — это гарантирует вызывающий;
 //! * буфер приёма переживает копии и растёт под размер картинки; пока копия не прочитана, новая в него не пишется.
 
@@ -29,6 +30,18 @@ pub(crate) enum ImageBeforeCopy {
     ColorAttachment,
     /// Уже переведена в показ (`PRESENT_SRC_KHR`); писать её мог и растровый проход, и compute.
     PresentReady,
+    /// Своя картинка цели кодера (не показывается): записана и ждёт чтения шейдером (`SHADER_READ_ONLY_OPTIMAL`).
+    ReadyForSampling,
+}
+
+impl ImageBeforeCopy {
+    /// Раскладка, в которой картинка остаётся после копии.
+    fn layout_after_copy(self) -> vk::ImageLayout {
+        match self {
+            Self::ColorAttachment | Self::PresentReady => vk::ImageLayout::PRESENT_SRC_KHR,
+            Self::ReadyForSampling => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        }
+    }
 }
 
 /// Байты картинки, скопированные в память процессора.
@@ -72,8 +85,8 @@ impl ImageReadback {
         self.pending = None;
     }
 
-    /// Дописывает копию `image` в командный буфер; картинка остаётся в `PRESENT_SRC_KHR`. Непрочитанная прошлая копия
-    /// и неподдержанный формат — ошибка, команд тогда не пишется.
+    /// Дописывает копию `image` в командный буфер; картинка остаётся в раскладке готового кадра (`PRESENT_SRC_KHR`
+    /// у показываемой). Непрочитанная прошлая копия и неподдержанный формат — ошибка, команд тогда не пишется.
     pub(crate) fn record(
         &mut self,
         context: &GpuContext,
@@ -156,11 +169,11 @@ pub(crate) fn receiving_buffer<'slot>(
     }
 }
 
-/// Записывает копию картинки в буфер и переход в показ (synchronization2).
+/// Записывает копию картинки в буфер и переход в раскладку готового кадра (synchronization2).
 ///
 /// Порядок: запись в картинку закончена → картинка в `TRANSFER_SRC_OPTIMAL` → копия всей картинки в буфер →
-/// картинка в `PRESENT_SRC_KHR` (видимость для показа даёт семафор «рендер готов», как у обычного перехода) →
-/// запись копии видна чтению хостом после fence сабмита.
+/// картинка в раскладке готового кадра (для показа видимость даёт семафор «рендер готов», как у обычного перехода;
+/// своя картинка читается дальше через свой барьер) → запись копии видна чтению хостом после fence сабмита.
 pub(crate) fn record_image_to_host_copy(
     device: &ash::Device,
     command_buffer: vk::CommandBuffer,
@@ -189,6 +202,11 @@ pub(crate) fn record_image_to_host_copy(
             vk::PipelineStageFlags2::ALL_COMMANDS,
             vk::AccessFlags2::MEMORY_WRITE,
             vk::ImageLayout::PRESENT_SRC_KHR,
+        ),
+        ImageBeforeCopy::ReadyForSampling => (
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            vk::AccessFlags2::MEMORY_WRITE,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         ),
     };
     let to_copy = [image_barrier
@@ -234,13 +252,13 @@ pub(crate) fn record_image_to_host_copy(
     }
 
     // Стадия-получатель не пустая, чтобы за этим переходом мог встать следующий барьер (вторая копия той же картинки).
-    let to_present = [image_barrier
+    let to_ready = [image_barrier
         .src_stage_mask(vk::PipelineStageFlags2::COPY)
         .src_access_mask(vk::AccessFlags2::NONE)
         .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
         .dst_access_mask(vk::AccessFlags2::NONE)
         .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-        .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)];
+        .new_layout(before.layout_after_copy())];
     let to_host = [vk::BufferMemoryBarrier2::default()
         .src_stage_mask(vk::PipelineStageFlags2::COPY)
         .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
@@ -252,7 +270,7 @@ pub(crate) fn record_image_to_host_copy(
         .offset(0)
         .size(vk::WHOLE_SIZE)];
     let dependency = vk::DependencyInfo::default()
-        .image_memory_barriers(&to_present)
+        .image_memory_barriers(&to_ready)
         .buffer_memory_barriers(&to_host);
     // SAFETY: тот же командный буфер в состоянии записи; барьеры ссылаются на живые картинку и буфер.
     unsafe { device.cmd_pipeline_barrier2(command_buffer, &dependency) };

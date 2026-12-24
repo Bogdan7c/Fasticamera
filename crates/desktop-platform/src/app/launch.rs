@@ -41,6 +41,9 @@ use super::shell::DesktopShellPlatform;
 use super::source_events::DesktopSourceEvents;
 use super::source_settings::{SourceProfile, SourceSettingsError, prepare_source_profile};
 use crate::event_link::EventLink;
+use crate::recorder::{
+    DesktopRecorderConfig, DesktopVideoRecorder, FreeSpace, RecorderConfigError, RecorderDirectories, RecordingLog,
+};
 use crate::run_journal::{JournalError, RunJournal, StubOutcome, StubService};
 use crate::screen_profile::{PhoneScreenProfile, ScreenProfileError};
 use crate::storage::{DataRoot, DesktopDirectories, StorageError};
@@ -48,7 +51,6 @@ use crate::stubs::commands::{PermissionPolicy, PermissionPolicyHandle};
 use crate::stubs::diagnostics::DesktopDiagnostics;
 use crate::stubs::performance_hint::DesktopPerformanceHints;
 use crate::stubs::refusal::{CommandRefusals, PlatformFailureCounter};
-use crate::stubs::video_recorder::{DesktopVideoRecorder, FreeSpace, RecordingLog};
 use crate::text_input::text_input_channel;
 use crate::vsync::{DesktopVsync, RefreshRate, StepTicks, VsyncConfig, VsyncMode};
 
@@ -80,6 +82,8 @@ pub struct DesktopLaunchOptions {
     pub color_report: DisplayColorReport,
     /// Сколько места под запись видит приложение.
     pub free_space: FreeSpace,
+    /// Настройки кодера записи (`crates/desktop-platform/config/recorder.json` или свои).
+    pub recorder: DesktopRecorderConfig,
 }
 
 impl std::fmt::Debug for DesktopLaunchOptions {
@@ -94,6 +98,7 @@ impl std::fmt::Debug for DesktopLaunchOptions {
             .field("source", &self.source.as_ref().map(|source| source.describe()))
             .field("phone_tempo", &self.phone_tempo)
             .field("color_report", &self.color_report)
+            .field("recorder", &self.recorder)
             .finish()
     }
 }
@@ -113,6 +118,9 @@ pub enum DesktopLaunchError {
     /// Профиль экрана телефона не читается.
     #[error(transparent)]
     ScreenProfile(#[from] ScreenProfileError),
+    /// Настройки кодера записи противоречат друг другу.
+    #[error(transparent)]
+    Recorder(#[from] RecorderConfigError),
     /// Папка приложения отвергнута.
     #[error("папка приложения {path}: {reason}")]
     AppDirectory {
@@ -327,13 +335,18 @@ pub fn launch_desktop_app_in(
     ));
     let (text_input, text_tool) = text_input_channel(journal.clone(), events.clone());
     let services = source.as_ref().map(|source| source.services()).unwrap_or_default();
-    let video_recorder = Arc::new(video_recorder(
-        &refusals,
-        &notices,
-        &services,
-        &directories,
-        options.free_space,
-    ));
+    options.recorder.validate()?;
+    let video_recorder = Arc::new(
+        video_recorder(
+            &refusals,
+            &notices,
+            &services,
+            &directories,
+            options.free_space,
+            options.recorder.clone(),
+        )
+        .with_packet_journal(flight_recorder.link().sink().clone(), Arc::clone(&time)),
+    );
     let recordings = video_recorder.recording_log();
     let gpu = GpuContextSlot::default();
     let (white_start, white_replay) = white_of(source.as_deref(), options.phone_tempo.as_ref());
@@ -358,6 +371,7 @@ pub fn launch_desktop_app_in(
             photos_dir: directories.photos_dir.clone(),
             video_recorder,
             source_services: services,
+            still: config.still.clone(),
             notices: notices.clone(),
             time: Arc::clone(&time),
         }),
@@ -501,18 +515,25 @@ fn camera_of(
     )
 }
 
-/// Приёмник записи: пометки — на доску источника, микрофон — только если звук даёт источник.
+/// Служба записи: ролики — в папку снимков, пометки — на доску источника, микрофон — только если звук даёт источник.
 fn video_recorder(
     refusals: &CommandRefusals,
     notices: &NoticeBoard,
     services: &SourceServices,
     directories: &DesktopDirectories,
     free_space: FreeSpace,
+    config: DesktopRecorderConfig,
 ) -> DesktopVideoRecorder {
-    let recorder = DesktopVideoRecorder::new(refusals.clone())
-        .with_notices(notices.clone())
-        .with_storage_directory(directories.app_dir.clone())
-        .with_free_space(free_space);
+    let recorder = DesktopVideoRecorder::new(
+        refusals.clone(),
+        config,
+        RecorderDirectories {
+            media: directories.photos_dir.clone(),
+            private: directories.app_dir.clone(),
+        },
+    )
+    .with_notices(notices.clone())
+    .with_free_space(free_space);
     match services.audio {
         Some(_) => recorder.with_microphone(),
         None => recorder,

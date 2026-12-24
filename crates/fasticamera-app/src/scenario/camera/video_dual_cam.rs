@@ -130,7 +130,8 @@ impl ObservingScenario for VideoDualCamScenario {
         .with_recording_journal(context.recording_journal())
         .with_video_pool_plan(context.camera.video_pool_plan())
         .with_video_pool_demand_control(context.camera.raw_stream().video_pool_demand_control())
-        .with_lock_camera(LockCameraSetting::Off);
+        .with_lock_camera(LockCameraSetting::Off)
+        .with_audio_capture_without_system_muxer(context.services.audio_capture.clone());
         if let Some(still_services) = context.services.video_still.clone() {
             recorder = recorder.with_still_services(still_services);
         }

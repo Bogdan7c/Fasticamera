@@ -92,6 +92,29 @@ impl AudioLiveControl {
     }
 }
 
+/// Поправки метки звука на задержку микрофонного тракта, нс.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioClockOffsets {
+    /// Сырой микрофон (`AAudio UNPROCESSED`).
+    pub own_dsp_ns: i64,
+    /// Тракт с обработкой производителя (`AudioRecord CAMCORDER`): шумодав и АРУ Qualcomm задерживают звук.
+    pub vendor_ns: i64,
+}
+
+impl AudioClockOffsets {
+    /// Поправка открытого потока. Задержку даёт тракт, через который звук прошёл НА САМОМ ДЕЛЕ, а не тот, что просили:
+    /// микрофон сцены на ПК на просьбу об обработке производителя отдаёт сырой звук, и вычитать из его меток чужую
+    /// задержку значило бы сдвинуть звук вперёд картинки на 82 мс (`sim-12`).
+    pub fn for_stream(self, pipeline: AudioPipelineMode, actual_backend: AudioActualBackend) -> i64 {
+        match (pipeline, actual_backend) {
+            (AudioPipelineMode::OwnDsp, _) | (AudioPipelineMode::Vendor, AudioActualBackend::AAudioUnprocessed) => {
+                self.own_dsp_ns
+            }
+            (AudioPipelineMode::Vendor, _) => self.vendor_ns,
+        }
+    }
+}
+
 /// Управляет фоновым потоком `fasticamera-audio` во время записи видео.
 pub struct AudioPipelineHandle {
     route: AudioRouteInfo,
@@ -108,7 +131,7 @@ impl AudioPipelineHandle {
         service: Arc<dyn AudioCaptureService>,
         config: AudioRecordingConfig,
         output_format: PcmSampleFormat,
-        clock_offset_ns: i64,
+        clock_offsets: AudioClockOffsets,
         initial_mute_ms: u32,
         sink: AudioProcessedSink,
     ) -> Result<Self, String> {
@@ -147,7 +170,7 @@ impl AudioPipelineHandle {
             },
             input_format: in_format,
             output_format,
-            clock_policy: AudioClockPolicy::new(clock_offset_ns),
+            clock_policy: AudioClockPolicy::new(clock_offsets.for_stream(config.pipeline, route.actual_backend)),
             initial_mute_ms,
             max_frames_per_chunk: AUDIO_BLOCK_FRAMES_CAP,
         })
@@ -390,5 +413,34 @@ pub(super) fn source_from_shell(source: AudioInputSource) -> AudioSourceKind {
         AudioInputSource::BuiltIn => AudioSourceKind::BuiltIn,
         AudioInputSource::UsbC => AudioSourceKind::UsbC,
         AudioInputSource::Bluetooth => AudioSourceKind::Bluetooth,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Поправка следует за трактом, который звук прошёл: на телефоне режим производителя всегда открывает
+    /// `AudioRecord`, сырой микрофон в ответ на ту же просьбу его задержки не имеет.
+    #[test]
+    fn the_clock_offset_follows_the_path_the_sound_really_took() {
+        let offsets = AudioClockOffsets {
+            own_dsp_ns: 5,
+            vendor_ns: -82,
+        };
+        let vendor = AudioPipelineMode::Vendor;
+        for on_the_phone in [
+            AudioActualBackend::AudioRecordCamcorder,
+            AudioActualBackend::AudioRecordMic,
+            AudioActualBackend::AudioRecordUnprocessed,
+            AudioActualBackend::AudioRecordVoiceRecognition,
+        ] {
+            assert_eq!(offsets.for_stream(vendor, on_the_phone), -82, "{on_the_phone:?}");
+        }
+        assert_eq!(offsets.for_stream(vendor, AudioActualBackend::AAudioUnprocessed), 5);
+        assert_eq!(
+            offsets.for_stream(AudioPipelineMode::OwnDsp, AudioActualBackend::AudioRecordUnprocessed),
+            5
+        );
     }
 }

@@ -111,7 +111,7 @@ impl CameraSession {
         let encoder_frames = self.record_lead_encoder_frames(pipelines, command_buffer, slot, &recorded.lead, now);
         #[cfg(not(target_os = "android"))]
         if let Some(encoder) = self.video_path.encoder_mut() {
-            encoder.record_frame_sum_copies(command_buffer, &encoder_frames);
+            encoder.record_picture_readers(command_buffer, &encoder_frames, &mut self.viewfinder);
         }
         let prepared = PreparedSecondary::NewFrame(pending);
         let wants_export = self.dual_cam.needs_release_fence(&prepared) && self.recovery.can_export();
@@ -120,9 +120,9 @@ impl CameraSession {
             submission = submission.wait_for_imported_fence(front_wait, SYNC_STAGE);
         }
         for frame in &encoder_frames {
-            submission = submission
-                .wait_binary_handle(frame.acquired.acquire_semaphore, frame.acquire_wait_stage)
-                .signal_binary_handle(frame.acquired.render_finished_semaphore, SYNC_STAGE);
+            submission = frame
+                .acquired
+                .synchronize_submission(submission, frame.acquire_wait_stage, SYNC_STAGE);
         }
         if wants_export {
             submission = submission.signal_for_export(&self.export, SYNC_STAGE);

@@ -273,6 +273,10 @@ pub struct FakeHeif {
     withhold_surface: AtomicBool,
     fail_finish: AtomicBool,
     no_codec: AtomicBool,
+    pixels_only: AtomicBool,
+    fail_pixels: AtomicBool,
+    /// Настройки и картинка каждого сжатия из пикселей.
+    pixel_encodes: Mutex<Vec<(HeifEncodeSettings, Vec<u8>)>>,
     /// Задержка `open`.
     pub open_latency: Latency,
     /// Задержка `finish`.
@@ -317,6 +321,19 @@ impl FakeHeif {
         self.no_codec.store(true, Ordering::SeqCst);
     }
 
+    /// Кодер, принимающий только готовые пиксели (настольная сборка с `heif-enc`).
+    pub fn accept_pixels_only(&self) {
+        self.pixels_only.store(true, Ordering::SeqCst);
+    }
+
+    pub fn fail_pixels(&self) {
+        self.fail_pixels.store(true, Ordering::SeqCst);
+    }
+
+    pub fn pixel_encodes(&self) -> Vec<(HeifEncodeSettings, Vec<u8>)> {
+        lock(&self.pixel_encodes).clone()
+    }
+
     pub fn fail_open(&self) {
         self.fail_open.store(true, Ordering::SeqCst);
     }
@@ -340,9 +357,19 @@ impl FakeHeif {
 }
 
 impl HeifEncoderService for FakeHeif {
+    fn encode_rgba(&self, rgba: &[u8], settings: &HeifEncodeSettings) -> Result<Vec<u8>, EncodeError> {
+        lock(&self.pixel_encodes).push((settings.clone(), rgba.to_vec()));
+        if self.fail_pixels.load(Ordering::SeqCst) {
+            return Err(EncodeError::Platform("программа упала".to_owned()));
+        }
+        Ok(b"HEIC-from-pixels".to_vec())
+    }
+
     fn availability(&self) -> HeifAvailability {
         if self.no_codec.load(Ordering::SeqCst) {
             HeifAvailability::Unavailable
+        } else if self.pixels_only.load(Ordering::SeqCst) {
+            HeifAvailability::EncodesPixels
         } else {
             HeifAvailability::Available
         }

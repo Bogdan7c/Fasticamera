@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use camera_contract::geometry::PixelSize;
-use desktop_platform::stubs::video_recorder::{RecordingReport, RecordingState};
+use desktop_platform::recorder::{RecordingReport, RecordingState};
 use raw_series::scene::synthetic::{SyntheticAxis, SyntheticMatrix, SyntheticMotion};
 use serde_json::{Value, json};
 use support::picture::{Field, wait_moving};
@@ -70,6 +70,7 @@ fn stop_recording(app: &InProcessApp) -> (RecordingReport, Vec<Value>) {
         report(app).filter(|report| report.state == RecordingState::Finished)
     })
     .unwrap_or_else(|| panic!("запись не остановилась; пометки {}", app.command("notices")));
+    assert_file_holds(&finished);
     let journal = poll_until(FIRST_FRAME_DEADLINE, Duration::from_millis(200), || {
         let path = journal_path(app)?;
         let lines = json_lines(&path);
@@ -77,6 +78,25 @@ fn stop_recording(app: &InProcessApp) -> (RecordingReport, Vec<Value>) {
     })
     .expect("журнал записи не дописан");
     (finished, journal)
+}
+
+/// Опубликованный ролик декодируется без ошибок и держит ровно принятые кадры.
+fn assert_file_holds(report: &RecordingReport) {
+    let file = report.published_file.as_ref().expect("ролик опубликован");
+    let output = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-count_frames"])
+        .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+        .arg(file)
+        .output()
+        .expect("ffprobe запускается");
+    let complaints = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && complaints.trim().is_empty(), "{complaints}");
+    let frames = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        frames.trim(),
+        report.frames.len().to_string(),
+        "кадры файла и приёмника"
+    );
 }
 
 fn journal_path(app: &InProcessApp) -> Option<PathBuf> {

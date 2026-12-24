@@ -1,6 +1,7 @@
 //! Выбор муксера файла: один и тот же ответ для порта кодера и для заголовка журнала.
 
 use frame_journal::record::MuxerBackend;
+use shell_contract::video_recorder::SystemMuxerAvailability;
 use video_contract::{AudioFormat, ContainerFormat, Mp4MuxerBackend, PcmBitDepth};
 
 use super::FileMuxer;
@@ -49,10 +50,22 @@ fn the_muxer_follows_the_container_the_audio_format_and_the_chosen_mp4_backend()
     ];
     for (container, audio, mp4_muxer, expected) in cases {
         assert_eq!(
-            FileMuxer::choose(container, audio, mp4_muxer),
+            FileMuxer::choose(container, audio, mp4_muxer, SystemMuxerAvailability::Available),
             expected,
             "{container:?} {audio:?} {mp4_muxer:?}"
         );
+    }
+}
+
+#[test]
+fn without_a_system_muxer_the_mp4_file_is_built_by_the_app_and_mov_stays_mov() {
+    let choose = |container, audio, mp4_muxer| {
+        FileMuxer::choose(container, audio, mp4_muxer, SystemMuxerAvailability::Unavailable)
+    };
+    for mp4_muxer in [Mp4MuxerBackend::SystemMediaMuxer, Mp4MuxerBackend::RustIsomMuxer] {
+        assert_eq!(choose(ContainerFormat::Mp4, AAC, mp4_muxer), FileMuxer::RustMp4);
+        assert_eq!(choose(ContainerFormat::Mov, AAC, mp4_muxer), FileMuxer::RustMov);
+        assert_eq!(choose(ContainerFormat::Mp4, WAV, mp4_muxer), FileMuxer::RustMov);
     }
 }
 

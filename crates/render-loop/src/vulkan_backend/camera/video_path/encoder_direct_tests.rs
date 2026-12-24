@@ -3,12 +3,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use ash::vk::{self, Handle};
+use ash::vk;
 use camera_contract::ids::LensFacing;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
-use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderError};
+use gpu_vulkan::video_encoder_target::{
+    AcquiredEncoderImage, EncoderImageSync, VideoEncoderAcquire, VideoEncoderError,
+};
 use shell_contract::time_source::SystemTimeSource;
 use video_contract::VideoFps;
 
@@ -63,8 +65,7 @@ impl VideoProbeSinkBackend for ProbeSink {
         Ok(VideoEncoderAcquire::Ready(AcquiredEncoderImage {
             image_index: log.acquire_calls,
             frame_slot: lane,
-            acquire_semaphore: vk::Semaphore::from_raw(0),
-            render_finished_semaphore: vk::Semaphore::from_raw(0),
+            sync: EncoderImageSync::NoSemaphores,
         }))
     }
 

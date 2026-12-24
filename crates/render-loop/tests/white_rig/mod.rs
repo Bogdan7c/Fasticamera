@@ -354,7 +354,9 @@ fn step_then_present(
     backend: &mut render_loop::vulkan_backend::VulkanDisplayBackend,
     frame_timing: render_loop::backend::FrameTiming,
 ) -> render_loop::backend::PresentOutcome {
-    let now = SystemTimeSource.monotonic().expect("монотонные часы читаются");
-    backend.run_video_steps(now);
-    backend.render_and_present(frame_timing)
+    super::vulkan_support::repeat_pass_while_previous_screen_frame_is_pending(backend, |backend| {
+        let now = SystemTimeSource.monotonic().expect("монотонные часы читаются");
+        backend.run_video_steps(now);
+        backend.render_and_present(frame_timing)
+    })
 }

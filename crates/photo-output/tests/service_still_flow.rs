@@ -320,3 +320,70 @@ fn heif_without_a_codec_is_saved_as_a_jpeg_under_a_jpeg_name_and_mime() {
     assert!(rig.store.log.by_extension("HEIC").is_none());
     assert!(rig.heif.opens().is_empty());
 }
+
+#[test]
+fn heif_from_pixels_takes_a_readback_and_saves_a_heic_without_a_surface_encoder() {
+    let rig = Rig::start();
+    rig.heif.accept_pixels_only();
+    rig.admit(1);
+
+    let offer = rig.secure(1, PrimaryFormat::Heif, RawOutput::Dng);
+    assert!(
+        matches!(
+            offer,
+            PrimaryTargetOffer::Ready {
+                target: PrimaryTarget::Readback,
+                ..
+            }
+        ),
+        "{offer:?}"
+    );
+    let image = readback_for(7);
+    rig.send(DevelopEvent::PrimaryReadback {
+        id: StillId(1),
+        image: image.clone(),
+    });
+
+    let StillPhase::Saved { files, .. } = rig.wait_final(1) else {
+        panic!("ждали Saved");
+    };
+    assert_eq!(files.primary, format!("content://fake/{}.HEIC", FixedClock::STEM));
+    assert!(files.raw.is_some(), "DNG рядом с HEIC");
+    let heic = rig.store.log.by_extension("HEIC").unwrap();
+    assert_eq!(heic.request.mime_type, "image/heic");
+    assert_eq!(heic.bytes, b"HEIC-from-pixels");
+    // Кодеру ушли байты картинки рендера, её размер, поворот и Exif; JPEG и кодер поверхности не трогались.
+    let calls = rig.heif.pixel_encodes();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, image.rgba_bytes());
+    assert_eq!((calls[0].0.width, calls[0].0.height), (8, 6));
+    assert!(calls[0].0.exif_tiff.is_some());
+    assert!(rig.heif.opens().is_empty());
+    assert!(rig.jpeg.calls().is_empty());
+}
+
+#[test]
+fn a_failed_pixel_encoding_fails_the_still_with_its_reason_and_leaves_no_files() {
+    let rig = Rig::start();
+    rig.heif.accept_pixels_only();
+    rig.heif.fail_pixels();
+    rig.admit(1);
+    rig.secure(1, PrimaryFormat::Heif, RawOutput::Dng);
+    rig.send(DevelopEvent::PrimaryReadback {
+        id: StillId(1),
+        image: readback_for(7),
+    });
+
+    let StillPhase::Failed { failure, .. } = rig.wait_final(1) else {
+        panic!("ждали Failed");
+    };
+    assert!(format!("{failure:?}").contains("программа упала"), "{failure:?}");
+    assert_eq!(rig.handle.stats().discarded_drafts, 2, "убраны и HEIC, и DNG");
+    assert!(
+        rig.store
+            .log
+            .drafts()
+            .iter()
+            .all(|draft| draft.state == DraftState::Discarded)
+    );
+}

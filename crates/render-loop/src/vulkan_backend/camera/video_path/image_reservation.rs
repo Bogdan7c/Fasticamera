@@ -95,14 +95,13 @@ impl ImageReservations {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ash::vk::{self, Handle};
+    use gpu_vulkan::video_encoder_target::EncoderImageSync;
 
     fn image(index: u32) -> AcquiredEncoderImage {
         AcquiredEncoderImage {
             image_index: index,
             frame_slot: 0,
-            acquire_semaphore: vk::Semaphore::from_raw(0),
-            render_finished_semaphore: vk::Semaphore::from_raw(0),
+            sync: EncoderImageSync::NoSemaphores,
         }
     }
 

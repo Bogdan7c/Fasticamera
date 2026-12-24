@@ -117,9 +117,12 @@ pub trait HeifSurfaceEncoder: Send {
 /// Есть ли у платформы кодер HEIF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeifAvailability {
-    /// Кодер есть: снимок в HEIF идёт через [`HeifEncoderService::open`].
+    /// Кодер с входной поверхностью: снимок в HEIF идёт через [`HeifEncoderService::open`] (телефон).
     Available,
-    /// Кодера нет (настольная сборка): вместо HEIF пишется JPEG с его именем и MIME.
+    /// Кодер принимает только готовые пиксели из памяти: рендер читает картинку, как для JPEG, и она уходит в
+    /// [`HeifEncoderService::encode_rgba`] (настольная сборка с программой `heif-enc`).
+    EncodesPixels,
+    /// Кодера нет: вместо HEIF пишется JPEG с его именем и MIME.
     Unavailable,
 }
 
@@ -137,6 +140,16 @@ pub trait HeifEncoderService: Send + Sync {
         target: &dyn PendingMedia,
         settings: &HeifEncodeSettings,
     ) -> Result<Box<dyn HeifSurfaceEncoder>, EncodeError>;
+
+    /// Сжать готовую картинку (RGBA8 sRGB построчно, `width * height * 4` байт из `settings`) в байты файла HEIC.
+    /// Поворот и Exif из `settings` уже внутри результата: вызывающему остаётся записать байты в черновик.
+    /// Зовётся только при [`HeifAvailability::EncodesPixels`]; кодер с поверхностью пикселей не принимает и
+    /// отвечает отказом.
+    fn encode_rgba(&self, _rgba: &[u8], _settings: &HeifEncodeSettings) -> Result<Vec<u8>, EncodeError> {
+        Err(EncodeError::Platform(
+            "этот кодер HEIF не принимает готовые пиксели".to_owned(),
+        ))
+    }
 }
 
 /// Сжатие JPEG платформой (решение 142: `Bitmap.compress`).

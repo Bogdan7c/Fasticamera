@@ -60,6 +60,8 @@ mod still;
 mod submissions;
 mod ui_state;
 mod video_color_view;
+#[cfg(not(target_os = "android"))]
+mod video_encoder_ready;
 mod video_encoder_sink;
 pub(in crate::vulkan_backend) mod video_path;
 mod video_probe;

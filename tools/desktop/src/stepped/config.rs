@@ -5,8 +5,8 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
+use desktop_platform::recorder::FreeSpace;
 use desktop_platform::stepping::DriverLimits;
-use desktop_platform::stubs::video_recorder::FreeSpace;
 use desktop_platform::vsync::RefreshRate;
 use serde::Deserialize;
 use shell_contract::turns::table::TurnLimits;
@@ -36,6 +36,18 @@ pub struct SteppingConfig {
     pub longest_preparation_ms: NonZeroU32,
     /// Сколько тиков экрана дать приложению после последнего кадра, чтобы он успел показаться. Входит в результат.
     pub ticks_after_material: NonZeroU32,
+}
+
+/// Секция `frame_export`: выгрузка кадров без потерь. На результат прогона не влияет.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameExportConfig {
+    /// Сколько картинок может ждать записи на диск; дальше ждёт рендер (кадр 4K — 33 МБ).
+    pub queue_pictures: NonZeroUsize,
+    /// На сколько кадров материала картинка кодера может отстать от подачи.
+    pub picture_lag_frames: NonZeroU32,
+    /// Сколько потоков сжимают PNG после прогона.
+    pub png_threads: NonZeroUsize,
 }
 
 impl SteppingConfig {

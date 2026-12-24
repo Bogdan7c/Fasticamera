@@ -29,7 +29,7 @@ use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,7 +41,7 @@ use render_loop::viewfinder::{
     RecordBoundary, VideoArmSpec, VideoPathPhase, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand,
     VideoProbeCommandKind, VideoProbeCommandOutcome, VideoProbeSinkDiagnostics, VideoProbeTargetExtent,
 };
-use render_loop::vulkan_backend::VideoProbeSinkBackend;
+use render_loop::vulkan_backend::{VideoProbeSinkBackend, VulkanDisplayBackend};
 use support::Journal;
 use video_contract::VideoFps;
 use video_path_rig::{EncoderLog, RecordingSink, arm, arm_spec, attach_encoder_command, stop_and_disarm};
@@ -63,6 +63,10 @@ const GATE_OPENS_AFTER_FRAMES: usize = 30;
 /// Предел круга потока рендера. Остановка из дефекта — 85–640 мс; здесь замок держит построение ≥ 0,5 с, так что
 /// встроенное построение дало бы круг не короче 0,4 с. Запас учитывает нагрузку машины другими сборками.
 const MAX_RENDER_LAP: Duration = Duration::from_millis(250);
+/// На сколько кадров «камера» может обогнать поток рендера. Очередь вмещает около семи кадров (~110 мс), а предел круга
+/// выше — 250 мс: без этого ограничения заминка чужой нагрузки между ними теряла кадр и роняла исправный код.
+/// Настоящую остановку рендера, в том числе в момент завершения подключения, ловит предел круга за всю запись.
+const CAMERA_LEAD_FRAMES: usize = 4;
 /// Сколько замок построения ждёт открытия до отказа от ожидания (страховка: сломанный тест не должен вешать машину).
 const GATE_SAFETY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -135,6 +139,8 @@ struct SlowAttachRun {
     begin_duration: Duration,
     /// Круги потока рендера, пока подключение не завершилось.
     laps_while_pending: Vec<Duration>,
+    /// Самый длинный круг за всю запись, включая завершение подключения и кадры после него.
+    longest_lap: Duration,
     /// Итог подключения (`None` — не завершилось за запись).
     attach_outcome: Option<VideoProbeCommandOutcome>,
     /// Сколько кадров камера уже предложила в момент итога.
@@ -152,6 +158,20 @@ impl SlowAttachRun {
             + self.probe.drops_encoder_busy
             + self.probe.drops_render_not_live
             + self.probe.drops_encoder_error
+    }
+}
+
+/// Сколько шагов видео (по одному на кадр камеры) поток рендера уже отправил.
+fn submitted_steps(backend: &mut VulkanDisplayBackend) -> u64 {
+    backend.diagnostics().video_path_timing.video_step_cpu.steps_submitted
+}
+
+/// Держит «камеру» не дальше [`CAMERA_LEAD_FRAMES`] от потока рендера, но не дольше [`MAX_RENDER_LAP`].
+fn wait_for_render_thread(offered: usize, submitted: &AtomicU64) {
+    let waiting_since = Instant::now();
+    let lead = || (offered as u64).saturating_sub(submitted.load(Ordering::Acquire));
+    while lead() >= CAMERA_LEAD_FRAMES as u64 && waiting_since.elapsed() < MAX_RENDER_LAP {
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -186,7 +206,9 @@ fn record_with_slow_attach() -> Option<SlowAttachRun> {
 
     let camera_done = AtomicBool::new(false);
     let offered = AtomicUsize::new(WARMUP_FRAMES);
+    let submitted = AtomicU64::new(submitted_steps(&mut bench.backend));
     let mut laps_while_pending = Vec::new();
+    let mut longest_lap = Duration::ZERO;
     let mut attach_outcome = None;
     let mut offered_at_completion = 0;
     {
@@ -201,9 +223,10 @@ fn record_with_slow_attach() -> Option<SlowAttachRun> {
             scope.spawn(|| {
                 let started = Instant::now();
                 for index in WARMUP_FRAMES..FRAMES {
-                    // Камера не ждёт поток рендера: кадр приходит по своим часам.
+                    // Кадр приходит по часам камеры; поток рендера она ждёт, только если он отстал на заминку.
                     let due = started + CAMERA_PERIOD * u32::try_from(index - WARMUP_FRAMES).expect("индекс");
                     std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                    wait_for_render_thread(index, &submitted);
                     offer(
                         stream,
                         *epoch,
@@ -223,6 +246,8 @@ fn record_with_slow_attach() -> Option<SlowAttachRun> {
                 let lap_started = Instant::now();
                 backend.render_with_video_steps(timing(frame_index));
                 let lap = lap_started.elapsed();
+                longest_lap = longest_lap.max(lap);
+                submitted.store(submitted_steps(backend), Ordering::Release);
                 frame_index += 1;
                 // Так поток рендера забирает итоги подключения (`collect_finished_video_probe_commands`).
                 for record in backend.drain_finished_video_probe_commands() {
@@ -259,6 +284,7 @@ fn record_with_slow_attach() -> Option<SlowAttachRun> {
     Some(SlowAttachRun {
         begin_duration,
         laps_while_pending,
+        longest_lap,
         attach_outcome,
         offered_at_completion,
         presented_pts,
@@ -280,15 +306,15 @@ fn a_slow_target_build_does_not_stall_the_render_thread_and_the_file_starts_at_t
         "команда подключения вернулась за {:?}: построение цели идёт не на потоке рендера",
         run.begin_duration
     );
-    let longest_lap = run.laps_while_pending.iter().max().copied().unwrap_or_default();
     assert!(
         run.laps_while_pending.len() >= GATE_OPENS_AFTER_FRAMES / 2,
         "за время построения поток сделал круги ({} шт.)",
         run.laps_while_pending.len()
     );
     assert!(
-        longest_lap < MAX_RENDER_LAP,
-        "самый длинный круг за время построения цели {longest_lap:?} (порог {MAX_RENDER_LAP:?})"
+        run.longest_lap < MAX_RENDER_LAP,
+        "самый длинный круг за запись {:?} (порог {MAX_RENDER_LAP:?})",
+        run.longest_lap
     );
 
     // 2. Видоискатель жил: шаги видео шли на каждый кадр, очередь не переполнялась, камера не теряла кадры.

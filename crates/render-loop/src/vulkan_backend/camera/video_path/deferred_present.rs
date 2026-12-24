@@ -88,7 +88,7 @@ impl DeferredPresents {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ash::vk::Handle;
+    use gpu_vulkan::video_encoder_target::EncoderImageSync;
 
     fn present(step_index: usize, present_id: u32) -> DeferredPresent {
         DeferredPresent {
@@ -96,8 +96,7 @@ mod tests {
             acquired: AcquiredEncoderImage {
                 image_index: present_id,
                 frame_slot: step_index,
-                acquire_semaphore: ash::vk::Semaphore::from_raw(0),
-                render_finished_semaphore: ash::vk::Semaphore::from_raw(0),
+                sync: EncoderImageSync::NoSemaphores,
             },
             present_id,
             pts_ns: i64::from(present_id) * 16_666_667,

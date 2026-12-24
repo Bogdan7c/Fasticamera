@@ -82,6 +82,16 @@ pub enum EncoderWriteMode {
     Decoupled,
 }
 
+/// Сколько слив занимался пакетом после того, как кодер его выдал.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct EncoderDrainTimings {
+    /// От выдачи до освобождения, нс: в `Inline` включает запись в файл, в `Decoupled` — копию в очередь и ожидание
+    /// места.
+    pub busy_ns: u64,
+    /// `releaseOutputBuffer`, нс.
+    pub release_ns: u64,
+}
+
 /// Пакет выдан кодером (отдаёт поток слива Kotlin ПОСЛЕ `releaseOutputBuffer`; только видео).
 ///
 /// Ключ к `encoder_present` — `raw_pts_us × 1000 ≈ pts_ns`; к `muxer_write` и `muxer_packet` — (дорожка видео,
@@ -97,11 +107,11 @@ pub struct EncoderOutputRecord {
     /// Сколько слив ждал этот пакет от освобождения прошлого, нс; у первого пакета нет.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dequeue_wait_ns: Option<u64>,
-    /// От выдачи до освобождения, нс: в `Inline` включает запись в файл, в `Decoupled` — копию в очередь и
-    /// ожидание места.
-    pub busy_ns: u64,
-    /// `releaseOutputBuffer`, нс.
-    pub release_ns: u64,
+    /// Времена слива вокруг пакета; в строке журнала — поля `busy_ns` и `release_ns`. `None` — слива нет (кодер ПК —
+    /// отдельный процесс, освобождать нечего), и этих полей в строке нет. Оба времени лежат под одним `Option`: порознь
+    /// они не бывают, а запись должна помещаться в слот основной очереди.
+    #[serde(flatten)]
+    pub drain: Option<EncoderDrainTimings>,
     /// Ожидание места в очереди записи, нс; только `Decoupled`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_wait_ns: Option<u64>,

@@ -6,7 +6,8 @@
 //! файловый склад снимков в папке настольной сборки (E158).
 //!
 //! Чего на ПК нет, то честно отвечает «нет» и пишет строку в журнал прогона (E54, E156): вибрация, звук затвора,
-//! галерея, кодер HEIF. Запись видео принимает приёмник без кодека (`sim-08`). Движение, нагрев и звук микрофона
+//! галерея. Снимок настоящий: JPEG — кодом на Rust, HEIC — программой `heif-enc` ([`crate::still`]). Видео пишет кодер
+//! `ffmpeg` (`sim-12`, модуль [`crate::recorder`]). Движение, нагрев и звук микрофона
 //! даёт источник кадров ([`camera_source::SourceServices`]); чего у него нет, заменяет прежняя заглушка.
 
 use std::path::PathBuf;
@@ -27,7 +28,9 @@ use shell_contract::motion::MotionSource;
 use shell_contract::thermal::ThermalSource;
 use shell_contract::time_source::SharedTimeSource;
 
+use crate::recorder::DesktopVideoRecorder;
 use crate::run_journal::RunJournal;
+use crate::still::heif_config::DesktopStillConfig;
 use crate::stubs::commands::{DesktopShellCommands, PermissionPolicyHandle};
 use crate::stubs::diagnostics::DesktopDiagnostics;
 use crate::stubs::haptics::DesktopHaptics;
@@ -39,7 +42,6 @@ use crate::stubs::silent_audio::SilentAudioCapture;
 use crate::stubs::sound::DesktopShutterSound;
 use crate::stubs::still_encoders::{DesktopHeifEncoder, DesktopJpegCompressor};
 use crate::stubs::thermal_power::{DesktopPowerSources, DesktopThermal};
-use crate::stubs::video_recorder::DesktopVideoRecorder;
 use crate::text_input::DesktopTextInput;
 use crate::vsync::DesktopVsync;
 
@@ -66,6 +68,8 @@ pub struct DesktopShellPlatform {
     pub video_recorder: Arc<DesktopVideoRecorder>,
     /// Датчики и звук источника кадров; пусто — источника нет.
     pub source_services: SourceServices,
+    /// Настройки снимка ПК (секция `still` конфига).
+    pub still: DesktopStillConfig,
     /// Доска пометок: на неё службы пишут, чего не исполнили.
     pub notices: NoticeBoard,
     /// Часы приложения: по ним идёт тихий звук, когда своего звука у источника нет.
@@ -88,6 +92,7 @@ impl ShellPlatform for DesktopShellPlatform {
             photos_dir,
             video_recorder,
             source_services,
+            still,
             notices,
             time,
         } = *self;
@@ -96,7 +101,7 @@ impl ShellPlatform for DesktopShellPlatform {
         let orphan_sweep = Arc::new(DesktopOrphanSweep::run(&photos_dir, &journal));
         let power = Arc::new(DesktopPowerSources::new(journal.clone()));
         let still_store = Arc::new(DesktopMediaStore::new(photos_dir.clone(), journal.clone()));
-        let heif = Arc::new(DesktopHeifEncoder::new(journal.clone()).with_notices(notices.clone()));
+        let heif = Arc::new(DesktopHeifEncoder::new(journal.clone(), still).with_notices(notices.clone()));
         let jpeg = Arc::new(DesktopJpegCompressor::new(journal.clone()));
         let shutter_sound = Arc::new(DesktopShutterSound::new(refusals.clone()));
         let SourceServices { motion, thermal, audio } = source_services;

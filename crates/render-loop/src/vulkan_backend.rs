@@ -45,7 +45,7 @@ pub use camera::{
 pub use camera::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
 pub use config::VulkanBackendConfig;
 #[cfg(not(target_os = "android"))]
-pub use frame_sums::{FrameSumSink, PictureSum, ScreenFrameSum, SharedFrameSumSink, SumPixelFormat, VideoFrameSum};
+pub use frame_sums::*;
 #[cfg(feature = "test-support")]
 pub use readback::ViewfinderReadback;
 #[cfg(not(target_os = "android"))]

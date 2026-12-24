@@ -10,8 +10,8 @@ use desktop_platform::app::control::DesktopControl;
 use desktop_platform::app::display::{DesktopSurfaceKind, HeadlessWindow};
 use desktop_platform::app::launch::{DesktopApp, DesktopLaunchOptions, launch_desktop_app};
 use desktop_platform::input::pointer::{ButtonState, PointerInput};
+use desktop_platform::recorder::FreeSpace;
 use desktop_platform::storage::DataRoot;
-use desktop_platform::stubs::video_recorder::FreeSpace;
 use desktop_platform::vsync::RefreshRate;
 use desktop_platform::window_fit::{CursorMapping, CursorPlacement};
 use gpu_vulkan::swapchain::ScreenImage;
@@ -97,6 +97,10 @@ pub fn headless_options(data: &DataDir, source: Option<Arc<dyn CameraSource>>) -
         phone_tempo: None,
         color_report: Default::default(),
         free_space: FreeSpace::OfTheDisk,
+        recorder: desktop_platform::recorder::DesktopRecorderConfig::from_json(include_str!(
+            "../../config/recorder.json"
+        ))
+        .expect("настройки кодера из репозитория"),
     }
 }
 

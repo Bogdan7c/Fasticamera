@@ -41,15 +41,21 @@ fn bare_invocation_is_window_mode_with_repo_defaults_and_xdg_data() {
         run.screen_profile_path,
         PathBuf::from("/repo/device-profiles/oneplus-cph2447/screen.json")
     );
+    assert_eq!(
+        run.recorder_config_path,
+        PathBuf::from("/repo/crates/desktop-platform/config/recorder.json")
+    );
 }
 
 #[test]
 fn flags_override_defaults() {
-    let run = run_args("--headless --data-dir /tmp/d --config /c.json --screen-profile /s.json");
+    let run =
+        run_args("--headless --data-dir /tmp/d --config /c.json --screen-profile /s.json --recorder-config /r.json");
     assert_eq!(run.mode, RunMode::Headless);
     assert_eq!(run.data_root, DataRoot::Explicit(PathBuf::from("/tmp/d")));
     assert_eq!(run.config_path, PathBuf::from("/c.json"));
     assert_eq!(run.screen_profile_path, PathBuf::from("/s.json"));
+    assert_eq!(run.recorder_config_path, PathBuf::from("/r.json"));
 }
 
 #[test]

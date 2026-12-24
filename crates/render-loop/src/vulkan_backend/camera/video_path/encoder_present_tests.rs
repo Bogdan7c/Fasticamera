@@ -4,12 +4,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ash::vk::{self, Handle};
+use ash::vk;
 use camera_contract::ids::LensFacing;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
-use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderError};
+use gpu_vulkan::video_encoder_target::{
+    AcquiredEncoderImage, EncoderImageSync, VideoEncoderAcquire, VideoEncoderError,
+};
 use shell_contract::clock::{BoottimeNanos, MonotonicNanos};
 use shell_contract::time_source::fake::ManualTimeSource;
 use shell_contract::time_source::{SystemTimeSource, TimeSource};
@@ -64,8 +66,7 @@ impl VideoProbeSinkBackend for FakeSink {
         Ok(VideoEncoderAcquire::Ready(AcquiredEncoderImage {
             image_index: log.acquire_calls,
             frame_slot: lane,
-            acquire_semaphore: vk::Semaphore::from_raw(0),
-            render_finished_semaphore: vk::Semaphore::from_raw(0),
+            sync: EncoderImageSync::NoSemaphores,
         }))
     }
 
@@ -149,8 +150,7 @@ pub(super) fn primary(number: i64) -> PendingEncoderFrame {
         acquired: AcquiredEncoderImage {
             image_index: number as u32,
             frame_slot: 0,
-            acquire_semaphore: vk::Semaphore::from_raw(0),
-            render_finished_semaphore: vk::Semaphore::from_raw(0),
+            sync: EncoderImageSync::NoSemaphores,
         },
         pts_ns: ts,
         copy: EncoderCopy::Primary,

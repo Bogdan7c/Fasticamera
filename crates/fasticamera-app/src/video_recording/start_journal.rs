@@ -33,9 +33,12 @@ impl ProductVideoRecorder {
         // Нагрев, питание и режим подсказки снимаются ДО открытия: они описывают момент нажатия «Запись», а не конец
         // открытия файла. Питание берётся у выборки батареи (кэш или короткое чтение на её потоке), не здесь.
         let environment = self.journal.start_environment();
+        let muxer = self
+            .encoder_port
+            .file_muxer(profile.container, params.audio_config.format, params.mp4_muxer);
         let outcome = self
             .journal
-            .begin(|identity| recording_start_of(identity, profile, &params, &target, environment));
+            .begin(|identity| recording_start_of(identity, profile, &params, muxer, &target, environment));
         if matches!(outcome, BeginOutcome::Started { .. }) {
             // Порт откроет файл под тем же именем, которое записано в заголовке.
             params.target_override = Some(target);

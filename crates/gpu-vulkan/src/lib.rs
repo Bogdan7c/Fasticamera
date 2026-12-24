@@ -64,6 +64,8 @@ pub mod sync;
 pub mod test_pattern;
 pub mod validation;
 pub mod video_encoder_target;
+#[cfg(not(target_os = "android"))]
+mod yuv_convert;
 
 /// Блокирующие помощники: разовая отправка с ожиданием, чтение storage-картинки и host-буфера. Нужны тестам других
 /// crate (сессия 07) и дайджесту стенда насыщения (16a, `saturation::digest`: он обязан работать в release без
