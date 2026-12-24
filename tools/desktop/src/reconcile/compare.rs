@@ -8,7 +8,9 @@ use super::aggregate::{FrameFacts, SceneNotes};
 use super::fields::{ABSENT, FrameClock, FrameSink, Mismatch, compare_records};
 use super::journal::{SUMS_KIND_PREFIX, SideLog};
 use super::material::{Replay, SceneFrames};
-use super::model_rule::{ALIGN_KIND, DECISION_DEPENDENT_FIELDS, ModelFrame, ModelRule, ModelRuleReport, Threshold};
+use super::model_rule::{
+    ALIGN_KIND, DECISION_DEPENDENT_FIELDS, ModelFrame, ModelRule, ModelRuleReport, PhoneModelSums, Threshold,
+};
 use super::report::{
     CleanFrames, ConsequenceReport, ExplainedReport, FieldReport, SceneTail, Side, SystemReport, SystemVerdict,
 };
@@ -169,6 +171,7 @@ fn model_rule(input: &CompareInput<'_>, frames: &Frames<'_>, boundary: usize, to
         steps,
         Threshold::of(input.phone.model_f_threshold),
         Threshold::of(input.port.model_f_threshold),
+        PhoneModelSums::of(input.phone.app_revision.as_deref(), &tolerances.model_rule),
         boundary,
         &tolerances.model_rule,
     )

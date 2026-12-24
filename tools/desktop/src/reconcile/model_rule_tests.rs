@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 use super::*;
 
+/// Сборка телефона из списка `phone_revisions` боевого файла допусков.
+const BROKEN_REVISION: &str = "df13854d64c2-dirty";
+
 const TEMPORAL: &str = "sums:denoise_temporal";
 
 /// Что сторона записала о совмещении кадра: модель, F (`None` — F не считался) и `g` перспективной строки.
@@ -68,7 +71,12 @@ fn bench(phone: [Align; FRAMES], port: [Align; FRAMES]) -> Bench {
 /// То же, где у порта на кадрах `changed` другая сводка свёртки.
 fn bench_with(phone: [Align; FRAMES], port: [Align; FRAMES], changed: &'static [usize]) -> Bench {
     let mut bench = Bench::new();
-    bench.phone = aligned(phone, &[]);
+    // Телефон — сборка, у которой суммы остатков были неверны: иначе правило ничего не прощает.
+    let aligned_phone = aligned(phone, &[]);
+    bench.phone = Box::new(move |lines| {
+        lines[0]["app"] = json!({"revision": BROKEN_REVISION});
+        aligned_phone(lines);
+    });
     bench.port = aligned(port, changed);
     let mut systems = FIXTURE_SYSTEMS.map(str::to_owned).to_vec();
     systems.push(TEMPORAL.to_owned());
@@ -295,6 +303,25 @@ fn a_broken_perspective_fit_of_the_phone_explains_its_different_model() {
     let denoise = system(&comparison, "denoise");
     assert_eq!(denoise.verdict, SystemVerdict::Explained, "{denoise:?}");
     assert_eq!(denoise.explained[0].explained_by, "Выбор модели совмещения на телефоне");
+}
+
+#[test]
+fn the_same_broken_fit_of_a_repaired_build_is_a_divergence() {
+    for revision in [json!({"revision": "aa3774a6f00d"}), Value::Null] {
+        let mut case = affine_against_perspective(Some(-19.0));
+        let aligned_phone = std::mem::replace(&mut case.phone, unchanged());
+        case.phone = Box::new(move |lines| {
+            aligned_phone(lines);
+            lines[0]["app"] = revision.clone();
+        });
+        let comparison = case.run();
+        assert!(comparison.model_rule.broken_phone_fits.is_empty());
+        assert_eq!(
+            comparison.model_rule.unexplained_starts.iter().collect::<Vec<_>>(),
+            [&6]
+        );
+        assert_eq!(system(&comparison, "denoise").verdict, SystemVerdict::Diverged);
+    }
 }
 
 #[test]

@@ -4,6 +4,12 @@
 // синхронный `vkWaitForFences` на CPU. При успехе переписывает матрицы переноса в `FusedFrame`.
 //
 // Инвариант Adreno 740: все индексируемые массивы — только в `shared`-памяти, без локальных массивов.
+//
+// Второй инвариант Adreno 740: коэффициенты подгонки (`s_sol*[0..8]`) читаются в локальные переменные ДО ветки
+// `if (tid < usable)`, всеми нитями группы. Компилятор драйвера, встретив пачку таких чтений внутри ветки, кладёт их
+// в пересекающиеся регистры: нити видели на месте коэффициентов 3 и 4 гомографии коэффициенты 7 и 6, а на месте 2 —
+// мусор. Из-за этого F-тест выбирал не ту модель на каждом пятом кадре. На ПК ошибка не видна; проверяет правило
+// `scripts/device-solver-check.sh` — тесты решателя на видеокарте телефона.
 
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
 
@@ -903,12 +909,17 @@ void main() {
                     break;
                 }
                 if (ok_aff && ok_persp) {
+                    // Чтение обязано стоять до ветки по `tid` — см. второй инвариант Adreno в шапке файла.
+                    float a0 = s_sol_aff[0], a1 = s_sol_aff[1], a2 = s_sol_aff[2];
+                    float a3 = s_sol_aff[3], a4 = s_sol_aff[4], a5 = s_sol_aff[5];
+                    float p0 = s_sol_persp[0], p1 = s_sol_persp[1], p2 = s_sol_persp[2], p3 = s_sol_persp[3];
+                    float p4 = s_sol_persp[4], p5 = s_sol_persp[5], p6 = s_sol_persp[6], p7 = s_sol_persp[7];
                     if (tid < usable) {
                         float ra = 0.0;
                         float rp = 0.0;
                         if (s_inlier[tid] != 0u) {
-                            ra = residual_px_for(tid, s_sol_aff[0], s_sol_aff[1], s_sol_aff[2], s_sol_aff[3], s_sol_aff[4], s_sol_aff[5], 0.0, 0.0, half_extent);
-                            rp = residual_px_for(tid, s_sol_persp[0], s_sol_persp[1], s_sol_persp[2], s_sol_persp[3], s_sol_persp[4], s_sol_persp[5], s_sol_persp[6], s_sol_persp[7], half_extent);
+                            ra = residual_px_for(tid, a0, a1, a2, a3, a4, a5, 0.0, 0.0, half_extent);
+                            rp = residual_px_for(tid, p0, p1, p2, p3, p4, p5, p6, p7, half_extent);
                         }
                         s_rss_aff[tid] = ra * ra;
                         s_rss_persp[tid] = rp * rp;

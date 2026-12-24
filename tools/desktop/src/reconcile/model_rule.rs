@@ -14,7 +14,8 @@
 //! * г) начало объяснено дефектом телефона (`explained_by`), когда на этом же кадре его гомография посчитана заведомо
 //!   неверно: остаток подгонки с большей свободой оказался в разы больше аффинного. Один только отрицательный F
 //!   ничего не объясняет: без разной модели, вердикта или сброса на том же кадре участок не начинается. Начало без
-//!   этого признака остаётся расхождением и называется поимённо.
+//!   этого признака остаётся расхождением и называется поимённо. Дефект починен, поэтому признак действует только для
+//!   сцен старых сборок телефона (`phone_revisions` файла допусков).
 //!
 //! Без поля F судить нечем: разная модель остаётся расхождением, след отделяется так же.
 
@@ -103,6 +104,27 @@ impl Threshold {
     }
 }
 
+/// Можно ли объяснять расхождение неверными суммами остатков на телефоне.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PhoneModelSums {
+    /// Сцена снята сборкой с дефектом.
+    KnownBroken,
+    /// Сборка без дефекта (или неизвестная): прощать нечего.
+    Trusted,
+}
+
+impl PhoneModelSums {
+    /// `app_revision` — сборка из заголовка журнала телефона.
+    pub(super) fn of(app_revision: Option<&str>, tolerances: &ModelRuleTolerances) -> Self {
+        let broken = &tolerances.broken_phone_fit.phone_revisions;
+        if app_revision.is_some_and(|revision| broken.iter().any(|known| known == revision)) {
+            Self::KnownBroken
+        } else {
+            Self::Trusted
+        }
+    }
+}
+
 /// Итог правила: отчёт и расхождения по кадрам.
 pub(super) struct ModelRule {
     pub(super) report: ModelRuleReport,
@@ -180,6 +202,7 @@ impl ModelRule {
         frames: impl IntoIterator<Item = ModelFrame<'record>>,
         phone_threshold: Threshold,
         port_threshold: Threshold,
+        phone_sums: PhoneModelSums,
         boundary: usize,
         tolerances: &ModelRuleTolerances,
     ) -> Self {
@@ -250,10 +273,11 @@ impl ModelRule {
                 }
             }
             if differs && !trace {
-                let phone_fit_broken = phone
-                    .as_ref()
-                    .and_then(Side::affine_to_perspective_rss)
-                    .is_some_and(|ratio| ratio < tolerances.broken_phone_fit.rss_ratio_floor);
+                let phone_fit_broken = phone_sums == PhoneModelSums::KnownBroken
+                    && phone
+                        .as_ref()
+                        .and_then(Side::affine_to_perspective_rss)
+                        .is_some_and(|ratio| ratio < tolerances.broken_phone_fit.rss_ratio_floor);
                 if phone_fit_broken && !contradicts {
                     report.broken_phone_fits.insert(number);
                 } else if !dispute {

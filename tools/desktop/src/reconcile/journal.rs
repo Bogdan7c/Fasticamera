@@ -35,6 +35,8 @@ pub(super) struct SideLog {
     pub(super) layers: BTreeSet<String>,
     /// Порог F выбора гомографии из заголовка; `None` — сборка стороны его ещё не писала.
     pub(super) model_f_threshold: Option<f64>,
+    /// Сборка приложения из заголовка (`app.revision`); `None` — в заголовке её нет.
+    pub(super) app_revision: Option<String>,
     /// Ячеек сетки шумодава (по первой сводке свёртки по времени или чтения); `None` — таких сводок нет.
     pub(super) denoise_cells: Option<u64>,
     /// Записи по возрастанию `n`.
@@ -73,6 +75,7 @@ pub(super) fn read(path: &Path) -> Result<SideLog, String> {
             Some("header") => {
                 log.schema = body["schema"].as_u64();
                 log.model_f_threshold = body["settings"]["denoise_model_f_threshold"].as_f64();
+                log.app_revision = body["app"]["revision"].as_str().map(str::to_owned);
                 log.layers = body["layers"]
                     .as_array()
                     .into_iter()

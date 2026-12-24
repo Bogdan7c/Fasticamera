@@ -51,7 +51,7 @@ fn shipped_file_loads_and_orders_sum_rules_before_counter_rules() {
 fn unknown_key_and_empty_reason_are_refused() {
     let with = |rule: &str| {
         format!(
-            r#"{{"float_absolute":{{"limit":1.0,"reason":"r"}},"required_systems":["tempo"],"listed_fields":1,"version_keys":{{}},"scene_clock":[],"rules":[{rule}],"model_rule":{{"dispute_f_window":4.0,"reason":"r","broken_phone_fit":{{"rss_ratio_floor":0.5,"explained_by":"r","reason":"r"}}}},"reference_frames":{{"mean_code":{{"limit":1.0,"reason":"r"}},"p999_code":{{"limit":8.0,"reason":"r"}},"detail_energy_ratio":{{"min":0.9,"max":1.1,"reason":"r"}}}}}}"#
+            r#"{{"float_absolute":{{"limit":1.0,"reason":"r"}},"required_systems":["tempo"],"listed_fields":1,"version_keys":{{}},"scene_clock":[],"rules":[{rule}],"model_rule":{{"dispute_f_window":4.0,"reason":"r","broken_phone_fit":{{"phone_revisions":["r"],"rss_ratio_floor":0.5,"explained_by":"r","reason":"r"}}}},"reference_frames":{{"mean_code":{{"limit":1.0,"reason":"r"}},"p999_code":{{"limit":8.0,"reason":"r"}},"detail_energy_ratio":{{"min":0.9,"max":1.1,"reason":"r"}}}}}}"#
         )
     };
     assert!(Tolerances::parse(&with(r#"{"field":"a.b","allow":"exact","reason":"r"}"#)).is_ok());

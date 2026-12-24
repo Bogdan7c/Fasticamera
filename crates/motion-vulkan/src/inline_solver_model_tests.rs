@@ -3,6 +3,8 @@
 //! Решатель запускается напрямую: плитки кладутся в буфер итога LK, а его F-отношение и RSS гомографии сверяются с
 //! эталоном на процессоре в `f64`. Эталон не повторяет перебор троек и IRLS: для каждого набора плиток заранее известно,
 //! какие из них согласные, и по ним решаются обычные взвешенные МНК (веса у всех плиток равны).
+//!
+//! Те же тесты обязаны проходить на видеокарте телефона: `scripts/device-solver-check.sh`.
 
 #![allow(
     clippy::unwrap_used,
@@ -132,6 +134,19 @@ fn reference(offsets: &[[f32; 2]], outliers: &[usize], noise_floor_px: f64) -> R
     }
 }
 
+/// Слой проверок Vulkan для этих тестов.
+///
+/// На телефоне простому исполняемому файлу слой недоступен (он едет только внутри APK), а тесты нужны именно там:
+/// компилятор шейдеров Adreno уже ошибался в этом решателе, и на ПК такая ошибка не видна. Правильность самих вызовов
+/// Vulkan проверяет прогон на ПК.
+fn solver_validation() -> ValidationMode {
+    if cfg!(target_os = "android") {
+        ValidationMode::Disabled
+    } else {
+        ValidationMode::FULL
+    }
+}
+
 /// Решатель на своих буферах: пайплайн боевой, плитки — заданные тестом.
 struct SolverRig {
     context: GpuContext,
@@ -142,7 +157,7 @@ impl SolverRig {
     /// `None` — видеокарты нет и пропуск разрешён переменной окружения (как в интеграционных тестах крейта).
     fn new_or_skip() -> Option<Self> {
         const SKIP_ENV: &str = "FASTICAMERA_SKIP_GPU_TESTS";
-        let context = match GpuContext::new(&GpuContextConfig::new(DeviceProfile::Headless, ValidationMode::FULL)) {
+        let context = match GpuContext::new(&GpuContextConfig::new(DeviceProfile::Headless, solver_validation())) {
             Ok(context) => context,
             Err(error) if std::env::var(SKIP_ENV).as_deref() == Ok("1") => {
                 eprintln!("ПРОПУСК GPU-теста: {error} ({SKIP_ENV}=1)");
